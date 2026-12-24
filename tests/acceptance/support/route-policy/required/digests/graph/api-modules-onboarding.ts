@@ -1492,6 +1492,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-schemes-access.ts#schemeMissing',
   ],
   'apps/api/src/modules/onboarding/integration-schemes-references.ts#validateSchemeReferences': [
+    'apps/api/src/modules/auth/session-resolver.ts#lockMemberUsers',
     'apps/api/src/modules/onboarding/integration-pool.ts#lockIntegrationPoolTaskForAttachment',
     '#requireReferences',
     '#uuidList',

@@ -5,6 +5,7 @@ import { AUDIT_DECLARED } from './audit.js';
 import { AVATAR_DECLARED } from './avatar.js';
 import { COMMAND_RESULT_DECLARED } from './command-result.js';
 import { CONTRACTS_DECLARED } from './contracts.js';
+import { IMPORTS_DECLARED } from './imports.js';
 import { EMPLOYMENT_DECLARED } from './employment.js';
 import { ESTABLISHMENT_DECLARED } from './establishment.js';
 import { EVALUATION_DECLARED } from './evaluation.js';
@@ -43,6 +44,7 @@ export const DECLARED: Readonly<Record<string, ModuleDeclared>> = {
   attachments: ATTACHMENTS_DECLARED,
   'command-result': COMMAND_RESULT_DECLARED,
   contracts: CONTRACTS_DECLARED,
+  imports: IMPORTS_DECLARED,
   employment: EMPLOYMENT_DECLARED,
   establishment: ESTABLISHMENT_DECLARED,
   evaluation: EVALUATION_DECLARED,

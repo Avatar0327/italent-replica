@@ -30,7 +30,14 @@ import { TALENT_REVIEW_POLICIES } from './modules/talent-review/policy.js';
 import { SUCCESSION_POLICIES } from './modules/succession/policy.js';
 import { TENANT_SETTING_POLICIES } from './modules/tenant-settings/policy.js';
 import { defineTable, mergeTables, type PolicyTable } from './route-policy/index.js';
-import { none, publicRoute, write } from './route-policy/presets.js';
+import { member, none, NOT_FOUND, own, projector, publicRoute, write } from './route-policy/presets.js';
+
+const fields = projector('imports.results', 'imports.batch');
+const submitter = own({ predicate: 'imports.submitter', guards: ['imports.kind'], denied: NOT_FOUND, fields });
+const IMPORT_POLICIES = defineTable('imports', {
+  'GET /api/tenant/imports/batches': member('仅列本人当前可读的批次', fields, { optional: { batch: submitter } }),
+  'GET /api/tenant/imports/batches/:id/rows': submitter,
+});
 
 export const ROOT_POLICIES = defineTable('root', {
   // 健康检查无数据、无租户；公开路由必须带 guards，这里为空并写明原因（DEC-291 Q2）
@@ -86,6 +93,7 @@ export function tenantPolicyTable(extra: readonly PolicyTable[] = []): PolicyTab
     ESTABLISHMENT_POLICIES,
     PERSONNEL_POLICIES,
     HR_ANALYSIS_POLICIES,
+    IMPORT_POLICIES,
     AUDIT_POLICIES,
     TALENT_POLICIES,
     IDP_POLICIES,

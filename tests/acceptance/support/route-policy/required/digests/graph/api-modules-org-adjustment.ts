@@ -549,6 +549,7 @@ export const GRAPH: Graph = {
     '#TARGET_ORG_FIELD',
     'apps/api/src/modules/org-adjustment/range.ts#ORG_INACTIVE',
   ],
+  'apps/api/src/modules/org-adjustment/envelope.ts#transferMismatchMessage': ['#EMPLOYEE_FIELD', '#sees'],
   'apps/api/src/modules/org-adjustment/envelope.ts#trimError': [
     '#EMPLOYEE_FIELD',
     '#FIELD_KEY',
@@ -2342,6 +2343,12 @@ export const GRAPH: Graph = {
     '#dottedToken',
     '#same',
   ],
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#checkTransferForm': [
+    'apps/api/src/modules/org-adjustment/envelope.ts#transferMismatchMessage',
+    '#OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/transfer/service.ts#TRANSFER_REASON_MISMATCH',
+  ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#employment': [
     'apps/api/src/authorization.ts#requirePermission',
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
@@ -2363,6 +2370,7 @@ export const GRAPH: Graph = {
     '#GENERATED_TOUCHED',
     '#authorizeChange',
     '#changedTransferFields',
+    '#checkTransferForm',
     '#employment',
     '#saveRow',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw',
@@ -2393,6 +2401,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#requireTargetScope': [
     'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
+    '#checkTransferForm',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw',
     'apps/api/src/modules/transfer/service.ts#normalizeTransferInput',
     'apps/api/src/modules/transfer/service.ts#transferTargetContext',
@@ -2405,6 +2414,7 @@ export const GRAPH: Graph = {
     '#assertLinkageSupported',
     '#authorizeChange',
     '#authorizePositionReference',
+    '#checkTransferForm',
     '#employment',
     '#isGeneratedRow',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw',
@@ -2563,7 +2573,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#projectTransfer': [
     'apps/api/src/modules/org-adjustment/disclosure.ts#canSee',
+    'apps/api/src/modules/org-adjustment/envelope.ts#transferMismatchMessage',
     '#visibleContract',
+    'apps/api/src/modules/transfer/service.ts#TRANSFER_REASON_MISMATCH',
     'packages/domain/src/org-adjustment/status.ts#ORG_ADJUSTMENT_ITEM_RESULT_LABELS',
   ],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#sameDayLinkageStatuses': [

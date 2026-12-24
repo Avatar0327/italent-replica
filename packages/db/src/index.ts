@@ -2,6 +2,7 @@ export { pgErrorCode } from './pg-error.js';
 export {
   afterTransactionCommit,
   beforeTransactionCommit,
+  transactionKey,
   transactionLockLedger,
   type HeldLockMode,
 } from './after-commit.js';

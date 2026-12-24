@@ -58,7 +58,8 @@ export function readXlsx(buffer: Buffer): Xlsx {
   const text = (name: string) => {
     const file = files.get(name);
     if (!file) throw new Error(`缺少 ${name}`);
-    return file.toString('utf8');
+    // XML 1.0 §2.11 在解析标记、展开实体之前统一源文本的换行。
+    return file.toString('utf8').replace(/\r\n?/g, '\n');
   };
   const workbook = text('xl/workbook.xml');
   const sheetNames = [...workbook.matchAll(/<sheet [^>]*name="([^"]*)"/g)].map((m) => unescape(m[1]!));

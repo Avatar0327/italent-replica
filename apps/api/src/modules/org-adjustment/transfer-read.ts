@@ -12,8 +12,10 @@ import { CONTRACT_OBJECT, ORG_ADJUSTMENT_CONTRACT_CONTAINER, ORG_ADJUSTMENT_ITEM
 import { ORG_ADJUSTMENT_LINKAGE_PENDING } from '../employment/activation-store.js';
 import { rowsOf } from '../org/read-model.js';
 import { scopeSql } from '../permission/module-access.js';
+import { TRANSFER_REASON_MISMATCH } from '../transfer/service.js';
 import type { OrgContent } from './content.js';
 import { canSee, orgInScope, type Disclosure } from './disclosure.js';
+import { transferMismatchMessage } from './envelope.js';
 import {
   contractOwners,
   transferBaselineDepartment,
@@ -138,6 +140,8 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
   };
   if (see('employeeId')) {
     out.employeeId = row.employeeId;
+    out.transferTypeCode = row.transferTypeCode;
+    out.formId = row.formId;
     if (context.sameDayTransfers.has(row.id)) out.sameDay = true;
   }
   if (see('departmentId')) {
@@ -151,7 +155,7 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
     });
   }
   if (see('positionId')) Object.assign(out, { positionId: row.positionId, positionItemId: row.positionItemId ?? null });
-  for (const key of ['postId', 'levelId', 'directManagerId', 'withEstablishment'] as const) {
+  for (const key of ['reasonCode', 'postId', 'levelId', 'directManagerId', 'withEstablishment'] as const) {
     if (see(key)) out[key] = row[key];
   }
   if (see('directManagerId')) Object.assign(out, { dottedManagerId: row.dottedManagerId });
@@ -164,11 +168,13 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
   if (status) out.linkageStatus = status;
   const result = context.results.get(row.id);
   const code = result?.result ?? null;
+  const mismatch = result?.reason === TRANSFER_REASON_MISMATCH;
   return Object.assign(out, {
     executionResult: code,
     executionResultLabel: code ? ORG_ADJUSTMENT_ITEM_RESULT_LABELS[code] : null,
-    executionReason: result?.reason ?? null,
-    executionMessage: result?.message ?? null,
+    executionReason: mismatch ? 'VALIDATION_FAILED' : (result?.reason ?? null),
+    executionMessage:
+      mismatch && result.message ? transferMismatchMessage(fields, result.message) : (result?.message ?? null),
   });
 }
 

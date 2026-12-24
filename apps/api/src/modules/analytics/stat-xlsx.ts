@@ -18,7 +18,7 @@ const escape = (value: string) =>
 // XML 1.0 不允许的控制字符与非字符码位不写进文件（按码位过滤，免得正则里写控制字符）
 const allowed = (code: number) =>
   code === 9 || code === 10 || code === 13 || (code >= 32 && code !== 0xfffe && code !== 0xffff);
-const clean = (value: string) => [...value].filter((ch) => allowed(ch.codePointAt(0)!)).join('');
+export const clean = (value: string) => [...value].filter((ch) => allowed(ch.codePointAt(0)!)).join('');
 
 /** 列号 → 字母（1 = A）。 */
 export function columnLetters(index: number): string {

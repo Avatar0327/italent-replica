@@ -99,7 +99,7 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
   // S1b-2 的两个（设计 §5.4、§5.5.3）：登录 T2 的会话签发与摘要升级，都授予 app_platform。
   const S1B2_ENTRIES = ['auth_issue_session', 'auth_upgrade_digest'];
   // S1c-1a 的五个（DEC-1433、DEC-1436）：租户准入授 app_user，其余四个授 app_platform。
-  const S1C1A_TENANT = ['auth_admit_tenant'];
+  const S1C1A_TENANT = ['auth_admit_tenant', 'auth_hold_tenant'];
   const S1C1A_ENTRIES = ['auth_admit_platform', 'auth_logout', 'auth_resolve_session', 'auth_touch_session'];
   // S1a-3 的一个（设计 §3.9）：auth-maintenance 的按步骤分批清理，只授予 app_platform。
   const S1A3_ENTRIES = ['auth_purge_expired'];
@@ -143,7 +143,7 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
     );
     expect(names(rows)).toEqual(EXPECTED);
     expect(rows.filter((r) => r.pub)).toEqual([]);
-    expect(names(rows.filter((r) => r.app_user))).toEqual(['auth_admit_tenant']);
+    expect(names(rows.filter((r) => r.app_user))).toEqual(['auth_admit_tenant', 'auth_hold_tenant']);
     expect(names(rows.filter((r) => r.platform))).toEqual(PLATFORM_CALLABLE);
   });
 

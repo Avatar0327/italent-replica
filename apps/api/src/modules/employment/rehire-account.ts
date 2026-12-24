@@ -48,10 +48,11 @@ export async function applyRehireAccount(tx: Tx, ctx: EmployeeStatusHookContext,
   // 编辑已取消的待入职（仍是取消状态）也会经这里落地：取消的重聘不沿用账号
   if (person?.cancelled) return;
   // 组织锁（任职部门校验）已在落地前取过：账号锁在它之后、改名之前取，与移出租户同序（设计 §5.5.3，审查 P2）
-  if (person?.email) await lockBoundAccount(tx, userId);
+  await tx.execute(sql`INSERT INTO exit_account_settings (tenant_id) VALUES (${ctx.tenantId}) ON CONFLICT DO NOTHING`);
+  await tx.execute(sql`SELECT tenant_id FROM exit_account_settings WHERE tenant_id=${ctx.tenantId} FOR SHARE`);
+  const task = person?.leaveId ? await lockTask(tx, ctx.tenantId, person.leaveId) : undefined;
+  if (person?.email) await lockBoundAccount(tx, userId, ctx);
   const renamed = person?.email ? await changeRehireLoginEmail(tx, ctx, userId, person.email) : null;
-  if (!person?.leaveId) return;
-  const task = await lockTask(tx, ctx.tenantId, person.leaveId);
   if (!task || task.userId !== userId) return;
   const write = { ...ctx, expectedRevision: task.revision };
   // 改名使账号 revision +1：本规则停用时记下的 revision 一并前移，否则恢复判定会当成人工改动而不再认领
@@ -74,7 +75,7 @@ async function enableNow(tx: Tx, ctx: EmployeeStatusHookContext, task: AccountTa
   const plan = await facts(inTx, [{ id: ctx.tenantId, timezone: ctx.timezone }], task.userId, ctx.now);
   if (plan.some((f) => f.due) || !plan.some((f) => f.task.businessId === task.businessId && f.terminal)) return;
   // 启用函数先锁账号、恢复成员时才取租户；先按 租户 → 账号 取锁，函数内的锁复用已持有的强锁（设计 §5.5.3）
-  await lockBoundAccount(tx, task.userId);
+  await lockBoundAccount(tx, task.userId, ctx);
   const revision = await enableRehireAccount(tx, ctx, task.userId, task.autoRevision);
   if (revision === null) return;
   // 记下启用后的 revision：重聘失效时据此判断账号是否仍是本规则启用后的状态（人工改过不再认领）
