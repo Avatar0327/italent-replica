@@ -1,18 +1,10 @@
 {
-  "reason": "A86（DEC-967 / DEC-1163 / DEC-1218）：移除三类 HR 的准备事项和材料新增权，以及采集和材料的通用详情按钮。",
-  "add": [],
-  "remove": [
-    "standard_hr_admin/TenantBase.OnboardingCollection/button:detail@list_row",
-    "standard_hr_admin/TenantBase.OnboardingMaterial/button:detail@list_row",
-    "standard_hr_admin/TenantBase.OnboardingMaterial/op:create",
-    "standard_hr_admin/TenantBase.OnboardingPreparation/op:create",
-    "standard_hr_specialist/TenantBase.OnboardingCollection/button:detail@list_row",
-    "standard_hr_specialist/TenantBase.OnboardingMaterial/button:detail@list_row",
-    "standard_hr_specialist/TenantBase.OnboardingMaterial/op:create",
-    "standard_hr_specialist/TenantBase.OnboardingPreparation/op:create",
-    "standard_org_system_admin/TenantBase.OnboardingCollection/button:detail@list_row",
-    "standard_org_system_admin/TenantBase.OnboardingMaterial/button:detail@list_row",
-    "standard_org_system_admin/TenantBase.OnboardingMaterial/op:create",
-    "standard_org_system_admin/TenantBase.OnboardingPreparation/op:create"
-  ]
+  "reason": "FE-R2e2-4c0（DEC-1481 / DEC-1483）为组织系统管理员、人事管理员增加调动原因的查看和编辑权限。",
+  "add": [
+    "standard_hr_admin/TenantBase.OrganizationApproval/field:transferItems.reasonCode:edit",
+    "standard_hr_admin/TenantBase.OrganizationApproval/field:transferItems.reasonCode:view",
+    "standard_org_system_admin/TenantBase.OrganizationApproval/field:transferItems.reasonCode:edit",
+    "standard_org_system_admin/TenantBase.OrganizationApproval/field:transferItems.reasonCode:view"
+  ],
+  "remove": []
 }
