@@ -104,13 +104,15 @@ it('提交同键重放在删行后仍复核首次内容，缺少兼职依据拒�
   expect(await (await replay()).json()).toEqual(body);
   expect((await w.audits(id)).filter((a) => a === 'org-adjustment.submit')).toHaveLength(1);
   // 台账只追加；另造同内容但缺首次依据的回执。
-  const incomplete = randomUUID();
-  await w.inTenant((tx) =>
-    tx.execute(sql`INSERT INTO command_ledger (tenant_id, command_id, request_hash, response_status, response_body)
-      SELECT tenant_id, ${incomplete}, request_hash, response_status, response_body - 'partTime'
-      FROM command_ledger WHERE command_id=${key}`),
-  );
-  expect((await submit(incomplete)).status).toBe(404);
+  for (const path of ['{partTime}', '{partTime,entries,0,buttons}', '{partTime,entries,0,row,id}']) {
+    const incomplete = randomUUID();
+    await w.inTenant((tx) =>
+      tx.execute(sql`INSERT INTO command_ledger (tenant_id, command_id, request_hash, response_status, response_body)
+        SELECT tenant_id, ${incomplete}, request_hash, response_status, response_body #- ${path}::text[]
+        FROM command_ledger WHERE command_id=${key}`),
+    );
+    expect((await submit(incomplete)).status, path).toBe(404);
+  }
 });
 
 it('原值按结束与转移分列，空结束日保留，节点勾选同时裁剪两边', async () => {
