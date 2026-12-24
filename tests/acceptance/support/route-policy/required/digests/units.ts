@@ -588,10 +588,10 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/employment/exit-import-file.ts': {
     appendProvinceHeaders: 'bf3bdf387d01',
-    errorCell: 'bd4079a18e6a',
+    errorCell: '242e112887dd',
     requireExitImportButton: '6af404a6d69d',
     requireExitImportDownloadAccess: 'dda1a1e1060d',
-    viewableColumns: '825673313560',
+    shownColumns: 'ca8a10acc5e8',
   },
   'apps/api/src/modules/employment/exit-import-history.ts': {
     listExitImportHistory: 'dd4df9ace6b2',
@@ -636,6 +636,19 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/employment/handled-read.ts': {
     selectHandledRead: '8a4056c7f6b1',
+  },
+  'apps/api/src/modules/employment/import-access.ts': {
+    authorizeExit: 'a19b95887273',
+    requireImportBatch: '9a3a8cda45f4',
+  },
+  'apps/api/src/modules/employment/import-projection.ts': {
+    projectImportResults: '7edbda04b9a0',
+    projectRowResult: 'c5f7a23ed6ab',
+  },
+  'apps/api/src/modules/employment/import-routes.ts': {
+    history: '7d960724fa82',
+    'route:GET /api/tenant/imports/batches': '32c2c9280d5f',
+    'route:GET /api/tenant/imports/batches/:id/rows': 'c48d3def3d39',
   },
   'apps/api/src/modules/employment/integration-regularization-adapter.ts': {
     closeRegularization: '3a8d77b84d35',
@@ -3129,7 +3142,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/exit-import-file.ts#errorCell': '7f5f1b53109e',
   'apps/api/src/modules/employment/exit-import-file.ts#requireExitImportButton': '4162032a8306',
   'apps/api/src/modules/employment/exit-import-file.ts#requireExitImportDownloadAccess': '816c06b8f0ef',
-  'apps/api/src/modules/employment/exit-import-file.ts#viewableColumns': 'c4db19dd2948',
+  'apps/api/src/modules/employment/exit-import-file.ts#shownColumns': '2374f84b5937',
   'apps/api/src/modules/employment/exit-import-history.ts#listExitImportHistory': '021e9e358b59',
   'apps/api/src/modules/employment/exit-import.ts#requireExitImportAccess': 'a5a74c1714f0',
   'apps/api/src/modules/employment/exit-import.ts#requireExitImportProfileAccess': 'f7dd7f24747e',
@@ -3160,6 +3173,13 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/forward-preview.ts#previewEmploymentForwardUpdate': '1cd669920157',
   'apps/api/src/modules/employment/forward-update.ts#forwardUpdateEmployment': 'e808028f9b09',
   'apps/api/src/modules/employment/handled-read.ts#selectHandledRead': '01704aa908da',
+  'apps/api/src/modules/employment/import-access.ts#authorizeExit': 'd5cf47e226cd',
+  'apps/api/src/modules/employment/import-access.ts#requireImportBatch': '087c52a28afc',
+  'apps/api/src/modules/employment/import-projection.ts#projectImportResults': 'a2ebe8accbf3',
+  'apps/api/src/modules/employment/import-projection.ts#projectRowResult': '9584610d42ae',
+  'apps/api/src/modules/employment/import-routes.ts#history': '27ee0cf61fb6',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': '329931267bee',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': 'a70e1543b701',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': '6b52c01e43f5',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': '4c77bf9b800e',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': '9c4d15a09456',

@@ -45,6 +45,7 @@ import {
 import { registerOrgRoutes } from './modules/org/routes.js';
 import { registerJobEstablishmentRoutes } from './modules/job/register.js';
 import { registerPersonnelRoutes } from './modules/personnel/routes.js';
+import { registerImportRoutes } from './modules/employment/import-routes.js';
 import { registerEmploymentRoutes } from './modules/employment/routes.js';
 import { registerApprovalRoutes } from './modules/approval/routes.js';
 import { createPlatformRouter } from './modules/platform/routes.js';
@@ -89,6 +90,7 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
   registerIntegrationViewRoutes, // BE-16 16b-2 融入计划只读与五视图
   registerMyIntegrationRoutes,
   registerWelcomeRoutes, // BE-16 16a-7 欢迎信与手册
+  registerImportRoutes,
   registerEmploymentRoutes, // R1-T05 任职记录版本链
   registerPersonnelRoutes, // R1-T12 人员信息与子集
   registerApprovalRoutes, // R1-T07 审批中心
@@ -120,6 +122,7 @@ const TENANT_MODULES: readonly TenantRouteModule[] = [
 ];
 
 export interface AppDeps {
+  readonly imports?: TenantRouteDeps['imports'];
   /** B-01 正式登录的口令与限频配置；缺省读环境变量（pepper 缺失时登录一律 401）。 */
   readonly auth?: AuthDeps;
   /** 不传则 /readyz 返回 503，不挂载租户和平台接口。/healthz 始终只报告进程存活。 */
@@ -254,6 +257,7 @@ export function createApp(deps: AppDeps = {}): Hono & { readonly onboardingAddAu
 
 function createTenantRouter(db: Db, deps: AppDeps, formulaIdBinding: boolean): Hono<TenantEnv> {
   const routeDeps: TenantRouteDeps = {
+    imports: deps.imports,
     db,
     authorize: deps.authorize ?? createPermissionAuthorizer(db, undefined, deps.clock),
     clock: deps.clock ?? (() => new Date()),
