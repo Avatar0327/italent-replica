@@ -2,7 +2,7 @@
 import { App as AntApp } from 'antd';
 import { act, createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useNavigate } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SessionProvider } from '../foundation/Session.js';
 import { AdjustmentPage } from './AdjustmentPage.js';
@@ -71,6 +71,9 @@ let count: number | undefined;
 let resultType: string;
 let conflict: boolean;
 const changedDate = '2032-07-15';
+const thirdDate = '2032-08-26';
+let advance: () => void;
+let advanceAfterWrite: boolean;
 beforeEach(() => {
   session.identityKey = crypto.randomUUID();
   hidden.clear();
@@ -86,12 +89,16 @@ beforeEach(() => {
   root = createRoot(document.body.appendChild(document.createElement('div')));
   let revision = 1;
   let effectiveDate = date;
+  advanceAfterWrite = false;
+  advance = () => {
+    revision += 1;
+    effectiveDate = revision === 2 ? changedDate : thirdDate;
+  };
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (init.method !== 'GET') {
       writes.push([url, init.method, new Headers(init.headers).get('if-match'), JSON.parse(String(init.body))]);
       if (conflict) {
-        revision += 1;
-        effectiveDate = changedDate;
+        advance();
         return Response.json({ error: { code: 'REVISION_CONFLICT', message: '合成版本冲突' } }, { status: 409 });
       }
       if (!status) throw new TypeError('offline');
@@ -107,7 +114,11 @@ beforeEach(() => {
         return Response.json({ error: { code, message } }, { status });
       }
       const id = url.split('/').at(-1);
-      return Response.json({ adjustmentId: 'positions', revision: ++revision, items: [{ id }] });
+      const saved = ++revision;
+      if (advanceAfterWrite) advance();
+      if (url === detail || url.endsWith('/submit') || url.endsWith('/void'))
+        return Response.json({ id: 'positions', revision: saved });
+      return Response.json({ adjustmentId: 'positions', revision: saved, items: [{ id }] });
     }
     reads.push(url);
     if (url.includes('/commands/'))
@@ -124,6 +135,11 @@ beforeEach(() => {
         id: 'positions',
         revision,
         createdBy: 'writer',
+        subject: '合成申请' + revision,
+        content: '申请内容第' + revision + '版',
+        approvalSubjectOrgId: 'old',
+        approvalSubjectOrgName: '原组织',
+        adjustmentRange: [{ orgId: 'old', name: '原组织' }],
         approvalStatus: 0,
         approvalInstanceId: null,
         contentView: { mode: 'live' },
@@ -133,7 +149,7 @@ beforeEach(() => {
     if (url === list) {
       const rows = [
         { id: 'add', adjustType: 1, name: '甲', orgId: { itemRef: 'ref' }, postId: 'post' },
-        original,
+        revision === 1 ? original : { ...original, name: '他人职位' + revision },
         { id: 'stop', adjustType: 3, targetPositionId: 'b', baseVersionId: 'oldVersion' },
         { id: 'copy', adjustType: 4, sourcePositionId: 'a', baseVersionId: 'v', orgId: { itemRef: 'missing-ref' } },
       ];
@@ -142,9 +158,10 @@ beforeEach(() => {
       );
       return Response.json({ items, hiddenRowCount: 57, section: 'position', adjustmentId: 'positions' });
     }
-    if (url === detail + '/items/org')
-      return Response.json({ items: [{ id: 'ref', adjustType: 1, name: '本单组织' }] });
-    if (url === detail + '/preview') return Response.json({ roots });
+    const name = revision === 1 ? '本单组织' : '他人组织' + revision;
+    if (url === detail + '/items/org') return Response.json({ items: [{ id: 'ref', adjustType: 1, name }] });
+    if (url === detail + '/preview')
+      return Response.json({ roots: roots.map((node) => (node.itemId ? { ...node, name } : node)), effectiveDate });
     if (url.startsWith('/api/tenant/job/')) {
       if (url.includes('?asOf=') && !url.includes('pageSize='))
         return Response.json({ name: people[url.split('?')[0]!.split('/').at(-1) as keyof typeof people] });
@@ -561,4 +578,152 @@ it('P2-2 删除冲突确认后换成新建，不沿用删除的命令上下文',
   resultType = 'POST ' + collection + '/:id/position-items';
   await click('查询结果');
   expect(button('新建职位').disabled).toBe(false);
+});
+
+function HistoryPage() {
+  const navigate = useNavigate();
+  return h('main', null, h('button', { onClick: () => navigate(-1) }, '浏览器后退'), h(AdjustmentPage));
+}
+async function enterFromDetail() {
+  const children = h(MemoryRouter, { initialEntries: [path + '?id=positions'] }, h(HistoryPage));
+  await act(async () => root.render(h(AntApp, null, h(SessionProvider, { session, children }))));
+  await click('去调整');
+  await click(view);
+}
+async function confirmDeleteConflict(id: string) {
+  conflict = true;
+  await removeItem(id);
+  conflict = false;
+  await click(checked);
+}
+async function createOrg() {
+  await click('新建组织');
+  await change('上级组织', 'old');
+  await change('组织名称', '合成新组织');
+  await click('保存');
+}
+const detailReads = () => reads.filter((url) => url === detail).length;
+const orgEndpoint = detail + '/org-items';
+it.each(['返回', '浏览器后退'])('R2 a 职位确认后%s，再进入换行删除使用重读版本', async (leave) => {
+  await enterFromDetail();
+  await confirmDeleteConflict('change');
+  const before = detailReads();
+  await click(leave);
+  await click('去调整');
+  await click(view);
+  await removeItem('copy');
+  expect(writes[1]).toEqual([endpoint + '/copy', 'DELETE', '2', {}]);
+  expect(detailReads()).toBe(before + 2);
+});
+it('R2 b 职位确认第二版、组织确认第三版，切回职位候选和新增共用第三版', async () => {
+  await open();
+  await confirmDeleteConflict('change');
+  await click(org);
+  await confirmDeleteConflict('ref');
+  const start = reads.length;
+  await click(view);
+  await fillPosition();
+  await click('保存');
+  expect(writes.map((w) => w[2])).toEqual(['1', '2', '3']);
+  const jobs = reads.slice(start).filter((url) => url.startsWith('/api/tenant/job/'));
+  expect(jobs.some((url) => url.includes('/posts?asOf=' + thirdDate))).toBe(true);
+  expect(jobs.every((url) => url.includes('asOf=' + thirdDate))).toBe(true);
+});
+it.each(['org', 'position'])('R2 c F-775 从 %s 确认后新建组织用已确认版本并保存成功', async (section) => {
+  await open(section);
+  await confirmDeleteConflict(section === 'org' ? 'ref' : 'change');
+  if (section === 'position') await click(org);
+  await createOrg();
+  expect(writes[1]).toEqual([
+    orgEndpoint,
+    'POST',
+    '2',
+    { entry: 'detail.create', adjustType: 1, parent: { orgId: 'old' }, name: '合成新组织' },
+  ]);
+  expect(row('ref').textContent).toContain('他人组织3');
+  expect(button('新建组织').disabled).toBe(false);
+});
+it('R2 d 职位确认后组织列表和编辑表单有他人新名称，仅发自己的简称', async () => {
+  await open('org');
+  expect(row('ref').textContent).toContain('本单组织');
+  await click(view);
+  await confirmDeleteConflict('change');
+  await click(org);
+  expect(row('ref').textContent).toContain('他人组织2');
+  await click('编辑明细', row('ref'));
+  expect(document.querySelector<HTMLInputElement>('[aria-label="组织名称"]')?.value).toBe('他人组织2');
+  await change('简称', '我的简称');
+  await click('保存');
+  expect(writes[1]).toEqual([orgEndpoint + '/ref', 'PATCH', '2', { shortName: '我的简称' }]);
+});
+it('R2 d 组织确认后职位列表和同单组织引用更新，变更只发新职务', async () => {
+  await open();
+  expect(row('change').textContent).toContain('旧名');
+  await click(org);
+  await confirmDeleteConflict('ref');
+  await click(view);
+  expect(row('change').textContent).toContain('他人职位2');
+  expect(row('add').textContent).toContain('他人组织2');
+  await click('变更职位');
+  await pick('目标职位', 'a');
+  await pick('职务', 'other');
+  await click('保存');
+  expect(writes[1]).toEqual([endpoint, 'POST', '2', { adjustType: 2, targetPositionId: 'a', postId: 'other' }]);
+});
+it('R2 e 自动重读不确认，两边写入锁定，直接返回不重读，详情只用原版本', async () => {
+  await conflictOnDelete();
+  const before = detailReads();
+  await click(org);
+  expect(button('新建组织').disabled).toBe(true);
+  await click('返回');
+  expect(detailReads()).toBe(before);
+  expect(document.body.textContent).toContain('申请内容第1版');
+  await click('提交审批');
+  expect(writes[1]).toEqual([detail + '/submit', 'POST', '1', {}]);
+});
+it('R2 f 组织编辑核对后保留草稿，行 id 不能覆盖申请单 id', async () => {
+  await open('org');
+  await click('编辑明细', row('ref'));
+  await change('简称', '我的草稿');
+  conflict = true;
+  await click('保存');
+  conflict = false;
+  await click(checked);
+  expect(document.querySelector<HTMLInputElement>('[aria-label="简称"]')?.value).toBe('我的草稿');
+  expect(document.querySelector<HTMLInputElement>('[aria-label="组织名称"]')?.value).toBe('他人组织2');
+  await click('取消');
+  await click(view);
+  await removeItem('add');
+  expect(writes[1]).toEqual([endpoint + '/add', 'DELETE', '2', {}]);
+});
+it.each(['提交审批', '作废', '修改申请'])('R2 g 退出时已到第三版，详情先显示第三版再%s', async (action) => {
+  await open();
+  await confirmDeleteConflict('change');
+  advance();
+  const before = detailReads();
+  await click('返回');
+  expect(detailReads()).toBe(before + 1);
+  expect(document.body.textContent).toContain('申请内容第3版');
+  expect(document.body.textContent).toContain(thirdDate);
+  await click(action);
+  if (action === '作废') await click(action, document.querySelector('.ant-modal')!);
+  if (action === '修改申请') {
+    await change('调整主题', '从第三版修改');
+    await click('保存');
+    expect(writes[1]).toEqual([detail, 'PATCH', '3', { subject: '从第三版修改' }]);
+  } else {
+    expect(writes[1]).toEqual([detail + (action === '作废' ? '/void' : '/submit'), 'POST', '3', {}]);
+  }
+});
+it.each(['org', 'position'])('R2 h %s 写成功后其他人再修改，后续写使用详情重读版本', async (section) => {
+  await open(section);
+  advanceAfterWrite = true;
+  await removeItem(section === 'org' ? 'ref' : 'change');
+  advanceAfterWrite = false;
+  expect(detailReads()).toBe(2);
+  if (section === 'org') await click(view);
+  await fillPosition();
+  await click('保存');
+  expect(writes[1]?.slice(0, 3)).toEqual([endpoint, 'POST', '3']);
+  expect(reads.some((url) => url.includes('/posts?asOf=' + thirdDate))).toBe(true);
 });
