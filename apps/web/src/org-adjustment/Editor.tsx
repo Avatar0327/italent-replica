@@ -1,3 +1,6 @@
+import { ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
+import { useAdjustmentAccess } from './commands.js';
+import { PositionEditor } from './PositionItems.js';
 import { Button, Col, Row, Space, Table, Tree, type TreeDataNode } from 'antd';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -46,16 +49,23 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
       <div className="oa-section-heading">
         <h2>{text.editorTitle}</h2>
         <Space>
-          <Button type={list ? 'default' : 'primary'} onClick={() => switchView(false)}>
+          <Button type={list || views.position ? 'default' : 'primary'} onClick={() => switchView()}>
             {text.previewView}
           </Button>
-          <Button type={list ? 'primary' : 'default'} onClick={() => switchView(true)}>
+          <Button type={list ? 'primary' : 'default'} onClick={() => switchView('org')}>
             {text.listView}
           </Button>
+          {views.visible && (
+            <Button type={views.position ? 'primary' : 'default'} onClick={() => switchView('position')}>
+              {text.positionView}
+            </Button>
+          )}
         </Space>
         <Button onClick={back}>{text.back}</Button>
       </div>
-      {list ? <OrgList {...props} views={views} /> : renderPreview()}
+      {views.position && <PositionEditor {...props} remote={views.remote} />}
+      {list && <OrgList {...props} views={views} />}
+      {!list && !views.position && renderPreview()}
     </div>
   );
 
@@ -99,13 +109,17 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
 
 function useViews(id: string) {
   const [params, setParams] = useSearchParams();
+  const { field } = useAdjustmentAccess();
+  const visible = ORG_ADJUSTMENT_SECTION_FIELDS.positionItems.some((key) => field(key).visible);
+  const position = visible && params.get('view') === 'position';
   const list = params.get('view') === 'org';
   const tree = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(detailPath(id) + '/preview');
-  const remote = useRemote<{ items: OrgItem[] }>(list ? detailPath(id) + '/items/org' : null);
-  const switchView = (show: boolean) => {
-    if (show && !list) remote.refresh();
+  const section = position ? 'position' : 'org';
+  const remote = useRemote<{ items: OrgItem[] }>(list || position ? detailPath(id) + '/items/' + section : null);
+  const switchView = (show?: 'org' | 'position') => {
+    if (show && params.get('view') !== show) remote.refresh();
     const next = new URLSearchParams(params);
-    if (show) next.set('view', 'org');
+    if (show) next.set('view', show);
     else next.delete('view');
     setParams(next, { replace: true });
   };
@@ -119,7 +133,7 @@ function useViews(id: string) {
       tree.refresh();
     },
   };
-  return { list, switchView, preview, tree, remote };
+  return { list, visible, position, switchView, preview, tree, remote };
 }
 
 function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {

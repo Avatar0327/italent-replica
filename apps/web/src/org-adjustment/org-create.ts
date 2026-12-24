@@ -11,16 +11,18 @@ import { text } from './messages.js';
 import { collection, orgReceipt, itemValues, detailPath, type Detail, type OrgEntry, type OrgItem } from './model.js';
 
 // 发送与结果回查共用路径模板，只有路由 5 发送差异字段。
-function route(entry: unknown, id = ':id') {
+function route(entry: unknown, partition: unknown, id = ':id') {
+  const section = partition === 'position' ? 'position' : 'org';
   if (entry === 'rebaseAll') return { method: 'POST', suffix: '/rebase', exact: true } as const;
   if (entry === 'rebase') return { method: 'POST', suffix: `/items/org/${id}/rebase`, exact: true } as const;
-  if (entry === 'delete') return { method: 'DELETE', suffix: `/org-items/${id}`, exact: true } as const;
+  if (entry === 'delete') return { method: 'DELETE', suffix: `/${section}-items/${id}`, exact: true } as const;
   if (entry === 'edit') return { method: 'PATCH', suffix: `/org-items/${id}`, exact: false } as const;
-  return { method: 'POST', suffix: '/org-items', exact: false } as const;
+  return { method: 'POST', suffix: `/${section}-items`, exact: section === 'position' } as const;
 }
 
 export interface OrgWrite {
-  entry: OrgEntry | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
+  section?: 'position';
+  entry: OrgEntry | 'position' | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
   itemId?: string;
   baseline?: Values;
   body(values: Values): Values;
@@ -51,7 +53,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   async function queryResult() {
     const result = await command.recoverResult((sent, state) =>
       queryCommandResult(api, sent.id, async (summary) => {
-        const { method, suffix, exact } = route(state.context?.entry);
+        const { method, suffix, exact } = route(state.context?.entry, state.context?.section);
         const type = `${method} ${collection}/:id${suffix}`;
         if (
           state.businessId !== row.id ||
@@ -80,9 +82,9 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
       values,
       editableFields,
       patchOnly: entry === 'edit',
-      context: { entry, effectiveDate, ...(itemId && { itemId }) },
+      context: { entry, section: write.section ?? 'org', effectiveDate, ...(itemId && { itemId }) },
       send: async (sent) => {
-        const { method, suffix } = route(entry, itemId && encodeURIComponent(itemId));
+        const { method, suffix } = route(entry, write.section, itemId && encodeURIComponent(itemId));
         const receipt = await api
           .request(path + suffix, { method, command: { ...sent, body: write.body(sent.body) } })
           .catch((error: unknown) => {

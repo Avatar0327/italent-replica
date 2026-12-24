@@ -132,12 +132,7 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
         <h2>{text.preview}</h2>
         <Preview id={row.id} />
       </section>
-      {!!row.sections.org?.count && (
-        <section aria-label={text.items}>
-          <h2>{text.items}</h2>
-          <OrgSections id={row.id} />
-        </section>
-      )}
+      {(!!row.sections.org?.count || !!row.sections.position?.count) && <OrgSections row={row} />}
       <section aria-label={text.history}>
         <h2>{text.history}</h2>
         <ApprovalHistory key={row.approvalInstanceId ?? 'empty'} id={row.approvalInstanceId} />

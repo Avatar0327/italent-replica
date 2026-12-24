@@ -1,4 +1,5 @@
 import { Alert, Button, Space, Table, Timeline, type TableColumnsType } from 'antd';
+import { PositionTable } from './PositionItems.js';
 import { PersonName } from '../org/PersonFields.js';
 import { useCreateAccess } from './CreateActions.js';
 import { text } from './messages.js';
@@ -11,7 +12,7 @@ import { ApiError } from '../foundation/client.js';
 import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { RemoteContent, useRemote } from '../org/page-support.js';
-import { detailPath, display, type OrgItem } from './model.js';
+import { detailPath, display, type Detail, type OrgItem } from './model.js';
 
 const organizationColumns = [
   [text.name, 'name'],
@@ -61,8 +62,10 @@ export const outcomes: TableColumnsType<OrgItem> = [
   },
 ];
 
-export function OrgSections({ id }: { id: string }) {
-  const remote = useRemote<{ items: OrgItem[] }>(`${detailPath(id)}/items/org`);
+export function OrgSections({ row }: { row: Detail }) {
+  const path = detailPath(row.id) + '/items/';
+  const remote = useRemote<{ items: OrgItem[] }>(row.sections.org?.count ? path + 'org' : null);
+  const positions = useRemote<{ items: OrgItem[] }>(row.sections.position?.count ? path + 'position' : null);
   const roles = useRoleColumns();
   const groups = [
     { type: 1, title: text.addedSection, columns: [...allColumns.slice(0, 3), ...roles] },
@@ -70,7 +73,7 @@ export function OrgSections({ id }: { id: string }) {
     { type: 3, title: text.stoppedSection, columns: [allColumns[3]!, ...allColumns.slice(6), ...roles] },
     { type: undefined, title: text.otherSection, columns: [...allColumns, ...roles] },
   ];
-  return (
+  const organizations = (
     <RemoteContent state={remote}>
       {groups.map((group) => {
         const rows = remote.data?.items.filter((item) => item.adjustType === group.type) ?? [];
@@ -89,6 +92,22 @@ export function OrgSections({ id }: { id: string }) {
         ) : null;
       })}
     </RemoteContent>
+  );
+  return (
+    <>
+      {!!row.sections.org?.count && (
+        <section aria-label={text.items}>
+          <h2>{text.items}</h2>
+          {organizations}
+        </section>
+      )}
+      {!!row.sections.position?.count && (
+        <section aria-label={text.positionItems}>
+          <h2>{text.positionItems}</h2>
+          <PositionTable row={row} remote={positions} orgs={remote.data?.items} />
+        </section>
+      )}
+    </>
   );
 }
 

@@ -81,7 +81,8 @@ export function useDrag({ row, roots, refresh, preview }: Props) {
   return { drag, modal };
 }
 
-export function EditorActions({ row, roots, selected, refresh, preview, item }: Props & { item?: OrgItem }) {
+type ActionProps = Props & { item?: OrgItem; position?: boolean };
+export function EditorActions({ row, roots, selected, refresh, preview, item, position }: ActionProps) {
   const { edit, field } = useAdjustmentAccess();
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
   const { form, save, notice } = useOrgCreate(row, refresh, preview, field('effectiveDate').visible);
@@ -93,13 +94,15 @@ export function EditorActions({ row, roots, selected, refresh, preview, item }: 
     const previous = form.peek()?.context;
     if (previous?.entry !== action || previous.itemId !== itemId) form.clear();
     // 与新建共用页面上的 CommandStatus，拒绝和未知结果留给内核展示、恢复。
-    void save({ entry: action, itemId, body: () => ({}) }, {}, []).catch(() => undefined);
+    void save({ section: position ? 'position' : undefined, entry: action, itemId, body: () => ({}) }, {}, []).catch(
+      () => undefined,
+    );
   }
   if (!edit) return null;
   return (
     <>
       <Space wrap>
-        {id && detail.can('DelteOrgApprovalDetail', 'list_row') && (
+        {id && (position || detail.can('DelteOrgApprovalDetail', 'list_row')) && (
           <>
             <Button danger disabled={disabled} onClick={() => remove(id)}>
               {text.remove}
@@ -119,7 +122,7 @@ export function EditorActions({ row, roots, selected, refresh, preview, item }: 
             </Modal>
           </>
         )}
-        {id && detail.can('EditOrgApprovalDetail', 'list_row') && (
+        {id && !position && detail.can('EditOrgApprovalDetail', 'list_row') && (
           <Button disabled={disabled} onClick={() => run('rebase', id)}>
             {text.rebase}
           </Button>
