@@ -81,6 +81,7 @@ beforeEach(() => {
   status = 200;
   reads = [];
   writes = [];
+  let revision = 1;
   current = async () => Response.json({ personInChargeId: 'old' });
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (init.method !== 'GET') {
@@ -94,11 +95,13 @@ beforeEach(() => {
           409: conflict ? 'REVISION_CONFLICT' : 'CONFLICT',
           413: 'PAYLOAD_TOO_LARGE',
         }[status];
+        if (code === 'REVISION_CONFLICT') revision += 1;
         return Response.json({ error: { code, message: '联动拒绝' + status } }, { status });
       }
+      revision += 1;
       return Response.json({
         adjustmentId: 'roles',
-        revision: writes.length + 1,
+        revision,
         items: [{ id: url.split('/').at(-1) }],
       });
     }
@@ -107,7 +110,7 @@ beforeEach(() => {
       return Response.json({
         id: 'roles',
         createdBy: 'writer',
-        revision: writes.length + 1,
+        revision,
         effectiveDate: hidden.has('effectiveDate') ? undefined : date,
         approvalStatus: 0,
         approvalInstanceId: null,
@@ -731,6 +734,8 @@ it('R2 P2-1 状态裁剪仍可清除失效联动，未清时展示服务端 400'
   status = 200;
   await click('保存');
   expect(writes[1]).toEqual([endpoint + '/change', 'PATCH', { ...rename, ...emptyLinks }]);
+  expect(revisions).toEqual(['1', '1']);
+  expect(draft()).toBeUndefined();
 });
 
 it.each([true, false, undefined])('R2 P2-1 状态 %s 仍禁止绕过上级权限从是改否', async (isStaged) => {
