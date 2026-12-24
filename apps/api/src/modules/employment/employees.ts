@@ -9,6 +9,7 @@ import {
   type EntryStatusCode,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { assertTenantInitGate } from '../../tenant-init-gate.js';
 import {
   assertRevision,
   auditEmployment,
@@ -79,6 +80,7 @@ export async function createEmployee(tx: Tx, ctx: EmploymentContext, input: { co
   if (duplicate) throw new AppError('CONFLICT', '工号在当前租户已存在');
   const id = randomUUID();
   // ON CONFLICT 覆盖并发同工号创建；不捕获已中止事务中的唯一约束异常。
+  await assertTenantInitGate(tx, ctx.tenantId);
   const inserted = rowsOf<{ id: string }>(
     await tx.execute(sql`
     INSERT INTO employment_employees(id,tenant_id,code,name,created_at)

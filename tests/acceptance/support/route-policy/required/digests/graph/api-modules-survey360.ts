@@ -644,7 +644,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/survey360/client-ip.ts#isTrusted': ['#bucketAddress', '#trustedList'],
   'apps/api/src/modules/survey360/client-ip.ts#parseAddress': ['#ipv6Groups'],
   'apps/api/src/modules/survey360/client-ip.ts#parseTrustedProxyCidrs': ['#isValidCidr'],
-  'apps/api/src/modules/survey360/client-ip.ts#requestBucket': ['#clientBucket'],
+  'apps/api/src/modules/survey360/client-ip.ts#requestBucket': ['#clientBucket', '#socketPeer'],
   'apps/api/src/modules/survey360/client-ip.ts#trustedList': ['#lists'],
   'apps/api/src/modules/survey360/confirm-candidates.ts#LIST_PAGE': [
     'packages/domain/src/personnel/catalog.ts#PERSONNEL_OBJECT',
