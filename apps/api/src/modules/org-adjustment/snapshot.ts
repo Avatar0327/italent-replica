@@ -25,6 +25,8 @@ import { loadItems, type OrgItem } from './items-store.js';
 import { loadAdjustment, type AdjustmentView } from './service.js';
 import { establishmentSnapshot } from './establishment-read.js';
 import { loadEstablishments } from './establishment-items.js';
+import { loadPartTimes, type PartTimeItem } from './part-time-items.js';
+import { partTimeSnapshot } from './part-time-read.js';
 import { loadPositions } from './position-items.js';
 import { positionSnapshot } from './position-read.js';
 import { transferSection } from './transfer-snapshot.js';
@@ -103,12 +105,19 @@ export function buildSnapshot(
   positionCount = 0,
   establishments = { values: {} as Values, originals: {} as Values },
   establishmentCount = 0,
+  partTimes: readonly PartTimeItem[] = [],
 ): BusinessSnapshot {
   const head = headValues(view);
   const org = orgSection(items, baselines);
   const transfer = transferSection(transfers, sources, owners, contractValues);
   const section = {
-    values: { ...org.values, ...transfer.values, ...positions.values, ...establishments.values },
+    values: {
+      ...org.values,
+      ...transfer.values,
+      ...positions.values,
+      ...establishments.values,
+      ...partTimeSnapshot(partTimes),
+    },
     originals: { ...org.originals, ...transfer.originals, ...positions.originals, ...establishments.originals },
   };
   return {
@@ -125,6 +134,7 @@ export function buildSnapshot(
       ...section.values,
       'orgItems.count': items.length,
       ...(positionCount ? { 'positionItems.count': positionCount } : {}),
+      ...(partTimes.length ? { 'partTimeItems.count': partTimes.length } : {}),
       ...(establishmentCount ? { 'establishmentItems.count': establishmentCount } : {}),
       ...(transfers.length ? { 'transferItems.count': transfers.length } : {}),
     },
@@ -201,6 +211,7 @@ export async function orgAdjustmentSnapshot(tx: Tx, tenantId: string, id: string
     positions.length,
     establishmentSnapshot(establishments),
     establishments.length,
+    await loadPartTimes(tx, tenantId, id),
   );
 }
 
