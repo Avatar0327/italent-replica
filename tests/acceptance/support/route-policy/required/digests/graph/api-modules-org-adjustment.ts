@@ -952,7 +952,6 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenPartTimes': [
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
-    'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#loadPartTimes',
     'apps/api/src/modules/org-adjustment/part-time-read.ts#partTimeSectionShown',
     'apps/api/src/modules/org-adjustment/part-time-read.ts#visiblePartTimes',
@@ -1297,22 +1296,22 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/part-time-read.ts#codes': [
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_SECTION_FIELDS',
   ],
-  'apps/api/src/modules/org-adjustment/part-time-read.ts#entries': [
-    'apps/api/src/modules/org-adjustment/disclosure.ts#canSee',
-    '#codes',
-  ],
   'apps/api/src/modules/org-adjustment/part-time-read.ts#partTimeSectionShown': [
     'apps/api/src/modules/org-adjustment/disclosure.ts#canSee',
     '#codes',
   ],
-  'apps/api/src/modules/org-adjustment/part-time-read.ts#partTimeSnapshot': ['#entries'],
-  'apps/api/src/modules/org-adjustment/part-time-read.ts#projectPartTime': ['#entries'],
+  'apps/api/src/modules/org-adjustment/part-time-read.ts#projectPartTime': [
+    'apps/api/src/modules/org-adjustment/disclosure.ts#canSee',
+    '#codes',
+  ],
   'apps/api/src/modules/org-adjustment/part-time-read.ts#visiblePartTimes': [
     'apps/api/src/modules/employment/visibility.ts#employmentCreator',
     'apps/api/src/modules/org-adjustment/disclosure.ts#orgInScope',
     'apps/api/src/modules/org-adjustment/disclosure.ts#visibleItems',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
+    'apps/api/src/modules/org-adjustment/position-read.ts#positionSectionShown',
+    'apps/api/src/modules/org-adjustment/position-read.ts#visiblePositions',
     'apps/api/src/modules/org/read-model.ts#rowsOf',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
@@ -1995,6 +1994,7 @@ export const GRAPH: Graph = {
     '#checkWorld',
   ],
   'apps/api/src/modules/org-adjustment/service.ts#checkPartTimes': [
+    'apps/api/src/modules/org-adjustment/item-tree.ts#followsStaged',
     'apps/api/src/modules/org-adjustment/part-time-access.ts#partTimeMisses',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeBaselineIssues',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
@@ -2041,7 +2041,6 @@ export const GRAPH: Graph = {
     '#persistHead',
   ],
   'apps/api/src/modules/org-adjustment/snapshot.ts#buildSnapshot': [
-    'apps/api/src/modules/org-adjustment/part-time-read.ts#partTimeSnapshot',
     '#filled',
     '#headValues',
     '#orgSection',
@@ -2060,7 +2059,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/establishment-items.ts#loadEstablishments',
     'apps/api/src/modules/org-adjustment/establishment-read.ts#establishmentSnapshot',
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
-    'apps/api/src/modules/org-adjustment/part-time-items.ts#loadPartTimes',
     'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
     'apps/api/src/modules/org-adjustment/position-read.ts#positionSnapshot',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',

@@ -16,7 +16,7 @@ import { partTimeMisses } from './part-time-access.js';
 import { partTimeBaselineIssues, partTimeSources, sourceIds } from './part-time-items.js';
 import { positionIssues, positionMisses } from './position-items.js';
 import { checkOrgItems } from './item-check.js';
-import { type ItemWorld, loadWorld, OUT_OF_RANGE, outOfRange } from './item-tree.js';
+import { followsStaged, type ItemWorld, loadWorld, OUT_OF_RANGE, outOfRange } from './item-tree.js';
 import { checkTransferItems } from './transfer-check.js';
 import { transferMisses } from './transfer-items.js';
 import { assertOrgsActive, inactiveOrgs, ORG_INACTIVE } from './range.js';
@@ -199,14 +199,33 @@ export async function checkWorld(tx: Tx, world: ItemWorld, now: Date) {
 }
 
 async function checkPartTimes(tx: Tx, world: ItemWorld, rangeOnly: boolean) {
-  const { tenantId, partTimes, view } = world;
+  const { tenantId, view } = world;
+  const staged = new Set(world.items.filter((item) => item.isStaged).map((item) => item.id));
+  const partTimes = rangeOnly ? world.partTimes : world.partTimes.filter((row) => !followsStaged(row, staged));
   const sources = await partTimeSources(tx, tenantId, sourceIds(partTimes), view.effectiveDate);
   const misses = partTimeMisses(world, partTimes, (row) =>
     row.partTimeRecordId ? (sources.get(row.partTimeRecordId)?.departmentId ?? null) : null,
   );
   if (rangeOnly) return misses;
-  const baseline = await partTimeBaselineIssues(tx, tenantId, view.effectiveDate, partTimes, sources);
-  return [...misses, ...baseline];
+  const issues = await partTimeBaselineIssues(tx, tenantId, view.effectiveDate, partTimes, sources);
+  const stagedPositions = new Set(
+    world.positions
+      .filter((row) => followsStaged(row, staged) || (row.orgItemId && staged.has(row.orgItemId)))
+      .map((row) => row.id),
+  );
+  for (const row of partTimes) {
+    if (
+      (row.departmentItemId && staged.has(row.departmentItemId)) ||
+      (row.positionItemId && stagedPositions.has(row.positionItemId))
+    )
+      issues.push({
+        section: 'partTime',
+        itemId: row.id,
+        reason: 'ORG_ADJUSTMENT_STAGED_REFERENCE',
+        message: '兼职引用了暂存的组织或职位明细',
+      });
+  }
+  return [...misses, ...issues];
 }
 
 /** 锁行 → revision → 申请人 → 状态；返回改前视图。 */

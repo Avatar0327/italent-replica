@@ -151,7 +151,8 @@ export function partTimeMisses(
 ) {
   const nodes = rangeNodes(world, world.items);
   return rows.flatMap((row) => {
-    const refs = partTimeRefs(row, sourceOf(row));
+    const source = sourceOf(row);
+    const refs = partTimeRefs(row, source);
     const miss = refs.find((ref) => !isInAdjustmentRange(ref, world.view.adjustmentRange, nodes))?.id;
     if (!miss) return [];
     return [
@@ -159,7 +160,8 @@ export function partTimeMisses(
         reason: OUT_OF_RANGE,
         section: 'partTime' as const,
         itemId: row.id,
-        orgId: miss,
+        // 折叠时原兼职可能已换部门，整单问题不能携带先前读到的原部门。
+        ...(miss !== source && { orgId: miss }),
         field: 'partTimeItems.departmentId',
         message: '组织不在本单调整范围内',
       },
@@ -171,5 +173,5 @@ export function assertPartTimeInRange(world: ItemWorld, row: PartTimeItem, sourc
   const [miss] = partTimeMisses(world, [row], () => sourceDepartmentId);
   if (!miss) return;
   const { itemId: _id, message, ...details } = miss;
-  throw new AppError('VALIDATION_FAILED', message, details);
+  throw new AppError('VALIDATION_FAILED', message, { ...details, orgId: details.orgId ?? sourceDepartmentId });
 }
