@@ -29,7 +29,7 @@ const failure = Object.assign(new Error(`Failed query: select $1, params: ${samp
 });
 const broken = (error: unknown) => ({ transaction: vi.fn().mockRejectedValue(error) }) as unknown as Db;
 
-// DEC-1460：平台扫描未取得租户，计数库也不可写。任务名由测试独立指定。
+// 断库时平台扫描未取得租户，失败计数也不可写。任务名由验收表独立指定。
 const failureLine = (job: string) => ({
   level: 'error',
   event: 'job.failure',
@@ -38,12 +38,10 @@ const failureLine = (job: string) => ({
   code: 'INTERNAL_ERROR',
   count: null,
 });
-const expectedFailureLine = failureLine('employment.activation');
-// 原始字符串逐字相等：不先解析，重复字段、多行格式化 JSON 或夹带样本的写法都过不了
-const isExpectedFailureLine = (args: unknown[], job = 'employment.activation') =>
-  args.length === 1 && args[0] === JSON.stringify(failureLine(job));
 
 it('AC-AUD-F653：失败告警行放行只认单参数且字段与取值完全匹配', () => {
+  const expectedFailureLine = failureLine('employment.activation');
+  const isExpectedFailureLine = (args: unknown[]) => onlyControlledLogs([args], ['employment.activation']);
   const line = JSON.stringify(expectedFailureLine);
   expect(isExpectedFailureLine([line])).toBe(true);
   expect(isExpectedFailureLine([JSON.stringify({ ...expectedFailureLine, sql: sample })])).toBe(false);
@@ -60,13 +58,23 @@ it('AC-AUD-F653：失败告警行放行只认单参数且字段与取值完全�
 });
 
 it('AC-AUD-F653：定时生效调度器只放行一条结构化行，连续两条合法行的第二条按普通日志校验而被拒', () => {
-  const line = JSON.stringify(expectedFailureLine);
   const jobs = ['employment.activation'];
+  const line = JSON.stringify(failureLine('employment.activation'));
   expect(onlyControlledLogs([[line]], jobs)).toBe(true);
   expect(onlyControlledLogs([[line], ['42501']], jobs)).toBe(true);
   expect(onlyControlledLogs([[line], [line]], jobs)).toBe(false);
   expect(onlyControlledLogs([[line]], [])).toBe(false);
-  expect(onlyControlledLogs([['42501']], jobs)).toBe(false);
+  expect(onlyControlledLogs([['42501']], jobs)).toBe(false); // 定时生效调度器必须恰好有一条
+});
+
+it('AC-AUD-F653：逐任务匹配，拒绝错名、漏报和同一任务重复上报', () => {
+  const jobs = ['audit.retention', 'job.sequence-sync'];
+  const audit = [JSON.stringify(failureLine('audit.retention'))];
+  const sequence = [JSON.stringify(failureLine('job.sequence-sync'))];
+  expect(onlyControlledLogs([sequence, ['42501'], audit], jobs)).toBe(true);
+  expect(onlyControlledLogs([sequence], ['audit.retention'])).toBe(false);
+  expect(onlyControlledLogs([audit], jobs)).toBe(false);
+  expect(onlyControlledLogs([audit, sequence, audit], jobs)).toBe(false);
 });
 
 it('AC-AUD-F653：任务名必须逐个匹配，不能缺失、替换或重复', () => {
@@ -80,15 +88,14 @@ it('AC-AUD-F653：任务名必须逐个匹配，不能缺失、替换或重复',
   expect(onlyControlledLogs([stats, stats, health], jobs)).toBe(false);
 });
 
+// DEC-1460：直接比对原串，每条预期行只允许消费一次，拒绝重复字段、多行 JSON 和额外参数。
 function onlyControlledLogs(calls: unknown[][], jobs: readonly string[]): boolean {
-  const remaining = [...jobs];
+  const remaining = new Set(jobs.map((job) => JSON.stringify(failureLine(job))));
   for (const args of calls) {
-    if (args.length === 1 && args[0] === '42501') continue;
-    const index = remaining.findIndex((job) => isExpectedFailureLine(args, job));
-    if (index < 0) return false;
-    remaining.splice(index, 1);
+    if (args.length !== 1 || typeof args[0] !== 'string') return false;
+    if (args[0] !== '42501' && !remaining.delete(args[0])) return false;
   }
-  return remaining.length === 0;
+  return remaining.size === 0;
 }
 
 const schedulers = [
@@ -124,10 +131,15 @@ const failureJobs = new Map<(typeof schedulers)[number], readonly string[]>([
       'succession.sync_recovery',
     ],
   ],
+  [startAuditRetentionScheduler, ['audit.retention']],
+  [startReviewGroupExitScheduler, ['review_group_exit']],
+  [startSequenceSyncScheduler, ['job.sequence-sync']],
+  [startQualificationSyncScheduler, ['qualification_sync']],
+  [startCredentialMaintenanceScheduler, ['survey360.credential-maintenance']],
 ]);
 
 it.each(schedulers.map((start) => ({ start, name: start.name })))(
-  'AC-AUD-F653：$name 除每任务一条精确告警外只打印 SQLSTATE',
+  'AC-AUD-F653：$name 默认日志只允许 SQLSTATE 和登记的失败告警',
   async ({ start }) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const db = broken(failure);
