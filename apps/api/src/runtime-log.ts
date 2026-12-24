@@ -22,19 +22,50 @@ export function logJobStepFailure(job: string, tenantId: string, error: unknown)
 type Fields = Record<string, unknown>;
 
 // 已序列化的异常也只取事件元数据，其他结构化日志保留原字段。
-const errorFields = ['stack', 'cause', 'sql', 'query', 'params', 'parameters'];
+// postgres.js 的 PostgresError 在 JSON 中没有 message 和 stack，但 detail 等字段仍可能包含业务值。
+const errorFields = [
+  'stack',
+  'cause',
+  'sql',
+  'query',
+  'params',
+  'parameters',
+  'severity_local',
+  'severity',
+  'detail',
+  'hint',
+  'position',
+  'internal_position',
+  'internal_query',
+  'where',
+  'schema_name',
+  'table_name',
+  'column_name',
+  'data type_name',
+  'data_type_name',
+  'constraint',
+  'constraint_name',
+  'file',
+  'line',
+  'routine',
+];
 const metadata = new Set(['level', 'event', 'job', 'tenantId', 'code', 'count']);
 
 function structured(text: string): Fields | undefined {
-  if (!text.trimStart().startsWith('{')) return;
+  const first = text.trimStart()[0];
+  if (first !== '{' && first !== '[') return;
   try {
-    return JSON.parse(text, (key: string, value: unknown) => {
+    const parsed = JSON.parse(text, (key: string, value: unknown) => {
       if (!value || typeof value !== 'object') return value;
-      if (key === 'error' || key === 'err') return undefined;
-      if (!errorFields.some((name) => Object.hasOwn(value, name))) return value;
-      if (key) return undefined;
-      return Object.fromEntries(Object.entries(value).filter(([name]) => metadata.has(name)));
-    }) as Fields;
+      if (
+        ('name' in value && value.name === 'PostgresError') ||
+        errorFields.some((name) => Object.hasOwn(value, name))
+      ) {
+        return Object.fromEntries(Object.entries(value).filter(([name]) => metadata.has(name)));
+      }
+      return key === 'error' || key === 'err' ? undefined : value;
+    }) as Fields | unknown[];
+    return Array.isArray(parsed) ? { items: parsed } : parsed;
   } catch (error) {
     if (error instanceof SyntaxError) return undefined;
     return { event: 'runtime.error', code: 'INTERNAL_ERROR' };
@@ -43,7 +74,7 @@ function structured(text: string): Fields | undefined {
 
 function format(level: string, args: unknown[]) {
   let fields: Fields = { level };
-  const words: string[] = [];
+  let message: string | undefined;
   let code: string | undefined;
   for (const arg of args) {
     if (typeof arg !== 'string') {
@@ -54,14 +85,14 @@ function format(level: string, args: unknown[]) {
     if (record) fields = { ...fields, ...record };
     // CONNECTION_LOST 是由连接错误消息归一化得出的码，不能从 code 反查。
     else if (arg === 'CONNECTION_LOST' || safeCode({ code: arg }) === arg) code ??= arg;
-    else words.push(arg);
+    // 占位符后的诊断参数可能包含数据库原值。
+    else message ??= arg;
   }
   if (code) {
     fields['code'] ??= code;
     fields['event'] ??= 'runtime.error';
   }
-  if (words.length) {
-    const message = words.join(' ');
+  if (message !== undefined) {
     // F656-server 按空白分隔监听地址，避免把 JSON 的结束引号读入端口。
     fields['message'] = message.startsWith('api listening on http://') ? message + ' ' : message;
   }
