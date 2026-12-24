@@ -1,9 +1,9 @@
 /** F-481 §5.4：按任务快照过期 / 提醒；租户目录分页，单任务事务，失败下轮重试。 */
+import { jobRunner, runJobCommand, type JobRound, type MonitorOptions } from '../../job-round.js';
 import { logErrorCode } from '../../errors.js';
 import { and, eq, esignTasks, sql, withPlatform, withTenant, type Db, type Tx } from '@italent/db';
 import { ESIGN_NOTICE_BUSINESS_TYPE, ESIGN_REMIND_TEMPLATE } from '@italent/domain';
 import { classifyCommandFailure } from '../../audit/failures.js';
-import { runCommand } from '../../commands.js';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { notifyMessage } from '../approval/notifications.js';
 import { auditEmployment } from '../employment/context.js';
@@ -18,6 +18,7 @@ import { signTaskSourceAudit } from './task-source.js';
 const PAGE_SIZE = 100;
 const DAY_MS = 24 * 60 * 60_000;
 type Tenant = { id: string; timezone: string };
+type Sweep = { now: Date; clock: () => Date; round?: JobRound };
 type Kind = 'expired' | 'expiry_remind';
 type Candidate = { id: string; recipient: string | null };
 interface Options {
@@ -32,11 +33,17 @@ function report(error: unknown, onError: Options['onError'], scope: object) {
 }
 
 /** 沿用现有调度器：平台事务只枚举启用租户，业务读写及命令台账始终处于租户 RLS 下。 */
-export async function runESignJobs(db: Db, options: Options = {}) {
+export async function runESignJobs(db: Db, options: Options = {}, round?: JobRound) {
   const clock = options.clock ?? (() => new Date());
   const now = clock();
+  const sweep = { now, clock, round };
   let tenantCursor: string | null = null;
   const counts = { expired: 0, reminded: 0, skipped: 0, failed: 0 };
+  const failed = (error: unknown, scope: { tenantId: string; kind: Kind; taskId?: string }) => {
+    counts.failed += 1;
+    round?.fail(scope.tenantId, error);
+    report(error, options.onError, scope);
+  };
   for (;;) {
     const tenants: Tenant[] = await withPlatform(db, async (tx) =>
       rowsOf(
@@ -53,20 +60,18 @@ export async function runESignJobs(db: Db, options: Options = {}) {
             const candidates = await dueCandidates(db, tenant.id, kind, now, cursor);
             for (const candidate of candidates) {
               try {
-                const result = await runCandidate(db, tenant, candidate, kind, now, clock);
+                const result = await runCandidate(db, tenant, candidate, kind, sweep);
                 counts[result] += 1;
               } catch (error) {
                 // runCommand 已回查台账并记录分类失败审计；这里只报调度日志，不重复记失败。
-                counts.failed += 1;
-                report(error, options.onError, { tenantId: tenant.id, taskId: candidate.id, kind });
+                failed(error, { tenantId: tenant.id, taskId: candidate.id, kind });
               }
             }
             if (candidates.length < PAGE_SIZE) break;
             cursor = candidates.at(-1)!.id;
           }
         } catch (error) {
-          counts.failed += 1;
-          report(error, options.onError, { tenantId: tenant.id, kind });
+          failed(error, { tenantId: tenant.id, kind });
         }
       }
     }
@@ -92,7 +97,8 @@ async function dueCandidates(db: Db, tenantId: string, kind: Kind, now: Date, cu
   );
 }
 
-async function runCandidate(db: Db, tenant: Tenant, candidate: Candidate, kind: Kind, now: Date, clock: () => Date) {
+async function runCandidate(db: Db, tenant: Tenant, candidate: Candidate, kind: Kind, sweep: Sweep) {
+  const { now, clock, round } = sweep;
   // DEC-052：提醒按任务 + 动作 + 接收人去重；任务固定过期时刻，过期动作一生只执行一次。
   const commandId =
     kind === 'expired'
@@ -106,7 +112,7 @@ async function runCandidate(db: Db, tenant: Tenant, candidate: Candidate, kind: 
     now,
     expectedRevision: 0,
   };
-  const response = await runCommand(db, ctx, {
+  const response = await runJobCommand(round, db, ctx, {
     id: commandId,
     fingerprint: { taskId: candidate.id, kind, recipient: kind === 'expiry_remind' ? candidate.recipient : null },
     execute: async (tx) => {
@@ -195,14 +201,15 @@ function deadlineLabel(at: Date, timezone: string) {
 }
 
 /** 启动即执行；轮次不重叠；stop 取消后续轮次并等待在途事务完成。测试直接调用 runESignJobs 推进时钟。 */
-export function startESignScheduler(db: Db, options: Options & { readonly intervalMs?: number } = {}) {
+export function startESignScheduler(db: Db, options: Options & MonitorOptions & { readonly intervalMs?: number } = {}) {
   const intervalMs = options.intervalMs ?? 300_000;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000 || intervalMs > 2_147_483_647)
     throw new RangeError('电子签署调度间隔须为 1000～2147483647 毫秒');
+  const run = jobRunner(db, options, 'esign');
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = runESignJobs(db, options)
+    running = run((round) => runESignJobs(db, options, round))
       .then(() => undefined)
       .catch((error: unknown) => report(error, options.onError, { kind: 'round' }))
       .finally(() => {

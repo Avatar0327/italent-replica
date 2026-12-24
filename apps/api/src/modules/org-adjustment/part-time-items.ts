@@ -176,21 +176,40 @@ export async function readPartTimeSource(
   recordId: string,
   date: string,
 ): Promise<PartTimeSource | undefined> {
-  type Row = Pick<PartTimeSource, 'id' | 'departmentId'> & PartTimeBaseline & { selectable: boolean };
-  const [row] = rowsOf<Row>(
+  const source = (await partTimeSources(tx, tenantId, [recordId], date, employeeId)).get(recordId.toLowerCase());
+  return source;
+}
+
+export const sourceIds = (rows: readonly PartTimeItem[]) => rows.flatMap((row) => row.partTimeRecordId ?? []);
+
+/** 同批取当前部门和基线，供可见性、改头与整单校验复用。 */
+export async function partTimeSources(
+  tx: Tx,
+  tenantId: string,
+  ids: readonly string[],
+  date: string,
+  employeeId?: string,
+) {
+  const sources = new Map<string, PartTimeSource>();
+  if (!ids.length) return sources;
+  type Row = Pick<PartTimeSource, 'id' | 'employeeId' | 'departmentId'> & PartTimeBaseline & { selectable: boolean };
+  const rows = rowsOf<Row>(
     await tx.execute(sql`
-      SELECT r.id, ${PART_TIME_DEPARTMENT} AS "departmentId",
+      SELECT r.id, r.employee_id AS "employeeId", ${PART_TIME_DEPARTMENT} AS "departmentId",
         b.revision, r.start_date::text AS "startDate",
         (r.kind=${PART_TIME_KIND} AND ${partTimeCurrentSql(PART_TIME_START, PART_TIME_END, date)}) AS selectable
       ${partTimeFrom({ tenantId })}
-      WHERE r.tenant_id=${tenantId} AND r.id=${recordId}::uuid AND r.employee_id=${employeeId}::uuid
+      WHERE r.tenant_id=${tenantId} AND r.id = ANY(${`{${ids.join(',')}}`}::uuid[])
+        ${employeeId === undefined ? sql`` : sql`AND r.employee_id=${employeeId}::uuid`}
         AND r.service_type <> 'primary'
     `),
   );
-  if (!row) return undefined;
-  const { id, departmentId } = row;
-  const base = row.selectable ? { revision: Number(row.revision), startDate: row.startDate } : null;
-  return { id, employeeId, departmentId, base };
+  for (const row of rows) {
+    const { id, employeeId, departmentId } = row;
+    const base = row.selectable ? { revision: Number(row.revision), startDate: row.startDate } : null;
+    sources.set(id, { id, employeeId, departmentId, base });
+  }
+  return sources;
 }
 
 async function readBaseline(tx: Tx, tenantId: string, employeeId: string, recordId: string, date: string) {
@@ -216,10 +235,13 @@ export async function partTimeBaselineIssues(
   tenantId: string,
   effectiveDate: string,
   rows: readonly PartTimeItem[],
+  sources?: ReadonlyMap<string, PartTimeSource>,
 ): Promise<PartTimeIssue[]> {
+  const records = sources ?? (await partTimeSources(tx, tenantId, sourceIds(rows), effectiveDate));
   const issues: PartTimeIssue[] = [];
   for (const row of rows.filter((entry) => entry.operation !== ADD)) {
-    const base = await readBaseline(tx, tenantId, row.employeeId, row.partTimeRecordId!, effectiveDate);
+    const source = records.get(row.partTimeRecordId!);
+    const base = source?.employeeId === row.employeeId ? source.base : null;
     if (base?.revision !== row.baseRecordRevision)
       issues.push({
         section: 'partTime',
@@ -288,7 +310,7 @@ export async function applyPartTimeItem(
   const { id, itemId, operation, input } = applied;
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
-  const rows = await loadPartTimes(tx, ctx.tenantId, id);
+  const rows = world.partTimes;
   const before = operation === 'add' ? null : rows.find((row) => row.id === itemId);
   if (before === undefined) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
   const draft =

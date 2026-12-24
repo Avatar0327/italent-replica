@@ -1,4 +1,5 @@
 /** §4.6：有界恢复扫描；自动重试至多三次，接管失败不消耗次数。 */
+import type { JobRound } from '../../job-round.js';
 import { randomUUID } from 'node:crypto';
 import {
   and,
@@ -13,11 +14,11 @@ import {
 import { PlanFailure } from './sync-access.js';
 import { SyncPortError } from '../talent-review/sync-port.js';
 import { createPermissionAuthorizer } from '../permission/authorizer.js';
-import { consumeRun, save, type SyncDeps } from './sync-consume.js';
+import { consumeRun, save, savedBatches, type SyncDeps } from './sync-consume.js';
 import { batchWhere, claimSync, terminalBatch, retryTime, type SyncBatch } from './sync-control.js';
 import { rowsOf } from './read-sql.js';
 import { getSuccessionSync } from './ports.js';
-export async function recoverSyncBatches(deps: SyncDeps, tenantId: string) {
+export async function recoverSyncBatches(deps: SyncDeps, tenantId: string, round?: JobRound) {
   const tenant = await getTenant(deps.db, tenantId);
   if (!tenant || tenant.status !== 'active') return;
   let after = '';
@@ -39,8 +40,9 @@ export async function recoverSyncBatches(deps: SyncDeps, tenantId: string) {
     if (!page.length) break;
     for (const batch of page) {
       try {
-        await recoverBatch(deps, tenantId, tenant.timezone, batch);
+        await recoverBatch(deps, tenantId, tenant.timezone, batch, round);
       } catch (error) {
+        round?.fail(tenantId, error);
         // 单个来源不可用不阻塞后续批次；只更新本次观察到的版本，不能覆盖新 worker。
         await withTenant(deps.db, tenantId, async (tx) => {
           const [current] = await tx.select().from(batches).where(batchWhere(tenantId, batch.id)).for('update');
@@ -72,13 +74,22 @@ export async function recoverSyncBatches(deps: SyncDeps, tenantId: string) {
     after = page.at(-1)!.id;
   }
 }
-async function recoverBatch(deps: SyncDeps, tenantId: string, timezone: string, batch: SyncBatch) {
+async function recoverBatch(deps: SyncDeps, tenantId: string, timezone: string, batch: SyncBatch, round?: JobRound) {
   const input = { tenantId, runId: batch.sourceRunId, leaseOwner: randomUUID() };
+  // 未获租约、等待和退避均不是成功。只在真正处理完时复位。
+  const observe = (result: SyncBatch | undefined) => {
+    const completedHere = result?.status === 'completed' && result.leaseOwner === input.leaseOwner;
+    if (!result || (!savedBatches.has(result) && !completedHere)) return;
+    if (result.status === 'blocked') round?.fail(tenantId, { code: 'SERVICE_UNAVAILABLE' });
+    else if (result.status === 'completed' && result.result === 'partial')
+      round?.fail(tenantId, { code: 'INTERNAL_ERROR' });
+    else if (result.status === 'completed' || result.status === 'terminated') round?.complete(tenantId, 1);
+  };
   const header = await withTenant(deps.db, tenantId, (tx) =>
     deps.port.loadRun(tx, { tenantId, runId: batch.sourceRunId }),
   );
   if (header?.status === 'superseded') {
-    await claimSync(deps, input, batch, timezone);
+    observe(await claimSync(deps, input, batch, timezone));
     return;
   }
   if (
@@ -88,7 +99,7 @@ async function recoverBatch(deps: SyncDeps, tenantId: string, timezone: string, 
     return;
   if (batch.hasPlan) {
     const claimed = await claimSync(deps, input, batch, timezone);
-    if (!claimed || terminalBatch(claimed)) return;
+    if (!claimed || terminalBatch(claimed)) return observe(claimed);
   }
   if (batch.status === 'blocked') {
     const reserved = await withTenant(deps.db, tenantId, async (tx) => {
@@ -114,15 +125,18 @@ async function recoverBatch(deps: SyncDeps, tenantId: string, timezone: string, 
     });
     if (!reserved) return;
   }
-  await consumeRun(deps, input);
+  observe(await consumeRun(deps, input));
 }
-export async function runSyncRecovery(db: Db, now: Date) {
+export async function runSyncRecovery(db: Db, now: Date, round?: JobRound) {
   const deps = getSuccessionSync({
     db,
     clock: () => now,
     authorize: createPermissionAuthorizer(db, undefined, () => now),
   });
-  if (!deps) return;
+  if (!deps) {
+    if (round) round.skipped = true;
+    return;
+  }
   let after = '';
   for (;;) {
     const tenants = await withPlatform(db, (tx) =>
@@ -131,7 +145,11 @@ export async function runSyncRecovery(db: Db, now: Date) {
     );
     const rows = rowsOf<{ id: string }>(tenants);
     if (!rows.length) return;
-    for (const tenant of rows) await recoverSyncBatches(deps, tenant.id);
+    for (const tenant of rows) {
+      if (round) round.current = tenant.id;
+      await recoverSyncBatches(deps, tenant.id, round);
+      if (round) round.current = null;
+    }
     after = rows.at(-1)!.id;
   }
 }

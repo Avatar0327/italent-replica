@@ -190,12 +190,14 @@ export async function runCalcPageWith(
   id: string,
   handlers: readonly CalcHandler[],
   now: Date,
+  progress?: { advanced: boolean },
 ): Promise<CalcRun['status']> {
   let observed: CalcRun | undefined;
   try {
     return await withTenant(db, tenant, async (tx) => {
       const run = await locked(tx, tenant, id);
       if (run.status !== 'pending' && run.status !== 'running') return run.status;
+      if (progress) progress.advanced = true;
       observed = run;
       const handler = handlers.find((h) => h.kind === run.kind);
       if (!handler) throw new CalcBlocked('KIND_UNAVAILABLE');
@@ -206,7 +208,11 @@ export async function runCalcPageWith(
     const previous = observed;
     return withTenant(db, tenant, async (tx) => {
       const run = await locked(tx, tenant, id);
-      if (run.revision !== previous.revision) return run.status;
+      if (run.revision !== previous.revision) {
+        // DEC-1466 / F-767：提交确认丢失后无法判定归属，保留原计数。
+        if (progress) progress.advanced = false;
+        return run.status;
+      }
       const code = error instanceof CalcBlocked ? error.code : 'STORAGE_UNAVAILABLE';
       const [after] = await tx
         .update(runs)

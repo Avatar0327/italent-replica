@@ -135,20 +135,43 @@ async function authorizeSide(
 }
 
 /** 口径②：新增 / 转移行目标部门、结束 / 转移行原兼职所在部门都须在调整范围内；本单新增组织按行 ID 判（照 transferMiss）。 */
-export function assertPartTimeInRange(world: ItemWorld, row: Side, sourceDepartmentId: string | null) {
-  const nodes = rangeNodes(world, world.items);
+function partTimeRefs(row: Side, sourceDepartmentId: string | null) {
   const target = row.departmentId
     ? orgRef(row.departmentId)
     : row.departmentItemId
       ? itemRef(row.departmentItemId)
       : null;
-  const refs = [sourceDepartmentId ? orgRef(sourceDepartmentId) : null, target].filter((ref) => ref !== null);
-  const miss = refs.find((ref) => !isInAdjustmentRange(ref, world.view.adjustmentRange, nodes))?.id;
-  if (miss)
-    throw new AppError('VALIDATION_FAILED', '组织不在本单调整范围内', {
-      reason: OUT_OF_RANGE,
-      section: 'partTime',
-      orgId: miss,
-      field: 'partTimeItems.departmentId',
-    });
+  return [sourceDepartmentId ? orgRef(sourceDepartmentId) : null, target].filter((ref) => ref !== null);
+}
+
+export function partTimeMisses(
+  world: ItemWorld,
+  rows: readonly PartTimeItem[],
+  sourceOf: (row: PartTimeItem) => string | null,
+) {
+  const nodes = rangeNodes(world, world.items);
+  return rows.flatMap((row) => {
+    const source = sourceOf(row);
+    const refs = partTimeRefs(row, source);
+    const miss = refs.find((ref) => !isInAdjustmentRange(ref, world.view.adjustmentRange, nodes))?.id;
+    if (!miss) return [];
+    return [
+      {
+        reason: OUT_OF_RANGE,
+        section: 'partTime' as const,
+        itemId: row.id,
+        // 折叠时原兼职可能已换部门，整单问题不能携带先前读到的原部门。
+        ...(miss !== source && { orgId: miss }),
+        field: 'partTimeItems.departmentId',
+        message: '组织不在本单调整范围内',
+      },
+    ];
+  });
+}
+
+export function assertPartTimeInRange(world: ItemWorld, row: PartTimeItem, sourceDepartmentId: string | null) {
+  const [miss] = partTimeMisses(world, [row], () => sourceDepartmentId);
+  if (!miss) return;
+  const { itemId: _id, message, ...details } = miss;
+  throw new AppError('VALIDATION_FAILED', message, { ...details, orgId: details.orgId ?? sourceDepartmentId });
 }

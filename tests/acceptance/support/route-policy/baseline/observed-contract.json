@@ -29870,6 +29870,7 @@
         ],
         "scope": [
           "creator scope",
+          "scopeSql",
           "visible()"
         ]
       }
@@ -30213,6 +30214,7 @@
           "creator scope",
           "employment scope",
           "scope.all",
+          "scopeSql",
           "visible()"
         ],
         "scopePoint": [

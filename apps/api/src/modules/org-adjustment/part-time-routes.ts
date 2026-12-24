@@ -1,6 +1,6 @@
 /** R2-T08 §9.3 路由 22～24。执行链接通前仅在测试中装配。 */
 import type { Tx } from '@italent/db';
-import { ORG_ADJUSTMENT_OBJECT_CODE, ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
+import { ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 import { runCommand } from '../../commands.js';
@@ -19,7 +19,7 @@ import type { ScopeBusinessContext } from '../permission/module-contracts.js';
 import { button, objectContext } from '../permission/module-route-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { ADJUSTMENT_NOT_FOUND, authorizeItem, HEAD_BUTTONS } from './access.js';
-import { canSee } from './disclosure.js';
+import { projectPartTime } from './part-time-read.js';
 import { hiddenEnvelopeIds, ROW_NOT_FOUND } from './hidden-rows.js';
 import { loadItems } from './items-store.js';
 import type { JudgedBasis } from './judged-basis.js';
@@ -31,7 +31,6 @@ import {
   partTimePatch,
   readPartTimeSource,
   type PartTimeApplied,
-  type PartTimeItem,
   type PartTimeRowChange,
 } from './part-time-items.js';
 import { loadPositions } from './position-items.js';
@@ -163,17 +162,4 @@ async function partTimeCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, ope
   const items = [projectPartTime(change.after ?? change.before!, fields)];
   c.header('ETag', `"${next}"`);
   return c.json({ adjustmentId, revision: next, items }, result.status);
-}
-
-/** §4.5 只投影字段目录中的业务值。本单引用沿用对应部门 / 职位权限。 */
-function projectPartTime(row: PartTimeItem, fields: ReadonlySet<string> | undefined) {
-  const entries = ORG_ADJUSTMENT_SECTION_FIELDS.partTimeItems
-    .filter((code) => canSee(fields, code))
-    .map((code) => {
-      const key = code.slice('partTimeItems.'.length);
-      if (key === 'departmentId' && row.departmentItemId) return [key, { itemRef: row.departmentItemId }];
-      if (key === 'positionId' && row.positionItemId) return [key, { itemRef: row.positionItemId }];
-      return [key, row[key as keyof PartTimeItem]];
-    });
-  return { id: row.id, seq: row.seq, ...Object.fromEntries(entries) };
 }

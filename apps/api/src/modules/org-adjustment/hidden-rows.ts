@@ -5,6 +5,8 @@
 import { loadAdjustment } from './service.js';
 import { establishmentOrganizations, loadEstablishments } from './establishment-items.js';
 import { establishmentSectionShown, visibleEstablishments } from './establishment-read.js';
+import { loadPartTimes } from './part-time-items.js';
+import { partTimeSectionShown, visiblePartTimes } from './part-time-read.js';
 import { loadPositions, positionOrganizations } from './position-items.js';
 import { positionSectionShown, visiblePositions } from './position-read.js';
 import type { Tx } from '@italent/db';
@@ -154,7 +156,8 @@ async function hiddenPositions(
       ? visiblePositions({ positions, items, positionOrgs }, disclosure).map((row) => row.id)
       : [],
   );
-  return positions.filter((row) => !visible.has(row.id)).map((row) => row.id);
+  const hidden = positions.filter((row) => !visible.has(row.id)).map((row) => row.id);
+  return { hidden, visible, items };
 }
 
 /**
@@ -186,6 +189,27 @@ async function hiddenEstablishments(
   return establishments.filter((row) => !visible.has(row.id)).map((row) => row.id);
 }
 
+async function hiddenPartTimes(
+  tx: Tx,
+  ctx: TenantContext,
+  view: { id: string; effectiveDate: string },
+  disclosure: Pick<Disclosure, 'fields' | 'orgScope' | 'orgCreators'> & Partial<Pick<Disclosure, 'employmentScope'>>,
+  deps: Deps,
+  positions: Awaited<ReturnType<typeof hiddenPositions>>,
+) {
+  const partTimes = await loadPartTimes(tx, ctx.tenantId, view.id);
+  if (!partTimes.length || !partTimeSectionShown(disclosure.fields)) return partTimes.map((row) => row.id);
+  const employmentScope =
+    disclosure.employmentScope === undefined
+      ? await resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT)
+      : disclosure.employmentScope;
+  const source = { partTimes, items: positions.items };
+  const viewer = { ...disclosure, employmentScope };
+  const shown = await visiblePartTimes(tx, ctx.tenantId, viewer, source, view.effectiveDate, positions.visible);
+  const ids = new Set(shown.map((row) => row.id));
+  return partTimes.filter((row) => !ids.has(row.id)).map((row) => row.id);
+}
+
 /** `detail`：编制行只按申请单明细可见性判，不叠加编制读授权（删组织行的级联例外用，见 hiddenEstablishments）。 */
 export async function hiddenEnvelopeIds(
   tx: Tx,
@@ -202,15 +226,17 @@ export async function hiddenEnvelopeIds(
   const view = await loadAdjustment(tx, ctx.tenantId, adjustmentId);
   const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
   const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
-  const positions = view ? await hiddenPositions(tx, ctx, view, { fields, orgScope, orgCreators }) : [];
+  const viewer = { fields, orgScope, orgCreators };
+  const positions = view ? await hiddenPositions(tx, ctx, view, viewer) : null;
   const establishments = view
     ? await hiddenEstablishments(tx, deps, ctx, view, { fields, orgScope, orgCreators }, detail)
     : [];
   return new Set([
     ...orgRows,
     ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org)),
-    ...positions,
+    ...(positions?.hidden ?? []),
     ...establishments,
+    ...(view && positions ? await hiddenPartTimes(tx, ctx, view, viewer, deps, positions) : []),
   ]);
 }
 
@@ -254,7 +280,8 @@ export async function envelopeViewForViewer(
   if (!disclosure) {
     const positions = await loadPositions(tx, ctx.tenantId, adjustmentId);
     const establishments = await loadEstablishments(tx, ctx.tenantId, adjustmentId);
-    const all = [...items, ...transfers, ...positions, ...establishments];
+    const partTimes = await loadPartTimes(tx, ctx.tenantId, adjustmentId);
+    const all = [...items, ...transfers, ...positions, ...establishments, ...partTimes];
     return { hidden: new Set(all.map((row) => row.id)), fields: new Set() };
   }
   const visibleOrg = new Set(visibleItems(disclosure, items).items.map((item) => item.id));
@@ -270,8 +297,9 @@ export async function envelopeViewForViewer(
   ];
   const positions = await hiddenPositions(tx, ctx, disclosure.view, disclosure);
   const establishments = await hiddenEstablishments(tx, deps, ctx, disclosure.view, disclosure, false);
+  const partTimes = await hiddenPartTimes(tx, ctx, disclosure.view, disclosure, deps, positions);
   return {
-    hidden: new Set([...hidden.map((row) => row.id), ...positions, ...establishments]),
+    hidden: new Set([...hidden.map((row) => row.id), ...positions.hidden, ...establishments, ...partTimes]),
     fields: disclosure.fields,
   };
 }
