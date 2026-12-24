@@ -1,3 +1,6 @@
+import { createJobFailureMonitor } from '../../job-failure-alert.js';
+import { tagTenant, type JobMonitor } from '../employment/slot-monitor.js';
+import { monitoredSweep, type SweepMonitor } from '../employment/sweep-monitor.js';
 import {
   classifyCommandFailure,
   recordCommandFailure,
@@ -42,6 +45,7 @@ interface Options {
   readonly authorize?: Authorizer;
   readonly limit?: number;
   readonly cursor?: string;
+  readonly sweep?: SweepMonitor;
 }
 const EMPLOYMENT = MODULE_OBJECTS.employmentRecord.code;
 
@@ -67,7 +71,10 @@ export async function runSequenceSyncJobs(db: Db, tenantId: string, options: Opt
     SELECT timezone FROM tenants WHERE id=${tenantId}::uuid AND status='active'`),
       )[0],
   );
-  if (!tenant) return { completed: 0, failed: 0, nextCursor: null as string | null };
+  if (!tenant) {
+    options.sweep?.incomplete(tenantId);
+    return { completed: 0, failed: 0, nextCursor: null as string | null };
+  }
   const jobs = await withTenant(db, tenantId, async (tx) =>
     rowsOf<QueuedJob>(
       await tx.execute(sql`
@@ -83,8 +90,9 @@ export async function runSequenceSyncJobs(db: Db, tenantId: string, options: Opt
   const result = { completed: 0, failed: 0, nextCursor: jobs.length > limit ? batch.at(-1)!.id : null };
   // 每单单独提交释放员工锁；失败只挂起有相同来源或任职目标的后继，其他同步任务仍可执行。
   for (const job of batch) {
-    const outcome = await consumeJob(db, tenantId, tenant.timezone, job, clock, authorize);
+    const outcome = await consumeJob(db, tenantId, tenant.timezone, job, clock, authorize, options.sweep);
     if (outcome) result[outcome]++;
+    else options.sweep?.incomplete(tenantId);
   }
   return result;
 }
@@ -101,6 +109,7 @@ async function consumeJob(
   queued: QueuedJob,
   clock: () => Date,
   authorize: Authorizer,
+  sweep?: SweepMonitor,
 ) {
   const id = queued.id;
   const ctx: EmploymentContext = {
@@ -113,6 +122,7 @@ async function consumeJob(
   };
   const progress: { phase: CommandPhase } = { phase: 'execute' };
   let failure: CommandFailure | undefined;
+  let cause: unknown;
   try {
     const outcome = await withTenant(db, tenantId, async (tx) => {
       if (!(await tryLockJobSequence(tx, tenantId))) return null;
@@ -141,6 +151,7 @@ async function consumeJob(
         return 'completed' as const;
       } catch (error) {
         // 保存点已回滚；连接本身不可写时该日志事务也失败，任务仍留队列，不伪造结果。
+        cause = error;
         failure = classifyCommandFailure(error, 'execute');
         await recordAttempt(tx, ctx, job.id, 'failed', failure.errorCode);
         progress.phase = 'commit';
@@ -148,9 +159,12 @@ async function consumeJob(
       }
     });
     if (failure) await recordCommandFailure(db, { ...ctx, userId: SYSTEM_USER_ID }, ctx.commandId, failure);
+    if (outcome === 'failed') sweep?.fail(cause, tenantId);
     return outcome;
   } catch (error) {
-    return recoverSequenceFailure(db, ctx, id, error, progress.phase);
+    const recovered = await recoverSequenceFailure(db, ctx, id, error, progress.phase);
+    if (recovered === 'failed') sweep?.fail(cause ?? error, tenantId);
+    return recovered;
   }
 }
 
@@ -328,11 +342,15 @@ async function recordAttempt(
     FROM employment_outbox_attempts WHERE tenant_id=${ctx.tenantId} AND outbox_id=${id}::uuid`);
 }
 
-export function startSequenceSyncScheduler(db: Db, intervalMs = 5000) {
+export function startSequenceSyncScheduler(
+  db: Db,
+  intervalMs = 5000,
+  monitor: JobMonitor = createJobFailureMonitor(db),
+) {
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = sweep(db)
+    running = monitoredSweep(db, monitor, 'job.sequence-sync', (report) => sweep(db, report))
       .catch(logErrorCode)
       .finally(() => {
         running = null;
@@ -347,7 +365,7 @@ export function startSequenceSyncScheduler(db: Db, intervalMs = 5000) {
     },
   };
 }
-async function sweep(db: Db) {
+async function sweep(db: Db, report: SweepMonitor) {
   let cursor: string | null = null;
   for (;;) {
     const tenants: { id: string }[] = await withPlatform(db, async (tx) =>
@@ -360,9 +378,12 @@ async function sweep(db: Db) {
     for (const tenant of tenants) {
       let cursor: string | undefined;
       do {
-        const result = await runSequenceSyncJobs(db, tenant.id, { cursor });
+        const result = await runSequenceSyncJobs(db, tenant.id, { cursor, sweep: report }).catch((error) => {
+          throw tagTenant(error, tenant.id);
+        });
         cursor = result.nextCursor ?? undefined;
       } while (cursor);
+      report.complete(tenant.id);
     }
     if (tenants.length < 100) return;
     cursor = tenants.at(-1)!.id;
