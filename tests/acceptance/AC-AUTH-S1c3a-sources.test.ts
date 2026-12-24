@@ -18,12 +18,13 @@ it('A8 命令模块新增手工拼接的租户身份必须登记，覆盖直接�
   for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
     if (!file.endsWith('.ts') || file.endsWith('.test.ts')) continue;
     const text = readFileSync(root + file, 'utf8');
-    if (!/(runCommand|registerAnswerRoutes)/.test(text) || !text.includes('timezone')) continue;
+    if (!/(runCommand|runJobCommand|registerAnswerRoutes)/.test(text) || !text.includes('timezone')) continue;
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
     let entry = false;
     const local: string[] = [];
     function visit(node: ts.Node) {
-      if (ts.isIdentifier(node) && ['runCommand', 'registerAnswerRoutes'].includes(node.text)) entry = true;
+      if (ts.isIdentifier(node) && ['runCommand', 'runJobCommand', 'registerAnswerRoutes'].includes(node.text))
+        entry = true;
       if (ts.isObjectLiteralExpression(node)) {
         const keys = node.properties.map((p) => p.name?.getText(source));
         const manual = ['tenantId', 'userId', 'timezone'].every((k) => keys.includes(k));
