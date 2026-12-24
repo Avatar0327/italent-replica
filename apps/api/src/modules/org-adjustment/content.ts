@@ -13,6 +13,7 @@ import { loadPreviewInput, type PreviewInput, type PreviewLoad } from './preview
 import { loadHead, memberNames, orgNamesAt, rangesOf, type HeadRow, type RangeOrg } from './queries.js';
 
 import { establishmentOrganizations, loadEstablishments, type EstablishmentRow } from './establishment-items.js';
+import { loadPartTimes, type PartTimeItem } from './part-time-items.js';
 import { loadPositions, positionOriginal, positionOrganizations, type PositionRow } from './position-items.js';
 
 export interface ExecutionResult {
@@ -35,6 +36,7 @@ export interface OrgContent {
   /** 编制明细及其涉及的组织（引用本单新增组织时取其挂靠组织）；办理份是更早形状时缺省，读作没有编制明细。 */
   readonly establishments?: readonly EstablishmentRow[];
   readonly establishmentOrgs?: Readonly<Record<string, readonly string[]>>;
+  readonly partTimes?: readonly PartTimeItem[];
   readonly transfers?: readonly TransferItem[];
   readonly transferResults?: readonly ExecutionResult[];
   readonly transferSources?: Readonly<Record<string, string | null>>;
@@ -133,6 +135,7 @@ export async function loadOrgContent(
     transfers,
     positions,
     establishments,
+    partTimes: await loadPartTimes(tx, tenantId, adjustmentId),
     establishmentOrgs: Object.fromEntries(establishmentOrgs),
     positionOrgs: Object.fromEntries(positionOrgs),
     positionBefore: Object.fromEntries(positionBefore),

@@ -45,6 +45,7 @@ export interface Detail extends Head {
 export interface OrgItem {
   id: string;
   adjustType?: number;
+  isStaged?: boolean;
   targetOrgId?: string | null;
   name?: string | null;
   code?: string | null;
@@ -52,6 +53,11 @@ export interface OrgItem {
   targetOrgName?: string | null;
   originalParentOrgName?: string | null;
   parentOrgName?: string | null;
+  personInChargeId?: string | null;
+  hrbpId?: string | null;
+  transferOldHeadSubordinates?: boolean | null;
+  adjustNewHeadManager?: boolean | null;
+  newHeadManagerId?: string | null;
   batchTransfer?: boolean;
   parentOrgId?: string | null;
   parentItemId?: string | null;
@@ -142,12 +148,22 @@ export function orgBody(entry: OrgEntry, node: PreviewNode, values: Values) {
 }
 /** 上级 / 转移组织在表单里存预览节点 key（= 组织 ID 或本单行 ID），提交时换成引用；PATCH 时清空发 null。 */
 const REFS: Partial<Record<string, string>> = { parentKey: 'parent', transferKey: 'transferTo' };
-export function itemBody(values: Values, nodes: readonly PreviewNode[], patch: boolean) {
+export const headLinks = ['transferOldHeadSubordinates', 'adjustNewHeadManager', 'newHeadManagerId'] as const;
+export function itemBody(
+  values: Values,
+  nodes: readonly PreviewNode[],
+  patch: boolean,
+  writable: readonly string[] = headLinks,
+) {
   const body: Values = {};
   for (const [key, value] of Object.entries(values)) {
     const blank = value === '' || value === null || value === undefined;
     const node = nodes.find((n) => n.key === value);
     if (!blank || patch) body[REFS[key] ?? key] = blank ? null : REFS[key] ? node && refOf(node) : value;
+  }
+  // 路由 5 按键验权，清空时补齐可写的原空值，跳过可见且为空的只读字段。
+  if (patch && body.personInChargeId === null) {
+    for (const key of headLinks) if (writable.includes(key)) body[key] = null;
   }
   return body;
 }

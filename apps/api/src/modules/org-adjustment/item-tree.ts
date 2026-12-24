@@ -21,6 +21,7 @@ import { loadItems, type OrgItem } from './items-store.js';
 import type { AdjustmentView } from './service.js';
 import { loadTransfers, sourceDepartments, type TransferItem } from './transfer-items-store.js';
 
+import { loadPartTimes, type PartTimeItem } from './part-time-items.js';
 import { loadPositions, type PositionRow } from './position-items.js';
 
 export const OUT_OF_RANGE = 'ORG_ADJUSTMENT_OUT_OF_RANGE';
@@ -40,6 +41,7 @@ export interface ItemWorld {
   /** 调动明细（BE-11c-b）与各行基线任职里的来源部门（“变更前”不单独建列）。 */
   readonly transfers: TransferItem[];
   readonly positions: PositionRow[];
+  readonly partTimes: PartTimeItem[];
   readonly establishments: EstablishmentRow[];
   readonly transferSources: ReadonlyMap<string, string | null>;
 }
@@ -71,6 +73,7 @@ export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView):
     items,
     positions,
     establishments,
+    partTimes: await loadPartTimes(tx, tenantId, view.id),
     orgs: new Map(snapshot.map((org) => [org.id, org])),
     transfers,
     transferSources,
