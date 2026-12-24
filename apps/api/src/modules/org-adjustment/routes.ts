@@ -77,7 +77,7 @@ import type { TransferGate } from './transfer-items.js';
 import { positionCommand, registerPositionRoutes } from './position-routes.js';
 import { authorizePositionCascade, loadPositions, persistPosition, positionBase } from './position-items.js';
 import { projectPartTime } from './part-time-read.js';
-import { authorizePartTimeRows, rebasePartTimes, rejudgePartTimes, type PartTimeReceipt } from './part-time-rebase.js';
+import { authorizePartTimeRows, rebasePartTimes, type PartTimeReceipt } from './part-time-rebase.js';
 import { rebaseAllTransfers } from './transfer-rebase.js';
 import { rebaseTransferRoute, registerTransferRoutes } from './transfer-routes.js';
 import { pauseDisclosureHandler } from './pause-disclosure.js';
@@ -208,12 +208,12 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         );
         orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
         await authorizeTransferRows(tx, deps, ctx, stored);
-        partTime = await authorizePartTimeRows(tx, deps, ctx, stored);
+        partTime = await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
         detailBasis = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
       },
       // 当前行范围在查台账前判；命中后先复核首次组织锚点，再复核字段（DEC-1206）。
       replayed: async (tx, view, basis, saved) => {
-        await rejudgePartTimes(tx, deps, ctx, id, saved);
+        await authorizePartTimeRows(tx, deps, ctx, { id, saved }, { submission: true });
         const isOrgBasis = (entry: AuthorizedBasis[number]) => entry.objectCode === MODULE_OBJECTS.organization.code;
         const orgBasis = basis?.find(isOrgBasis);
         if (!orgBasis) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
@@ -387,8 +387,8 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         orgIds: () => [],
         execute: async (tx, commandCtx) => {
           const view = await editable(tx, commandCtx, id);
-          const partTime = await authorizePartTimeRows(tx, deps, ctx, view, itemId);
-          await rebasePartTimes(tx, commandCtx, view, partTime, true);
+          const partTime = await authorizePartTimeRows(tx, deps, ctx, view, { itemId });
+          await rebasePartTimes(tx, commandCtx, view, partTime.entries, true);
           const next = await bumpRevision(tx, commandCtx, id);
           return { status: 200, result: { adjustmentId: id, revision: next, items: [], partTime } };
         },
@@ -445,7 +445,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             });
         }
         await rebaseAllTransfers(tx, commandCtx, id, gate);
-        await rebasePartTimes(tx, commandCtx, view, partTime);
+        await rebasePartTimes(tx, commandCtx, view, partTime.entries);
         return { status: 200, result: { ...(await rebaseAll(tx, commandCtx, id)), partTime } };
       },
     });
@@ -622,7 +622,7 @@ async function itemCommand(
         }
         if (command.whole || command.partTimeId) {
           const { partTime } = stored.body as { partTime?: PartTimeReceipt };
-          await rejudgePartTimes(tx, deps, ctx, id, partTime, command.partTimeId);
+          await authorizePartTimeRows(tx, deps, ctx, { id, saved: partTime }, { itemId: command.partTimeId });
         }
         const cascade = (stored.body as ItemsResult).cascade;
         if (cascade?.length) {

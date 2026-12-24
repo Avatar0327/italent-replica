@@ -223,10 +223,12 @@ export async function assertPartTimesVisible(
   const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
   const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
   const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
-  const viewer = { fields, orgScope, orgCreators };
+  const employmentScope = await resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT);
+  const viewer = { fields, orgScope, orgCreators, employmentScope };
   const positions = await hiddenPositions(tx, ctx, view, viewer);
   if ((await hiddenPartTimes(tx, ctx, view, viewer, deps, positions, rows)).length)
     throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  return employmentScope;
 }
 
 /** `detail`：编制行只按申请单明细可见性判，不叠加编制读授权（删组织行的级联例外用，见 hiddenEstablishments）。 */

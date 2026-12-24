@@ -62,7 +62,8 @@ export async function authorizePartTime(
   ctx: TenantContext,
   view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
   change: PartTimeChange,
-  priorDepartment?: string | null,
+  // DEC-1487：仅提交及其重放将原记录的可选性留给整单基线校验。
+  { priorDepartment, submission }: { priorDepartment?: string | null; submission?: boolean } = {},
 ) {
   const sides = [change.before, change.after].filter((side) => side !== null);
   const anchors = sides.map((side) => side.departmentId).filter((id) => id !== null);
@@ -92,8 +93,9 @@ export async function authorizePartTime(
     await requirePartTimeRecordScope(tx, emp, source, priorDepartment);
   const buttons: string[] = [];
   const grants = [];
+  const current = submission ? null : change.after;
   for (const side of sides)
-    grants.push(await authorizeSide(tx, emp, view.effectiveDate, side, side === change.after, source));
+    grants.push(await authorizeSide(tx, emp, view.effectiveDate, side, side === current, source));
   for (const grant of grants) await grant(writes, buttons);
   const basis: JudgedBasis = { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
   return { basis, source, buttons };
@@ -102,7 +104,7 @@ export async function authorizePartTime(
 const differs = (before: Side, after: Side, column: string) =>
   before[column as keyof Side] !== after[column as keyof Side];
 
-async function authorizeSide(
+export async function authorizeSide(
   tx: Tx,
   emp: EmploymentContext,
   effectiveDate: string,

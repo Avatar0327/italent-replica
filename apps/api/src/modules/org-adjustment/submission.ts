@@ -220,8 +220,10 @@ async function authorizeStoredOrgFields(tx: Tx, deps: OwnerDeps, ctx: TenantCont
  */
 export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   const orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
+  await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
   await authorizeSubmissionFields(tx, deps, ctx, orgScope);
-  await authorizeDetailRows(tx, deps, ctx, stored);
+  await authorizeTransferRows(tx, deps, ctx, stored);
+  await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
 }
 
 /**
@@ -245,7 +247,7 @@ export async function authorizePositionAndEstablishmentRows(
   return bases;
 }
 
-/** 调动、职位、编制和兼职行一并重判；路由 9 整单刷新与审批中心重提用。 */
+/** 调动、职位、编制和兼职行一并重判；路由 9 整单刷新用。 */
 export async function authorizeDetailRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   await authorizeTransferRows(tx, deps, ctx, stored);
   const partTime = await authorizePartTimeRows(tx, deps, ctx, stored);

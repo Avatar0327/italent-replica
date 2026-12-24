@@ -3,16 +3,18 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
+import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { partTimeNotFound } from '../employment/part-time/read.js';
 import { authorizeItem } from './access.js';
 import { assertPartTimesVisible, ROW_NOT_FOUND } from './hidden-rows.js';
 import type { JudgedBasis } from './judged-basis.js';
-import { authorizePartTime, completePartTimeSide } from './part-time-access.js';
-import { loadPartTimes, persistPartTime, type PartTimeItem } from './part-time-items.js';
+import { authorizePartTime, authorizeSide, completePartTimeSide } from './part-time-access.js';
+import { loadPartTimes, partTimeSources, persistPartTime, sourceIds, type PartTimeItem } from './part-time-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
 type Head = Pick<AdjustmentView, 'id' | 'effectiveDate' | 'approvalSubjectOrgId'>;
+type Replay = { id: string; saved?: PartTimeReceipt };
 interface Entry {
   row: PartTimeItem;
   sourceOrg: string | null;
@@ -31,21 +33,37 @@ export async function authorizePartTimeRows(
   tx: Tx,
   deps: TransferAuthorityDeps,
   ctx: TenantContext,
-  view: Head,
-  itemId?: string,
-  saved?: PartTimeReceipt,
+  request: Head | Replay,
+  { itemId, submission }: { itemId?: string; submission?: boolean } = {},
 ): Promise<PartTimeReceipt> {
+  const view = 'effectiveDate' in request ? request : receipt(ctx, request, itemId);
+  const saved = 'effectiveDate' in request ? undefined : request.saved;
   const { id, effectiveDate, approvalSubjectOrgId } = view;
   const rows = saved ? saved.entries.map((e) => e.row) : await loadPartTimes(tx, ctx.tenantId, id);
   const selected = itemId ? rows.filter((row) => row.id === itemId) : rows;
   if (itemId && selected.length !== 1) throw missing();
-  await assertPartTimesVisible(tx, deps, ctx, view, selected);
+  const scope = await assertPartTimesVisible(tx, deps, ctx, view, selected);
   const entries: Entry[] = [];
   try {
+    // DEC-1487：整单先判完各行任职范围，不执行 authorizeSide 返回的字段和按钮检查。
+    if (!itemId && scope) {
+      const emp = { ...ctx, scope, now: deps.clock(), expectedRevision: 0, commandId: '' };
+      const sources = await partTimeSources(tx, ctx.tenantId, sourceIds(selected), effectiveDate);
+      for (const [index, row] of selected.entries()) {
+        const source = row.partTimeRecordId ? sources.get(row.partTimeRecordId) : undefined;
+        if (row.operation !== 1 && !source?.departmentId) throw missing();
+        await authorizeSide(tx, emp, effectiveDate, row, !submission, source);
+        const prior = saved?.entries[index]?.sourceOrg;
+        const orgIds = [source?.departmentId, prior];
+        await authorizeItem(tx, deps, ctx, { subjectOrgId: approvalSubjectOrgId, orgIds });
+        if (source && prior && prior !== source.departmentId) await requirePartTimeRecordScope(tx, emp, source, prior);
+      }
+    }
     for (const [index, row] of selected.entries()) {
       const prior = saved?.entries[index];
       const change = { before: null, after: row };
-      const { basis, source, buttons } = await authorizePartTime(tx, deps, ctx, view, change, prior?.sourceOrg);
+      const options = { priorDepartment: prior?.sourceOrg, submission };
+      const { basis, source, buttons } = await authorizePartTime(tx, deps, ctx, view, change, options);
       const sourceOrg = source?.departmentId ?? null;
       if (row.operation !== 1 && !sourceOrg) throw partTimeNotFound();
       // 原兼职可并发换部门，按授权读取的版本再判组织范围，重放兼判首次部门。
@@ -62,50 +80,24 @@ export async function authorizePartTimeRows(
   return { id, effectiveDate, approvalSubjectOrgId, count: entries.length, entries };
 }
 
-export async function rejudgePartTimes(
-  tx: Tx,
-  deps: TransferAuthorityDeps,
-  ctx: TenantContext,
-  id: string,
-  saved?: PartTimeReceipt,
-  itemId?: string,
-) {
-  if (
-    !saved ||
-    saved.id !== id ||
-    !saved.effectiveDate ||
-    !saved.approvalSubjectOrgId ||
-    !Array.isArray(saved.entries) ||
-    saved.count !== saved.entries.length ||
-    (itemId && saved.count !== 1) ||
-    saved.entries.some(
-      (e) =>
-        !e?.row?.id ||
-        !completePartTimeSide(e.row) ||
-        !e.row.employeeId ||
-        ![1, 2, 3].includes(e.row.operation) ||
-        (e.row.operation !== 2 && !e.row.departmentId && !e.row.departmentItemId) ||
-        !e.basis ||
-        !e.buttons ||
-        e.revision === undefined ||
-        e.row.adjustmentId !== id ||
-        e.row.tenantId !== ctx.tenantId ||
-        (e.row.operation !== 1 && (!e.row.partTimeRecordId || !e.sourceOrg)),
-    )
-  )
-    throw missing();
-  await authorizePartTimeRows(tx, deps, ctx, saved, itemId, saved);
+function receipt(ctx: TenantContext, { id, saved }: Replay, itemId?: string) {
+  if (!saved || saved.id !== id || !saved.effectiveDate || !saved.approvalSubjectOrgId) throw missing();
+  if (!Array.isArray(saved.entries) || saved.entries.length !== saved.count) throw missing();
+  if (itemId && saved.count !== 1) throw missing();
+  for (const entry of saved.entries) {
+    const row = entry?.row;
+    if (!row?.id || row.tenantId !== ctx.tenantId || row.adjustmentId !== id) throw missing();
+    if (!entry.basis || !entry.buttons || entry.revision === undefined) throw missing();
+    if (!completePartTimeSide(row) || !row.employeeId || ![1, 2, 3].includes(row.operation)) throw missing();
+    if (row.operation !== 2 && !row.departmentId && !row.departmentItemId) throw missing();
+    if (row.operation !== 1 && (!row.partTimeRecordId || !entry.sourceOrg)) throw missing();
+  }
+  return saved;
 }
 
-export async function rebasePartTimes(
-  tx: Tx,
-  ctx: WriteContext,
-  view: AdjustmentView,
-  receipt: PartTimeReceipt,
-  single = false,
-) {
-  for (const { row, revision } of receipt.entries) {
-    if (!single && row.operation === 1) continue;
+export async function rebasePartTimes(tx: Tx, ctx: WriteContext, view: AdjustmentView, rows: Entry[], single = false) {
+  const entries = single ? rows : rows.filter(({ row }) => row.operation !== 1);
+  for (const { row, revision } of entries) {
     const after = { ...row, baseRecordRevision: revision };
     await persistPartTime(tx, ctx, view, { before: row, after }, true);
   }
