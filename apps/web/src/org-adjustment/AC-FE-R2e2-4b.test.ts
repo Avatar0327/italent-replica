@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter, useNavigate } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SessionProvider } from '../foundation/Session.js';
+import { store } from './commands.js';
 import { AdjustmentPage } from './AdjustmentPage.js';
 import { ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
 import { collection, path } from './model.js';
@@ -130,6 +131,8 @@ beforeEach(() => {
         revision: (revision = Number(writes.at(-1)?.[2]) + 1),
         httpStatus: 200,
       });
+    if (url === collection + '/other') return Response.json({ id: 'other', subject: '另一申请', sections: {} });
+    if (url === collection + '/other/preview') return Response.json({ roots: [] });
     if (url === detail)
       return Response.json({
         id: 'positions',
@@ -582,7 +585,13 @@ it('P2-2 删除冲突确认后换成新建，不沿用删除的命令上下文',
 
 function HistoryPage() {
   const navigate = useNavigate();
-  return h('main', null, h('button', { onClick: () => navigate(-1) }, '浏览器后退'), h(AdjustmentPage));
+  return h(
+    'main',
+    null,
+    h('button', { onClick: () => navigate(-1) }, '浏览器后退'),
+    h('button', { onClick: () => navigate(path + '?id=other') }, '换申请单'),
+    h(AdjustmentPage),
+  );
 }
 async function enterFromDetail() {
   const children = h(MemoryRouter, { initialEntries: [path + '?id=positions'] }, h(HistoryPage));
@@ -726,4 +735,41 @@ it.each(['org', 'position'])('R2 h %s 写成功后其他人再修改，后续写
   await click('保存');
   expect(writes[1]?.slice(0, 3)).toEqual([endpoint, 'POST', '3']);
   expect(reads.some((url) => url.includes('/posts?asOf=' + thirdDate))).toBe(true);
+});
+
+const itemSlot = () => store.get(JSON.stringify([session.tenantId, session.identityKey, orgEndpoint]));
+it.each(['返回', '换申请单'])('R2 离开 %s 时清掉命令槽里已核对的明细和日期', async (action) => {
+  await enterFromDetail();
+  await confirmDeleteConflict('change');
+  expect(itemSlot()?.revision).toBe(2);
+  await click(action);
+  expect(itemSlot()).toBeUndefined();
+  advance();
+  await click('浏览器后退');
+  await removeItem('change');
+  expect(writes[1]).toEqual([endpoint + '/change', 'DELETE', '3', {}]);
+});
+it('R2 离开时结果未知的槽仍保留，重进后按原命令回查', async () => {
+  await enterFromDetail();
+  status = 0;
+  await removeItem('change');
+  await click('返回');
+  expect(itemSlot()?.status).toBe('unknown');
+  await click('去调整');
+  expect(button('新建组织').disabled).toBe(true);
+  resultType = 'DELETE ' + collection + '/:id/position-items/:id';
+  await click('查询结果');
+  expect(writes).toHaveLength(1);
+  expect(itemSlot()).toBeUndefined();
+});
+it('R2 预览和职位引用日期只在核对后切换', async () => {
+  await conflictOnDelete();
+  expect(reads.filter((url) => url.includes('asOf=' + changedDate))).toEqual([]);
+  await click('预览');
+  const heading = () => document.querySelector('[aria-label="调整预览"] h3')?.textContent;
+  expect(heading()).toContain(date);
+  await click(checked);
+  expect(heading()).toContain(changedDate);
+  await click(view);
+  expect(reads.some((url) => url.includes('/positions/a?asOf=' + changedDate))).toBe(true);
 });
