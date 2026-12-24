@@ -2,7 +2,6 @@
  * R2-T08 §6.3 / §5.6 兼职明细（BE-11e2-1c）：写授权与调整范围。新旧两侧都判（删除 = 新值为空）；任职范围先于使用基线，
  * 范围外员工 / 原兼职与“不存在”同一回执（新增行同员工不存在，结束 / 转移行同 partTimeNotFound）。口径见 DEC-1435。
  */
-import { isDeepStrictEqual } from 'node:util';
 import type { Tx } from '@italent/db';
 import { isInAdjustmentRange, ORG_ADJUSTMENT_OBJECT_CODE, PART_TIME_BUTTONS } from '@italent/domain';
 import { AppError } from '../../errors.js';
@@ -65,7 +64,6 @@ export async function authorizePartTime(
   change: PartTimeChange,
   // DEC-1487：仅提交及其重放将原记录的可选性留给整单基线校验。
   { priorDepartment, submission }: { priorDepartment?: string | null; submission?: boolean } = {},
-  preflight?: { scope: EmploymentContext['scope']; check: (emp: EmploymentContext) => Promise<void> },
 ) {
   const sides = [change.before, change.after].filter((side) => side !== null);
   const anchors = sides.map((side) => side.departmentId).filter((id) => id !== null);
@@ -91,16 +89,13 @@ export async function authorizePartTime(
     row && row.operation !== ADD && row.partTimeRecordId
       ? await readPartTimeSource(tx, emp.tenantId, row.employeeId, row.partTimeRecordId, view.effectiveDate)
       : undefined;
-  // 正式授权统一用预检范围。若期间范围变化，先按新范围复核整单，避免早一行的按钮拒绝掩盖撤权。
-  if (preflight && !isDeepStrictEqual(preflight.scope, emp.scope)) await preflight.check(emp);
-  const scoped = preflight ? { ...emp, scope: preflight.scope } : emp;
   if (source && priorDepartment && priorDepartment !== source.departmentId)
-    await requirePartTimeRecordScope(tx, scoped, source, priorDepartment);
+    await requirePartTimeRecordScope(tx, emp, source, priorDepartment);
   const buttons: string[] = [];
   const grants = [];
   const current = submission ? null : change.after;
   for (const side of sides)
-    grants.push(await authorizeSide(tx, scoped, view.effectiveDate, side, side === current, source));
+    grants.push(await authorizeSide(tx, emp, view.effectiveDate, side, side === current, source));
   for (const grant of grants) await grant(writes, buttons);
   const basis: JudgedBasis = { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
   return { basis, source, buttons };
