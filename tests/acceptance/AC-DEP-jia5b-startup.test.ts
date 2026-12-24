@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { LOCAL_DEMO_DIR } from '../../apps/api/src/database.js';
 import { apiDir } from './support/jia3-deploy.js';
 
-it('B5 development 真实 PGlite 启动逐行输出 JSON，原样保留监听地址', async () => {
+it('AC-DEP-jia5b B5 development 真实 PGlite 启动逐行输出 JSON，原样保留监听地址', async () => {
   const dir = join(LOCAL_DEMO_DIR, randomUUID());
   const child = spawn(process.execPath, ['--conditions=@italent/source', '--import', 'tsx', 'src/server.ts'], {
     cwd: apiDir,

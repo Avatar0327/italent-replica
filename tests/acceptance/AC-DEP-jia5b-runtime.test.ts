@@ -36,7 +36,7 @@ function lines(sink: typeof error) {
   });
 }
 
-it('B1 并发请求分别沿用传入和自动生成的 TraceID，未知异常仍返回原 500', async () => {
+it('AC-DEP-jia5b B1 并发请求分别沿用传入和自动生成的 TraceID，未知异常仍返回原 500', async () => {
   const id = randomUUID();
   const app = createApp({
     db: {} as Db,
@@ -67,7 +67,7 @@ it('B1 并发请求分别沿用传入和自动生成的 TraceID，未知异常�
   );
 });
 
-it('B2 任务日志合并原字段，拒绝自带时间和请求号', () => {
+it('AC-DEP-jia5b B2 任务日志合并原字段，拒绝自带时间和请求号', () => {
   const job = { event: 'job.failure', job: 'contracts', tenantId: randomUUID(), code: 'CONFLICT', count: 3 };
   for (const level of ['error', 'alert'])
     console.error(JSON.stringify({ ...job, level, time: sample, requestId: sample }));
@@ -77,7 +77,7 @@ it('B2 任务日志合并原字段，拒绝自带时间和请求号', () => {
   ]);
 });
 
-it('B3 文字换行转义，多参数一行，异常和普通对象均只取码', () => {
+it('AC-DEP-jia5b B3 文字换行转义，多参数一行，异常和普通对象均只取码', () => {
   console.log('第一行\n第二行');
   console.info('启动', '完成');
   console.warn('后台失败', fault);
@@ -94,13 +94,13 @@ it('B3 文字换行转义，多参数一行，异常和普通对象均只取码'
   ]);
 });
 
-it('B3 已编码为 JSON 的异常也不带出驱动详情，保留原事件与错误码', () => {
+it('AC-DEP-jia5b B3 已编码为 JSON 的异常也不带出驱动详情，保留原事件与错误码', () => {
   const detail = { message: sample, cause: sample, stack: sample, sql: sample, query: sample, params: [sample] };
   console.error(JSON.stringify({ event: 'job.failure', code: '40001', ...detail, error: detail }));
   expect(lines(error)).toEqual([{ event: 'job.failure', level: 'error', code: '40001' }]);
 });
 
-it('B4 重装、循环对象、抛错的访问器和出口重入均不影响调用方', () => {
+it('AC-DEP-jia5b B4 重装、循环对象、抛错的访问器和出口重入均不影响调用方', () => {
   installRuntimeLog();
   const circular: Record<string, unknown> = { message: sample };
   circular['cause'] = circular;

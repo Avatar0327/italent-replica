@@ -53,7 +53,7 @@ function fixture(pages: unknown[], where: () => unknown = () => []) {
   } as unknown as Db;
 }
 
-it('B6 继任计算缺处理器后回读 revision 已推进，保留原状态与进度', async () => {
+it('AC-DEP-jia5b B6 继任计算缺处理器后回读 revision 已推进，保留原状态与进度', async () => {
   const run = { kind: 'org_stats', revision: 1, status: 'pending' };
   const rows = [run, { ...run, revision: 2, status: 'succeeded' }];
   const db = fixture([], () => ({ for: () => [rows.shift()] }));
@@ -63,7 +63,7 @@ it('B6 继任计算缺处理器后回读 revision 已推进，保留原状态与
   check('succession.org_stats', tenant.id, 'INTERNAL_ERROR');
 });
 
-it('B6 附件回查已清理，不补失败回执也不计成功', async () => {
+it('AC-DEP-jia5b B6 附件回查已清理，不补失败回执也不计成功', async () => {
   let first = true;
   const db = fixture([[tenant], [candidate]], () => ({
     for: () => {
@@ -81,7 +81,7 @@ it('B6 附件回查已清理，不补失败回执也不计成功', async () => {
   check('attachments.cleanup');
 });
 
-it('B6 合同处理异常后回查已成功，处理数仍为零', async () => {
+it('AC-DEP-jia5b B6 合同处理异常后回查已成功，处理数仍为零', async () => {
   const db = fixture([[tenant], [candidate], fault, [], [candidate]]);
   const round = new JobRound();
   const fail = vi.spyOn(round, 'fail');
@@ -93,7 +93,7 @@ it('B6 合同处理异常后回查已成功，处理数仍为零', async () => {
   check('contracts');
 });
 
-it('B6 同步恢复回查版本已变，保留一次失败登记，不写退避', async () => {
+it('AC-DEP-jia5b B6 同步恢复回查版本已变，保留一次失败登记，不写退避', async () => {
   const batch = { id: sample, revision: 1, status: 'waiting', autoRetryCount: 0 };
   const pages = [[batch], []];
   const db = fixture([], () =>
@@ -167,7 +167,7 @@ it.each([
   ['plan', false],
   ['execute', true],
   ['execute', false],
-] as const)('B6 同步 %s 提交=%s，回查或只重试一次，最终只推进一页', async (step, committed) => {
+] as const)('AC-DEP-jia5b B6 同步 %s 提交=%s，回查或只重试一次，最终只推进一页', async (step, committed) => {
   const { deps, input } = await syncCase('step-' + step + '-' + String(committed));
   const page = step === 'plan' ? vi.spyOn(deps.port, 'registerTargets') : vi.spyOn(deps.port, 'recordOutcome');
   const proof = vi.spyOn(deps.port, 'getPageCommit');
@@ -198,14 +198,14 @@ it.each([
   check('succession.sync_recovery', input.tenantId);
 });
 
-it('B6 租约占用正常让出，不报失败', async () => {
+it('AC-DEP-jia5b B6 租约占用正常让出，不报失败', async () => {
   const { deps, input } = await syncCase('step-leased');
   vi.spyOn(deps.port, 'beginConsumption').mockRejectedValueOnce(new SyncPortError('CONSUMPTION_LEASED', sample));
   expect(await planSyncRun(deps, input)).toBeUndefined();
   expect(log).not.toHaveBeenCalled();
 });
 
-it('B6 审计保留在租户失败时当场记，汇总仍只有一条错误', async () => {
+it('AC-DEP-jia5b B6 审计保留在租户失败时当场记，汇总仍只有一条错误', async () => {
   const db = testDb().db;
   const meta = { actorUserId: null, commandId: randomUUID() };
   const { id } = await createTenant(db, { code: randomUUID(), name: '合成租户' }, meta);
