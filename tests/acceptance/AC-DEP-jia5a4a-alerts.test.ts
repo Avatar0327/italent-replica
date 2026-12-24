@@ -432,6 +432,38 @@ it('AC-DEP-jia5a4a R1 单号从一小时改三小时，两个新周期继续累�
   expect(seen('personnel.order-code', 'alert')).toEqual([[a, 'CONFLICT', 3]]);
 });
 
+// DEC-1465 已接受的代价：首个新槽落在旧槽之前，漏记失败可使告警推迟一次，漏清成功可使告警提前一次。
+it.each(['失败', '成功'])('AC-DEP-jia5a4a DEC-1465 单号调长间隔重启，首个新时段%s仍保留计数', async (outcome) => {
+  const hour = 3600000;
+  const job = 'personnel.order-code';
+  const command = vi.spyOn(commands, 'runCommand').mockRejectedValue(fault);
+  const success = vi.spyOn(monitor, 'success');
+  const failure = vi.spyOn(monitor, 'failure');
+  const tick = (period: number, time: number) =>
+    startOrderCodeScheduler(fixture(sequence([tenant(a)])), {
+      ...options(),
+      intervalMs: period * hour,
+      clock: () => new Date(time * hour),
+    }).stop();
+  await tick(1, 8);
+  expect(await count(a, job)).toBe(1);
+  await tick(1, 10);
+  expect(await count(a, job)).toBe(2);
+  if (outcome === '成功')
+    command.mockImplementationOnce((_, ctx, cmd) =>
+      withTenant(testDb().db, ctx.tenantId, (tx) => cmd.execute(tx, cmd.id!)),
+    );
+  await tick(3, 11);
+  if (outcome === '成功') expect(success).toHaveBeenCalledWith(job, a, 9 * hour);
+  else expect(failure).toHaveBeenCalledWith(job, a, expect.anything(), 9 * hour);
+  expect(await count(a, job)).toBe(2);
+  expect(seen(job, 'alert')).toEqual([]);
+  await tick(3, 12);
+  expect(await count(a, job)).toBe(3);
+  expect(seen(job, 'alert')).toEqual([[a, 'CONFLICT', 3]]);
+  expect(onError).toHaveBeenCalledTimes(outcome === '成功' ? 3 : 4);
+});
+
 function barrier() {
   let release!: () => void;
   const ready = new Promise<void>((resolve) => {
@@ -682,14 +714,36 @@ function delayedESign(platform: boolean, delayed: 'success' | 'failure') {
   return { owner, tick, read, interleave };
 }
 
-// 拦截真实页事务的返回点。回滚场景在事务回调内抛错，其他场景在提交完成后才抛错。
+// DEC-1466 已知限制，F-767：回查时版本已变，不能确定归属，失败不增计、成功不清零。
 it.each([
-  { scenario: '本次 partial 已提交', size: 1, expected: 2 },
-  { scenario: '本次 succeeded 已提交', size: 0, expected: 0 },
-  { scenario: '本次只提交 running，另一实例接续写成 partial', size: 201, expected: 1 },
-  { scenario: '本次 partial 已回滚，另一实例提交相同 revision 和状态', size: 1, rollback: true, expected: 1 },
-])('AC-DEP-jia5a4a R2 计算提交确认丢失，$scenario', async ({ size, rollback, expected }) => {
-  const w = await successionWorld(testDb().db, `r2-calc-${size}-${expected}`);
+  { scenario: '本次 partial 已提交', size: 1 },
+  { scenario: '本次 succeeded 已提交', size: 0 },
+  { scenario: '本次只提交 running，另一实例接续写成 partial', size: 201 },
+  { scenario: '本次 partial 已回滚，另一实例提交相同 revision 和状态', size: 1, rollback: true },
+])('AC-DEP-jia5a4a F-767 计算提交确认丢失，$scenario，保持原计数', async ({ size, rollback }) => {
+  const { tenantId, job } = await lostCalcConfirmation(size, rollback);
+  expect(await count(tenantId, job)).toBe(1);
+  expect(
+    seen(job)
+      .filter(([owner]) => owner === tenantId)
+      .map(([, code]) => code),
+  ).toEqual(['CONFLICT']);
+});
+
+it('AC-DEP-jia5a4a DEC-1466 继任计算和异常回查均不发出 txid_ 查询', async () => {
+  const dialect = Reflect.get(testDb().db, 'dialect') as { sqlToQuery: (query: unknown) => { sql: string } };
+  const trace = vi.spyOn(dialect, 'sqlToQuery');
+  await lostCalcConfirmation(2);
+  const statements = trace.mock.results.flatMap((r) => (r.type === 'return' ? [r.value.sql] : []));
+  expect(statements.filter((s) => /from "succession_calc_runs".*for update/is.test(s)).length).toBeGreaterThanOrEqual(
+    2,
+  );
+  expect(statements.filter((s) => /txid_/i.test(s))).toEqual([]);
+});
+
+// 拦截真实页事务的返回点。回滚场景在事务回调内抛错，其他场景在提交完成后才抛错。
+async function lostCalcConfirmation(size: number, rollback = false) {
+  const w = await successionWorld(testDb().db, `r3-calc-${size}-${Number(rollback)}`);
   await enableHealthRunner(w);
   const tenantId = w.tenant.id;
   const job = 'succession.org_health';
@@ -767,13 +821,8 @@ it.each([
   );
   expect(final).toMatchObject({ status: size ? 'partial' : 'succeeded', revision: size > 200 ? 3 : 2 });
   expect(onError).not.toHaveBeenCalled();
-  expect(await count(tenantId, job)).toBe(expected);
-  expect(
-    seen(job)
-      .filter(([owner]) => owner === tenantId)
-      .map(([, code]) => code),
-  ).toEqual(expected === 2 ? ['CONFLICT', 'INTERNAL_ERROR'] : ['CONFLICT']);
-});
+  return { tenantId, job };
+}
 
 it.each([
   { result: 'partial', takeover: false, expected: 2 },
