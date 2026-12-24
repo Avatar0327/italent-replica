@@ -32,6 +32,9 @@ it('B5 development 真实 PGlite 启动逐行输出 JSON，原样保留监听地
   try {
     const [code] = await once(child, 'close');
     expect(code).toBe(0);
+    // F656-server 以首个空白结束 URL，JSON 的引号不能被读进端口。
+    const base = stdout.match(/http:\/\/\S+/)?.[0];
+    expect(base).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     const records = (stdout + stderr)
       .trimEnd()
       .split('\n')
@@ -40,7 +43,7 @@ it('B5 development 真实 PGlite 启动逐行输出 JSON，原样保留监听地
     expect(records).toContainEqual(
       expect.objectContaining({
         level: 'info',
-        message: expect.stringMatching(/^api listening on http:\/\/127\.0\.0\.1:\d+$/),
+        message: `api listening on ${base} `,
       }),
     );
   } finally {

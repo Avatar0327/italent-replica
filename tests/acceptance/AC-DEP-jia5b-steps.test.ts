@@ -36,7 +36,7 @@ function check(job: string, tenantId = tenant.id, code = '40001') {
 }
 
 // 只替换候选和加锁回读，保留任务的 catch、返回和计数路径。
-function fixture(pages: unknown[], where?: () => unknown) {
+function fixture(pages: unknown[], where: () => unknown = () => []) {
   return {
     transaction: async (work: (tx: Tx) => Promise<unknown>) => {
       let setup = 2;
