@@ -192,16 +192,12 @@ export async function runCalcPageWith(
   now: Date,
   progress?: { advanced: boolean },
 ): Promise<CalcRun['status']> {
-  let xid: string | undefined;
   let observed: CalcRun | undefined;
   try {
     return await withTenant(db, tenant, async (tx) => {
       const run = await locked(tx, tenant, id);
       if (run.status !== 'pending' && run.status !== 'running') return run.status;
-      if (progress) {
-        xid = rowsOf<{ id: string }>(await tx.execute(sql`SELECT txid_current()::text AS id`))[0]!.id;
-        progress.advanced = true;
-      }
+      if (progress) progress.advanced = true;
       observed = run;
       const handler = handlers.find((h) => h.kind === run.kind);
       if (!handler) throw new CalcBlocked('KIND_UNAVAILABLE');
@@ -212,11 +208,11 @@ export async function runCalcPageWith(
     const previous = observed;
     return withTenant(db, tenant, async (tx) => {
       const run = await locked(tx, tenant, id);
-      if (progress && run.revision !== previous.revision) {
-        const check = await tx.execute(sql`SELECT txid_status(${xid}::bigint) = 'committed' AS ok`);
-        progress.advanced = run.revision === previous.revision + 1 && rowsOf<{ ok: boolean }>(check)[0]!.ok;
+      if (run.revision !== previous.revision) {
+        // DEC-1466 / F-767：提交确认丢失后无法判定归属，保留原计数。
+        if (progress) progress.advanced = false;
+        return run.status;
       }
-      if (run.revision !== previous.revision) return run.status;
       const code = error instanceof CalcBlocked ? error.code : 'STORAGE_UNAVAILABLE';
       const [after] = await tx
         .update(runs)
