@@ -1,5 +1,5 @@
 # API 镜像样例（手册 §2.6 容器形态）。构建：docker build -f deploy/api.Dockerfile -t italent-api .
-# 终态镜像只带 apps/api 的 dist、assets 和生产依赖：不含源码、测试、.env，也不含迁移脚本
+# 终态镜像只带 apps/api 的 dist、assets、start.sh 和生产依赖：不含源码、测试、.env，也不含迁移脚本
 # （迁移与平台命令从仓库检出目录在运维机上跑，见手册 §2.3）。
 # 机密不进镜像：运行时由 compose 的 env_file / Secret 或编排平台注入（手册 §2.6.3）。
 # 构建阶段（--target build）同时是 compose 里一次性运维服务 ops 的镜像：带完整检出目录，只用于迁移与平台命令，不对外运行。
@@ -25,8 +25,9 @@ COPY --from=build /out/package.json /app/apps/api/package.json
 COPY --from=build /out/node_modules /app/apps/api/node_modules
 COPY --from=build /out/dist /app/apps/api/dist
 COPY --from=build /out/assets /app/apps/api/assets
+COPY --from=build --chmod=755 /out/start.sh /app/apps/api/start.sh
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD node -e "fetch('http://127.0.0.1:3000/healthz').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))"
-CMD ["node", "dist/server.js"]
+CMD ["sh", "./start.sh"]

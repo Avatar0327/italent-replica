@@ -27,9 +27,14 @@ function runEntry(entry: string, env: Record<string, string>) {
 
 describe('F-025 生产路径负向', () => {
   it('NODE_ENV=production 启动后端：即使带了开发签名密钥也拒绝启动，且不创建本地 PGlite', () => {
-    const result = runEntry('src/server.ts', { NODE_ENV: 'production', DEV_IDENTITY_SECRET: 'p'.repeat(32) });
+    const result = runEntry('src/server.ts', {
+      NODE_ENV: 'production',
+      TRUSTED_PROXY_CIDRS: 'none',
+      DEV_IDENTITY_SECRET: 'p'.repeat(32),
+    });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('B-01');
+    expect(result.stderr).toContain('DEV_IDENTITY_SECRET');
     expect(existsSync(result.dir)).toBe(false);
   }, 60_000);
 

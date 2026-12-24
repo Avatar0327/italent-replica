@@ -242,7 +242,16 @@ export async function startApi(env: Record<string, string>): Promise<RunningApi>
   const child: ChildProcess = spawn(
     process.execPath,
     ['--conditions=@italent/source', '--import', 'tsx', 'src/server.ts'],
-    { cwd: apiDir, env: childEnv({ ...env, PORT: String(port), NODE_ENV: 'development' }) },
+    {
+      cwd: apiDir,
+      env: childEnv({
+        ...env,
+        PORT: String(port),
+        NODE_ENV: 'development',
+        HOST: '127.0.0.1',
+        DEV_IDENTITY_LOCAL: '1',
+      }),
+    },
   );
   child.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString()));
   child.stderr?.on('data', (chunk: Buffer) => (output += chunk.toString()));

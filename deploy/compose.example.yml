@@ -51,6 +51,16 @@ services:
     networks:
       - internal
 
+  # 只在临时 API 就绪后运行首检，走同一个回环接口，不注入数据库连接串。
+  first-check:
+    profiles:
+      - first-check
+    build:
+      context: ..
+      dockerfile: deploy/api.Dockerfile
+      target: build
+    network_mode: 'container:italent-dev-check'
+
   proxy:
     image: nginx:1.27
     ports:
