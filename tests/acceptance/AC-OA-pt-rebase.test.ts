@@ -37,7 +37,7 @@ async function setup() {
   return { w, id, end, move, stale };
 }
 
-it('单行只刷新对应基线，审计不含业务值，新增行照新增组织行处理，生产写入口仍为 404', async () => {
+it('AC-OA-08 单行只刷新对应基线，审计不含业务值，新增行照新增组织行处理，生产写入口仍为 404', async () => {
   const { w, id, end, move, stale } = await setup();
   const add = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId: w.a });
   for (const row of [end, move, add]) {
@@ -65,7 +65,7 @@ it('单行只刷新对应基线，审计不含业务值，新增行照新增组�
   }
 });
 
-it('原兼职已结束：单行拒绝，整单同提交拒绝，无写入', async () => {
+it('AC-OA-08 原兼职已结束：单行拒绝，整单同提交拒绝，无写入', async () => {
   const { w, id, move } = await setup();
   const end = addDays(w.head().effectiveDate, -2);
   await w.inTenant((tx) =>
@@ -85,7 +85,7 @@ it('原兼职已结束：单行拒绝，整单同提交拒绝，无写入', asyn
   expect(await w.state(id)).toEqual(before);
 });
 
-it('整单有隐藏行时组织与兼职均不写，单行隐藏与陌生 ID 逐字相同，恢复后整单只加一次', async () => {
+it('AC-OA-42 整单有隐藏行时组织与兼职均不写，单行隐藏与陌生 ID 逐字相同，恢复后整单只加一次', async () => {
   const { w, id, stale, move } = await setup();
   await w.item(id, rename(w.a));
   await w.touchOrg(w.a);
@@ -107,7 +107,7 @@ it('整单有隐藏行时组织与兼职均不写，单行隐藏与陌生 ID 逐
   expect((await w.rows(id)).map((r) => r.baseRecordRevision)).toEqual([2, 2]);
 });
 
-it.each(['单行', '整单'])('%s刷新同键在改绑和删行后按首次记录复核，不重复写', async (kind) => {
+it.each(['单行', '整单'])('DEC-1204 %s刷新同键在改绑和删行后按首次记录复核，不重复写', async (kind) => {
   const { w, id, move } = await setup();
   const path = kind === '单行' ? `/items/partTime/${move.id}/rebase` : '/rebase';
   const options = { ifMatch: (await w.state(id)).revision, idempotencyKey: randomUUID(), body: {} };

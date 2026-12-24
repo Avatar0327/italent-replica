@@ -60,7 +60,7 @@ async function revoked(scene: Awaited<ReturnType<typeof setup>>, request: () => 
   expect(await w.stored(id)).toEqual(before);
 }
 
-it('三类行首次提交和驳回后的审批中心重提都复核按钮、字段、原部门、目标和员工范围', async () => {
+it('AC-OA-42 三类行首次提交和驳回后的审批中心重提都复核按钮、字段、原部门、目标和员工范围', async () => {
   const scene = await setup();
   const { w, id, submit, hrbp } = scene;
   await revoked(scene, submit);
@@ -90,7 +90,7 @@ it('三类行首次提交和驳回后的审批中心重提都复核按钮、字�
   expect((await resubmit()).status).toBe(200);
 });
 
-it('提交同键重放在删行后仍复核首次内容，缺少兼职依据拒绝，单据只写一次', async () => {
+it('DEC-1204 提交同键重放在删行后仍复核首次内容，缺少兼职依据拒绝，单据只写一次', async () => {
   const scene = await setup();
   const { w, id, submit } = scene;
   const key = randomUUID();
@@ -115,7 +115,7 @@ it('提交同键重放在删行后仍复核首次内容，缺少兼职依据拒�
   }
 });
 
-it('原值按结束与转移分列，空结束日保留，节点勾选同时裁剪两边', async () => {
+it('DEC-1472 原值按结束与转移分列，空结束日保留，节点勾选同时裁剪两边', async () => {
   const w = await ptCrudWorld(testDb().db, 'pt-originals');
   const id = await w.draft();
   const employeeId = w.employeeId;
@@ -164,7 +164,7 @@ it('原值按结束与转移分列，空结束日保留，节点勾选同时裁�
   expect((await snapshot(w, id)).originals).toEqual({ [field]: [dates[0]] });
 });
 
-it('没有兼职的单据保持原快照字节及键序', async () => {
+it('DEC-1472 没有兼职的单据保持原快照字节及键序', async () => {
   const w = await ptCrudWorld(testDb().db, 'pt-empty');
   const view = await w.created();
   const { id, code, subject, effectiveDate, approvalSubjectOrgId, adjustmentRange, content } = view;
