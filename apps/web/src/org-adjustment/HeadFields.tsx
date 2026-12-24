@@ -2,6 +2,7 @@ import { Button, Form, Radio, type RadioChangeEvent } from 'antd';
 import { useEffect, useRef } from 'react';
 import { headLinks } from './model.js';
 import type { FormField } from '../foundation/FormOverlay.js';
+import type { Submission } from '../foundation/forms/store.js';
 import { isBlank, sameValue, type Values } from '../foundation/forms/values.js';
 import { BASE as organizations } from '../org/api.js';
 import { PersonName, PersonSelect } from '../org/PersonFields.js';
@@ -107,7 +108,16 @@ function HeadInput({ expiry, ...props }: PersonProps & { expiry: Expiry }) {
   );
 }
 
-export function useHeadFields(field: Access, date: string, target?: string | null, base: Values = {}) {
+// 状态被裁剪时保留清除入口，是否拦截交给服务端。新建和变更没有明细 ID，按正式行校验。
+function linkagePolicy(base: Values) {
+  const staged = base.id ? base.isStaged : false;
+  return { enforce: staged === false, warn: staged !== true };
+}
+
+export function useHeadFields(field: Access, date: string, target?: string | null, item?: Values, state?: Submission) {
+  const conflict = state?.status === 'conflict' ? state : undefined;
+  const base = conflict?.latest?.values ?? item ?? {};
+  const { enforce, warn } = linkagePolicy(base);
   const visible = field(head).visible;
   const path = target && date && visible ? `${organizations}/${encodeURIComponent(target)}?asOf=${date}` : null;
   const current = useRemote<{ personInChargeId?: string | null }>(path);
@@ -120,7 +130,7 @@ export function useHeadFields(field: Access, date: string, target?: string | nul
   const writable = headLinks.filter((key) => field(key).editable);
   const denied = headLinks.some((key) => !field(key).visible || (!isBlank(base[key]) && !field(key).editable));
   const expired = (v: Values) =>
-    !base.isStaged &&
+    warn &&
     !!base[head] &&
     base[head] === current.data?.personInChargeId &&
     v[head] === base[head] &&
@@ -128,7 +138,8 @@ export function useHeadFields(field: Access, date: string, target?: string | nul
   const expiry = { expired, denied };
   const access = (name: string) => {
     const permission = field(name);
-    const clearOnly = (name === head || name === 'hrbpId') && !!base[name];
+    // 无日期时，冲突回填只保留清空。非空选人暂时只读，让内核 settle 一并撤销替换草稿。
+    const clearOnly = (name === head || name === 'hrbpId') && !!base[name] && !conflict?.values[name];
     return { ...permission, editable: (!!date || clearOnly) && permission.editable };
   };
   const person = (name: string, label: string): FormField => ({
@@ -152,7 +163,7 @@ export function useHeadFields(field: Access, date: string, target?: string | nul
       ),
   });
   const validator = async (_: unknown, id: unknown) => {
-    if (sameValue(id, base[head])) return;
+    if (!enforce || sameValue(id, base[head])) return;
     const missing = !field(transfer).editable || !field(adjust).editable;
     if (changed(id) ? missing : base.id && denied) throw new Error(text.linkageDenied);
   };
@@ -165,16 +176,14 @@ export function useHeadFields(field: Access, date: string, target?: string | nul
     name,
     label,
     access: access(name),
-    control: (
-      <LinkControl name={name} label={label} date={date} base={base} changed={base.isStaged ? () => true : changed} />
-    ),
+    control: <LinkControl name={name} label={label} date={date} base={base} changed={enforce ? changed : () => true} />,
     display: display(base[name]),
     rules:
       name === manager
         ? []
         : [
             ({ getFieldValue }) => ({
-              required: !base.isStaged && changed(getFieldValue(head)),
+              required: enforce && changed(getFieldValue(head)),
               message: text.linkageRequired,
             }),
             ...(name === adjust ? [{ validator: checkManager }] : []),
@@ -182,5 +191,5 @@ export function useHeadFields(field: Access, date: string, target?: string | nul
   });
   if (visible)
     fields.push(link(transfer, text.transferOldHead), link(adjust, text.adjustManager), link(manager, text.newManager));
-  return { fields, loading: current.loading, writable, expired };
+  return { fields, loading: current.loading, writable, blocksSave: (v: Values) => enforce && expired(v) };
 }

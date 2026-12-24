@@ -138,7 +138,7 @@ export function useChangeActions(props: Props) {
   // 409 确认后内核以重读值为基线：未改原值、PATCH 差异与只读字段都按它判断，不再用打开时的明细。
   const base = mode?.item && (form.state?.baseline ?? itemValues(mode.item));
   const target = mode && kind === 2 && form.status !== 'conflict' ? targetId : null;
-  const roles = useHeadFields(field, peopleDate(row, form), target, base);
+  const roles = useHeadFields(field, peopleDate(row, form), target, base, form.state);
   const fields: FormField[] = itemFields(kind, options, field, base);
   if (kind !== 3) fields.push(...roles.fields);
   fields.push(...dateField(form, dateVisible));
@@ -157,7 +157,7 @@ export function useChangeActions(props: Props) {
     const editable = fields.filter((f) => f.access.editable).map((f) => f.name);
     const all = { ...base, ...values };
     // ExpiryNotice 随表单值显示和撤销提示，不再让浮层留下一份过期错误。
-    if (roles.expired(all)) throw undefined;
+    if (roles.blocksSave(all)) throw undefined;
     if ('addEmployment' in values && !linked((key) => all[key])) values.addEmployment = null;
     const body = (sent: Record<string, unknown>) =>
       entry === 'edit'
