@@ -19,13 +19,14 @@ vi.mock('../foundation/Permissions.js', async (original) => ({
   ...(await original<object>()),
   usePermissions: (object: string) => {
     const denied = (key: string) => object === 'TenantBase.Position' && revoked.has(key);
+    const visible = (key: string) => !hidden.has(key) || (object === 'TenantBase.Position' && key === 'effectiveDate');
     return {
       ensure,
       snapshot: { objects: { [object]: { dataOperations: { create: !denied('create'), update: !denied('update') } } } },
       can: () => true,
       field: (key: string) => ({
-        visible: !hidden.has(key),
-        editable: !hidden.has(key) && !readonly.has(key) && !denied(key),
+        visible: visible(key),
+        editable: visible(key) && !readonly.has(key) && !denied(key),
       }),
     };
   },
