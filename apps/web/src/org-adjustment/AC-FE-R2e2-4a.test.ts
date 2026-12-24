@@ -703,13 +703,16 @@ it.each(combinations)('R2 P2-1 $stage / $access / $action', async ({ stage, acce
     const denied = access === '不可见' ? hidden : readonly;
     for (const key of Object.keys(emptyLinks)) denied.add('orgItems.' + key);
   }
-  await edit();
+  const form = await openEditForm('list');
   if (action === '只改简称') await change('简称', rename.shortName);
   else await person('负责人', ({ 换人: 'hr', 选回现任: 'old', 清空: null } as const)[action]);
   await click('保存');
   if (patch === null) {
     expect(writes).toEqual([]);
-    expect(modal().querySelector('.ant-form-item-explain-error')).toBeTruthy();
+    if (access === '可编辑') {
+      for (const key of ['transferOldHeadSubordinates', 'adjustNewHeadManager'])
+        expect(form.getFieldError(key)).toEqual(['负责人变化时，请选择是或否']);
+    } else expect(form.getFieldError('personInChargeId')).toEqual(['无权编辑负责人联动，请联系管理员']);
   } else expect(writes).toEqual([[endpoint + '/change', 'PATCH', patch]]);
 });
 
@@ -786,10 +789,12 @@ it.each(['list', 'editor'])('R2 P2-2 %s 日期裁剪丢弃换人和联动，恢�
   expect(writes).toEqual([[endpoint + '/change', 'PATCH', first]]);
   const { isStaged, ...latest } = latestRoles;
   expect(draft()?.latest?.values.isStaged).toBe(isStaged);
-  expect(draft()?.values).toMatchObject({ ...latest, ...conflictName });
-  expect(draft()?.editedFields).toEqual(['shortName']);
-  expect(form.getFieldsValue(true)).toMatchObject({ ...latest, ...conflictName });
+  const beforeConfirm = draft();
+  const refill = form.getFieldsValue(true);
   await click('已核对差异，继续编辑');
+  expect(beforeConfirm?.values).toMatchObject({ ...latest, ...conflictName });
+  expect(beforeConfirm?.editedFields).toEqual(['shortName']);
+  expect(refill).toMatchObject({ ...latest, ...conflictName });
   expect(field('HRBP')?.textContent).toContain(people.old);
   expect(field('负责人')?.textContent).toContain(people.boss);
   expect(modal().querySelector('.ant-select')).toBeNull();
@@ -823,4 +828,49 @@ it.each(['list', 'editor'])('R2 P2-2 %s 日期裁剪仍保留清空两人和简�
   status = 200;
   await click('保存');
   expect(writes).toEqual(Array(2).fill([endpoint + '/change', 'PATCH', { ...cleared, ...emptyLinks }]));
+});
+
+it('R2 P2-2 只换 HRBP，重读裁剪日期后立即恢复可见也不复活旧草稿', async () => {
+  const form = await openEditForm('list');
+  await person('HRBP', 'boss');
+  await change('简称', conflictName.shortName);
+  conflict = true;
+  status = 409;
+  hidden.add('effectiveDate');
+  await click('保存');
+  hidden.delete('effectiveDate');
+  await click('重读最新版本');
+  await click('已核对差异，继续编辑');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { ...conflictName, hrbpId: 'boss' }]]);
+  expect(form.getFieldValue('hrbpId')).toBe('hr');
+  expect(draft()?.editedFields).toEqual(['shortName']);
+  expect(field('HRBP')?.textContent).toContain(people.hr);
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual([endpoint + '/change', 'PATCH', conflictName]);
+});
+
+it('R2 P2-2 重读裁剪角色字段时，已换人员和联动不随简称提交', async () => {
+  const form = await openEditForm('editor');
+  await person('HRBP', 'boss');
+  await person('负责人', 'hr');
+  await choose(transfer, false);
+  await change('简称', conflictName.shortName);
+  conflict = true;
+  status = 409;
+  for (const key of ['hrbpId', 'personInChargeId']) hidden.add('orgItems.' + key);
+  await click('保存');
+  await click('已核对差异，继续编辑');
+  expect(writes[0]?.[2]).toEqual({
+    ...conflictName,
+    hrbpId: 'boss',
+    personInChargeId: 'hr',
+    transferOldHeadSubordinates: false,
+  });
+  expect(draft()?.editedFields).toEqual(['shortName']);
+  for (const key of ['personInChargeId', 'hrbpId']) expect(form.getFieldValue(key)).toBeUndefined();
+  for (const label of ['负责人', 'HRBP', transfer, adjust, manager]) expect(field(label)).toBeUndefined();
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual([endpoint + '/change', 'PATCH', conflictName]);
 });
