@@ -31,7 +31,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function check(job: string, tenantId = tenant.id, code = '40001') {
+function check(job: string, tenantId: string = tenant.id, code = '40001') {
   expect(log.mock.calls).toEqual([[JSON.stringify({ event: 'job.step.failure', job, tenantId, code })]]);
 }
 
