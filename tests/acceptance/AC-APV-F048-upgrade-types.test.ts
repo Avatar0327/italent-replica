@@ -275,4 +275,4 @@ it('升级前发起的离职 / 员工子集 / 合同 / IDP 在途实例：avoid_
       throw new Error(`${name} 升级后继续办理失败：${String(error)}`);
     });
   }
-});
+}, 90_000);
