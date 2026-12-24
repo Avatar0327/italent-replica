@@ -418,6 +418,7 @@ it.each(['list', 'editor'])('P2-3a %s 拟任人已是现任，只改简称先拦
   expect(writes).toEqual([]);
   expect(document.querySelector('.ant-modal')?.textContent).toContain(stale);
   await click('清除失效联动');
+  expect(modal().textContent).not.toContain(stale);
   status = 200;
   await click('保存');
   expect(writes).toEqual([[endpoint + '/change', 'PATCH', { shortName: '简', ...emptyLinks }]]);
@@ -619,4 +620,52 @@ it('P2-6 申请详情停用分表保留两列与占位', async () => {
     expect(headers).toContain(label);
     expect(tr.cells[headers.indexOf(label)]?.textContent).toBe('--');
   }
+});
+
+it('P2-3a 负责人只读也能明确清除有编辑权的失效联动', async () => {
+  readonly.add('personInChargeId');
+  current = async () => Response.json({ personInChargeId: 'next' });
+  await edit();
+  await change('简称', '简');
+  await click('保存');
+  expect(writes).toEqual([]);
+  await click('清除失效联动');
+  expect(modal().textContent).not.toContain(stale);
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', { shortName: '简', ...emptyLinks }]]);
+});
+it('P2-5 编辑器无日期，已填的负责人可清空，可见只读且为空的经理不发', async () => {
+  hidden.add('effectiveDate');
+  readonly.add('orgItems.newHeadManagerId');
+  saved = { newHeadManagerId: null };
+  await open('editor');
+  await act(async () => title('c').click());
+  await click('编辑明细');
+  await click('清空负责人');
+  await click('保存');
+  expect(writes).toEqual([
+    [
+      endpoint + '/change',
+      'PATCH',
+      {
+        personInChargeId: null,
+        transferOldHeadSubordinates: null,
+        adjustNewHeadManager: null,
+      },
+    ],
+  ]);
+  expect(reads.some((url) => url.includes('person-candidates'))).toBe(false);
+});
+it('P2-5 编辑器无日期新建下级和变更均只读，不查询候选', async () => {
+  hidden.add('effectiveDate');
+  await open('editor');
+  await act(async () => title('a').click());
+  for (const action of ['新建下级组织', '变更组织']) {
+    await click(action);
+    expect(modal().querySelector('.ant-select')).toBeNull();
+    for (const label of ['负责人', 'HRBP', transfer, adjust])
+      expect(field(label)?.querySelector('.readonly-field')).toBeTruthy();
+    await click('取消');
+  }
+  expect(reads.some((url) => url.includes('person-candidates'))).toBe(false);
 });
