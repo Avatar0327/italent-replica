@@ -79,6 +79,8 @@ export async function release(tx: Tx, batch: Batch) {
   await tx.execute(sql`UPDATE succession_sync_mutex SET batch_id=NULL
     WHERE tenant_id=${batch.tenantId}::uuid AND batch_id=${batch.id}::uuid`);
 }
+// 只认本次 UPDATE 返回的对象。重读已有终态会得到另一行对象，不归本次恢复计数。
+export const savedBatches = new WeakSet<Batch>();
 export async function save(
   tx: Tx,
   batch: Batch,
@@ -111,6 +113,7 @@ export async function save(
     batchAuditSnapshot(before!),
     batchAuditSnapshot(saved!),
   );
+  savedBatches.add(saved!);
   return saved!;
 }
 export async function notify(tx: Tx, batch: Batch, now: Date, actorUserId: string | null = null) {

@@ -3,6 +3,7 @@
  * 一轮未结束时跳过新的一轮；stop() 等待在途轮次。多实例同时运行靠文件行 FOR UPDATE SKIP LOCKED 与状态复核去重。
  * 测试注入 clock，不依赖真实等待。
  */
+import { jobRunner, type MonitorOptions } from '../../job-round.js';
 import { logErrorCode } from '../../errors.js';
 import type { Db } from '@italent/db';
 import { cleanupFailureReason, runAttachmentCleanup, type CleanupRun } from './cleanup.js';
@@ -14,7 +15,7 @@ export interface AttachmentCleanupScheduler {
 
 export function startAttachmentCleanupScheduler(
   db: Db,
-  options: {
+  options: MonitorOptions & {
     readonly intervalMs?: number;
     readonly clock?: () => Date;
     readonly store?: AttachmentBlobStore;
@@ -33,10 +34,13 @@ export function startAttachmentCleanupScheduler(
     if (failed.length)
       (options.onError ?? logErrorCode)(new Error(`附件清理失败 ${failed.length} 条：${JSON.stringify(failed)}`));
   };
+  const run = jobRunner(db, options, 'attachments.cleanup');
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = runAttachmentCleanup({ db, clock, ...(options.store ? { store: options.store } : {}) })
+    running = run((round) =>
+      runAttachmentCleanup({ db, clock, round, ...(options.store ? { store: options.store } : {}) }),
+    )
       .then((result) => report(result.runs))
       // 整轮抛出的异常可能是带 SQL / 参数的驱动错误：只上报白名单码，不把原始异常交给日志
       .catch((error: unknown) => {
