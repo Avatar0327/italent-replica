@@ -68,6 +68,9 @@ export interface TransferAuthorityDeps {
 /** 内容列 → 调动明细字段编码（§6.3 逐字段写权）；虚线经理随直线经理。 */
 const FIELD_CODE: Readonly<Record<string, string>> = {
   employeeId: 'transferItems.employeeId',
+  transferTypeCode: 'transferItems.employeeId',
+  formId: 'transferItems.employeeId',
+  reasonCode: 'transferItems.reasonCode',
   departmentId: 'transferItems.departmentId',
   departmentItemId: 'transferItems.departmentId',
   positionId: 'transferItems.positionId',

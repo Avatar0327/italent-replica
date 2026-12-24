@@ -33,6 +33,7 @@ function directManagerValue(row: TransferItem): unknown {
 function staticValues(row: TransferItem): Record<string, unknown> {
   return {
     employeeId: row.employeeId,
+    reasonCode: row.reasonCode,
     departmentId: row.departmentId ?? (row.departmentItemId ? { itemRef: row.departmentItemId } : null),
     positionId: row.positionId ?? (row.positionItemId ? { itemRef: row.positionItemId } : null),
     postId: row.postId,

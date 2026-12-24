@@ -138,6 +138,8 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
   };
   if (see('employeeId')) {
     out.employeeId = row.employeeId;
+    out.transferTypeCode = row.transferTypeCode;
+    out.formId = row.formId;
     if (context.sameDayTransfers.has(row.id)) out.sameDay = true;
   }
   if (see('departmentId')) {
@@ -151,7 +153,7 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
     });
   }
   if (see('positionId')) Object.assign(out, { positionId: row.positionId, positionItemId: row.positionItemId ?? null });
-  for (const key of ['postId', 'levelId', 'directManagerId', 'withEstablishment'] as const) {
+  for (const key of ['reasonCode', 'postId', 'levelId', 'directManagerId', 'withEstablishment'] as const) {
     if (see(key)) out[key] = row[key];
   }
   if (see('directManagerId')) Object.assign(out, { dottedManagerId: row.dottedManagerId });

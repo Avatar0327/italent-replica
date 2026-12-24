@@ -47,7 +47,7 @@ async function rowOf(response: Response) {
   return row;
 }
 
-it('A1 撤原因查看权后，改其他列与读取仍返回类型、表单，不带原因键', async () => {
+it('DEC-1481 A1 撤原因查看权后，改其他列与读取仍返回类型、表单，不带原因键', async () => {
   const { w, id, employeeId, save, read } = await draft('4c0-hide-reason');
   const itemId = await save();
   w.access.hiddenFields.add(REASON);
@@ -59,7 +59,7 @@ it('A1 撤原因查看权后，改其他列与读取仍返回类型、表单，�
   }
 });
 
-it('A2 撤员工查看权后，改原因与读取均只保留原因，不给员工、类型或表单占位', async () => {
+it('DEC-1481 A2 撤员工查看权后，改原因与读取均只保留原因，不给员工、类型或表单占位', async () => {
   const { w, id, body, read } = await draft('4c0-hide-employee');
   const itemId = (await w.transfer(id, body)).items[0]!.id;
   w.access.hiddenFields.add(EMPLOYEE);
@@ -71,7 +71,7 @@ it('A2 撤员工查看权后，改原因与读取均只保留原因，不给员�
   }
 });
 
-it('A3 原因只读，禁止带原因新增，仍能新增和修改无原因行', async () => {
+it('DEC-1481 A3 原因只读，禁止带原因新增，仍能新增和修改无原因行', async () => {
   const { w, id, body, stored } = await draft('4c0-add');
   w.access.deniedFields.add(REASON);
   const before = await stored();
@@ -82,7 +82,7 @@ it('A3 原因只读，禁止带原因新增，仍能新增和修改无原因行'
   expect(await rowOf(await w.patchTransfer(id, itemId, { directManagerId }))).toMatchObject({ directManagerId });
 });
 
-it.each(['修改', '清空', '删除', '刷新'])('A3 原因只读，%s被拒，行和版本不变', async (action) => {
+it.each(['修改', '清空', '删除', '刷新'] as const)('DEC-1481 A3 原因只读，%s被拒，行和版本不变', async (action) => {
   const { w, id, save, stored } = await draft('4c0-readonly');
   const itemId = await save();
   const before = await stored();
@@ -97,7 +97,7 @@ it.each(['修改', '清空', '删除', '刷新'])('A3 原因只读，%s被拒，
   expect(await stored()).toEqual(before);
 });
 
-it('A4 撤原因编辑权后提交被拒，恢复后可提交，驳回再撤权不能重提', async () => {
+it('DEC-1483 A4 撤原因编辑权后提交被拒，恢复后可提交，驳回再撤权不能重提', async () => {
   const { w, id, save, stored } = await draft('4c0-submit');
   await save();
   const before = await stored();
@@ -114,7 +114,7 @@ it('A4 撤原因编辑权后提交被拒，恢复后可提交，驳回再撤权�
   expect(await stored()).toEqual(rejected);
 });
 
-it('A4 删除后撤原因编辑权，同键重放按原行重新鉴权', async () => {
+it('DEC-1483 A4 删除后撤原因编辑权，同键重放按原行重新鉴权', async () => {
   const { w, id, save, stored } = await draft('4c0-replay');
   const itemId = await save();
   const options = { ifMatch: await w.revisionOf(id), idempotencyKey: randomUUID() };
@@ -127,7 +127,7 @@ it('A4 删除后撤原因编辑权，同键重放按原行重新鉴权', async (
   expect(await stored()).toEqual(deleted);
 });
 
-it('A5 仅有原因的行进入静态快照，空行、类型、表单都不计入变化', async () => {
+it('DEC-1481 A5 仅有原因的行进入静态快照，空行、类型、表单都不计入变化', async () => {
   const { w, id, body, snapshot } = await draft('4c0-snapshot');
   await w.transfer(id, body);
   const empty = await snapshot();
@@ -168,7 +168,7 @@ async function inReview(nodeChecked: boolean, canView: boolean, hasReason = true
 }
 
 for (const action of ['approve', 'reject'] as const) {
-  it.each([true, false])(`A6① / A7 节点勾选=%s，无原因查看权时 ${action} 转异常管理员`, async (checked) => {
+  it.each([true, false])(`DEC-1483 A6① / A7 节点勾选=%s，无原因查看权时 ${action} 转异常管理员`, async (checked) => {
     const { w, id } = await inReview(checked, false);
     await expectError(await w.act(id, w.hrbp, action), 403, 'FORBIDDEN', 'APPROVAL_BLIND_REVIEW');
     expect((await w.instance(id)).tasks.filter((task) => task.status === 'pending')).toEqual([
@@ -177,18 +177,18 @@ for (const action of ['approve', 'reject'] as const) {
     expect((await w.state(id)).approval).toBe(1);
   });
 
-  it(`A6② / A7 旧节点未勾原因，有查看权时隐藏原因但可 ${action}`, async () => {
+  it(`DEC-1483 A6② / A7 旧节点未勾原因，有查看权时隐藏原因但可 ${action}`, async () => {
     const { w, id } = await inReview(false, true);
     await w.acted(id, w.hrbp, action);
   });
 }
 
-it('A6③ 节点已勾且有查看权，审批详情与明细均可见原因，可同意', async () => {
+it('DEC-1483 A6③ 节点已勾且有查看权，审批详情与明细均可见原因，可同意', async () => {
   const { w, id } = await inReview(true, true);
   await w.acted(id, w.hrbp, 'approve');
 });
 
-it('A6 即使流程配置了原因编辑，审批人也不能改原因', async () => {
+it('DEC-1483 A6 即使流程配置了原因编辑，审批人也不能改原因', async () => {
   const { w, id, save, stored } = await draft('4c0-edit', oaNodes([{ editableFields: [REASON] }]));
   const itemId = await save();
   await w.submitted(id);
@@ -198,13 +198,13 @@ it('A6 即使流程配置了原因编辑，审批人也不能改原因', async (
   expect(await stored()).toEqual(before);
 });
 
-it('A7 旧节点无原因查看权，未填原因仍可同意', async () => {
+it('DEC-1483 A7 旧节点无原因查看权，未填原因仍可同意', async () => {
   const { w, id } = await inReview(false, false, false);
   await w.acted(id, w.hrbp, 'approve');
 });
 
 it.each([{ transferTypeCode: 'in_department' }, { formId: 'TenantBase.TransferMultiFormView' }])(
-  'A7b 没有员工编辑权，单独改 %j 被拒，行和版本不变',
+  'DEC-1483 A7b 没有员工编辑权，单独改 %j 被拒，行和版本不变',
   async (patch) => {
     const { w, id, save, stored } = await draft('4c0-type');
     const itemId = await save();
@@ -231,13 +231,13 @@ async function executeGenerated(w: TransferWorld, id: string, count: number) {
   expect((await w.transferRows(id)).map((row) => row.execution_result)).toEqual(Array(count).fill(1));
 }
 
-it('A8 负责人联动生成行无原因，缺原因权限仍能提交和执行', async () => {
+it('DEC-1483 A8 负责人联动生成行无原因，缺原因权限仍能提交和执行', async () => {
   const { w, view, headChange } = await headWorld(testDb().db, '4c0-head');
   await w.item(view.id, headChange());
   await executeGenerated(w, view.id, 3);
 });
 
-it('A8 停用转移生成行无原因，缺原因权限仍能提交和执行', async () => {
+it('DEC-1483 A8 停用转移生成行无原因，缺原因权限仍能提交和执行', async () => {
   const w = await deactivationWorld(testDb().db, '4c0-stop');
   await w.hireIn(w.src);
   expect((await w.addStop()).status).toBe(201);
