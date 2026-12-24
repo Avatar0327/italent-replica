@@ -1,0 +1,49 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { LOCAL_DEMO_DIR } from '../../apps/api/src/database.js';
+import { apiDir } from './support/jia3-deploy.js';
+
+it('B5 development 真实 PGlite 启动逐行输出 JSON，原样保留监听地址', async () => {
+  const dir = join(LOCAL_DEMO_DIR, randomUUID());
+  const child = spawn(process.execPath, ['--conditions=@italent/source', '--import', 'tsx', 'src/server.ts'], {
+    cwd: apiDir,
+    env: {
+      PATH: process.env.PATH,
+      NODE_ENV: 'development',
+      DEV_IDENTITY_SECRET: randomUUID(),
+      LOCAL_PGLITE_DIR: dir,
+      PORT: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 60000,
+    killSignal: 'SIGKILL',
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+  child.stdout.setEncoding('utf8').on('data', (chunk) => {
+    stdout += chunk;
+    if (!child.killed && /api listening on http:.*\n/.test(stdout)) child.kill('SIGTERM');
+  });
+  try {
+    const [code] = await once(child, 'close');
+    expect(code).toBe(0);
+    const records = (stdout + stderr)
+      .trimEnd()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    expect(records).toContainEqual(expect.objectContaining({ message: expect.stringContaining('PGlite') }));
+    expect(records).toContainEqual(
+      expect.objectContaining({
+        level: 'info',
+        message: expect.stringMatching(/^api listening on http:\/\/127\.0\.0\.1:\d+$/),
+      }),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 70000);
