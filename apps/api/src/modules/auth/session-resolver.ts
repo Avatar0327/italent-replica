@@ -1,6 +1,8 @@
 /** B-01 会话识别与准入（设计 §5.5）：识别只给内部会话引用，有效性由随后的准入判定。时钟随 resolver 注入。 */
 import { createHash } from 'node:crypto';
 import { type Db, sql, type Tx, withPlatform, withTenant } from '@italent/db';
+import { AppError } from '../../errors.js';
+import type { TenantContext } from '../../tenant-context.js';
 import type { IdentityResolver } from '../../identity.js';
 import { sessionCookieName } from './session-cookie.js';
 
@@ -72,4 +74,43 @@ export async function admitTenant(db: Db, ref: SessionRef, tenantId: string, now
 export async function touchSession(db: Db, ref: SessionRef, now: string | null): Promise<boolean> {
   const result = await withPlatform(db, (tx) => tx.execute(sql`SELECT auth_touch_session(${args(ref, now)}) AS ok`));
   return rows<{ ok: boolean }>(result)[0]?.ok === true;
+}
+
+type Actor = Pick<TenantContext, 'userId' | 'session'>;
+// adminCommand 和任职钩子只传最小业务字段。以当前事务为界，不把会话带到提交后任务。
+const commandSessions = new WeakMap<Tx, NonNullable<Actor['session']>>();
+
+function checkOutcome(outcome: string) {
+  if (outcome === 'not_member') throw new AppError('TENANT_NOT_MEMBER', '不是该租户的成员');
+  if (outcome === 'unavailable') throw new AppError('TENANT_UNAVAILABLE', '租户暂不可用');
+  if (outcome === 'conflict') throw new AppError('CONFLICT', '该账号正在被其他操作登记', { reason: 'BUSY' });
+  if (outcome !== 'ok') throw new AppError('UNAUTHENTICATED', '未登录或身份无效');
+}
+
+export async function recheckTenant(tx: Tx, ctx: Actor) {
+  const ref = ctx.session;
+  if (!ref) return;
+  if (ref.userId !== ctx.userId) throw new AppError('UNAUTHENTICATED', '未登录或身份无效');
+  const now = sql`coalesce(${ref.lockNow()}::timestamptz, clock_timestamp())`;
+  const result = await tx.execute(sql`SELECT outcome FROM auth_admit_tenant(${ref.sessionId}, ${ref.epoch}, ${now})`);
+  checkOutcome(rows<{ outcome: string }>(result)[0]!.outcome);
+  commandSessions.set(tx, ref);
+}
+
+export async function holdTenant(tx: Tx, ctx: Actor, update?: string, email?: string) {
+  const ref = ctx.session ?? commandSessions.get(tx);
+  if (!ref) return;
+  const result = await tx.execute(sql`SELECT * FROM auth_hold_tenant(
+    ${args(ref, ref.lockNow())}, ${update ?? null}::uuid, ${email ?? null}::text)`);
+  const row = rows<{ outcome: string; account_id: string | null }>(result)[0]!;
+  checkOutcome(row.outcome);
+  return row.account_id;
+}
+
+// 不改账号的入口只前移 users 锁，成员锁后才复核 state。
+export async function lockMemberUsers(tx: Tx, ctx: Actor, targets: string[] = []) {
+  const ref = ctx.session ?? commandSessions.get(tx);
+  if (!ref) return;
+  const ids = [...new Set([ref.userId, ...targets].map((id) => id.toLowerCase()))].sort();
+  for (const id of ids) await tx.execute(sql`SELECT tenant_lock_account(${id}::uuid)`);
 }

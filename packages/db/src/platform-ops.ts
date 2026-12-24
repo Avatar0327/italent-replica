@@ -16,6 +16,7 @@ import {
   runPlatformCommand,
 } from './platform-command.js';
 import {
+  exitAccountTasks,
   type MembershipStatus,
   permissionAdmins,
   permissionOutbox,
@@ -139,9 +140,25 @@ export interface UserStatusChange {
 export interface UserStatusCoordination {
   /** 任务来源租户：即使成员关系已撤销，仍须在同一排序下预锁来源员工。 */
   readonly sourceTenants: readonly { id: string; timezone: string }[];
-  before(ctx: PlatformCommandContext, tenants: readonly { id: string; timezone: string }[]): Promise<void>;
+  before(
+    ctx: PlatformCommandContext,
+    tenants: readonly { id: string; timezone: string }[],
+    tasks: ReadonlySet<string>,
+  ): Promise<void>;
   after(ctx: PlatformCommandContext, user: User): Promise<void>;
 }
+
+async function prelockExitAccount(tx: Tx, id: string, userId: string, tasks: Set<string>) {
+  await tx.execute(sql`SELECT tenant_id FROM exit_account_settings WHERE tenant_id=${id} FOR SHARE`);
+  const locked = await tx
+    .select({ key: exitAccountTasks.businessId })
+    .from(exitAccountTasks)
+    .where(and(eq(exitAccountTasks.tenantId, id), eq(exitAccountTasks.userId, userId)))
+    .orderBy(exitAccountTasks.businessId)
+    .for('update');
+  for (const row of locked) tasks.add(`${id}:${row.key}`);
+}
+
 export async function setUserStatus(
   db: Db,
   change: UserStatusChange,
@@ -154,6 +171,7 @@ export async function setUserStatus(
     const [seen] = await ctx.tx.select({ status: users.status }).from(users).where(eq(users.id, change.userId));
     const deactivating = seen?.status === 'active' && change.status === 'disabled';
     const prelocked = new Set<string>();
+    const tasks = new Set<string>();
     const planned = new Map<string, { id: string; timezone: string }>();
     if (deactivating || (coordination && membershipRevokeHook && membershipPrelockHook)) {
       for (const tenant of [
@@ -175,6 +193,9 @@ export async function setUserStatus(
       if (deactivating) {
         for (const { id } of ordered) await ctx.inTenant(id, lockTenantAdmins);
       }
+      for (const { id } of ordered) {
+        await ctx.inTenant(id, (tx) => prelockExitAccount(tx, id, change.userId, tasks));
+      }
     }
     const [before] = await ctx.tx.select().from(users).where(eq(users.id, change.userId)).for('no key update');
     if (before && before.revision !== change.expectedRevision) {
@@ -184,7 +205,7 @@ export async function setUserStatus(
       const current = await activeMembershipTenants(ctx, change.userId);
       if (current.some((tenant) => !prelocked.has(tenant.id)))
         throw new RevisionConflictError('用户的成员关系', change.expectedRevision);
-      await coordination.before(ctx, [...planned.values()]);
+      await coordination.before(ctx, [...planned.values()], tasks);
     }
     if (before?.status === 'active' && change.status === 'disabled') {
       const tenantsNow = await activeMembershipTenants(ctx, change.userId);
@@ -358,6 +379,12 @@ async function applyMembershipChange(
   await lockTenantShare(ctx, change.tenantId);
   // 授予 / 重新激活与全局停用串行：先以 FOR SHARE 锁住 users 行（与停用的 NO KEY UPDATE 互斥，R1-T07 R5-2）。
   if (status === 'active') await lockUserShare(ctx, change.userId);
+  // DEC-1469：无成员行时双方都先锁状态再插入，拿锁后只普通重读，不反向等成员行。
+  const missing =
+    status === 'active' &&
+    change.expectedRevision === 0 &&
+    !(await ctx.inTenant(change.tenantId, () => findMembership(ctx, change)));
+  if (missing) await ctx.tx.execute(sql`SELECT auth_lock_accounts(ARRAY[${change.userId}::uuid])`);
   return ctx.inTenant(change.tenantId, async () => {
     // 撤销先经挂接点接管（不持成员行锁），最后才锁成员行改状态：持成员行锁期间不再等任何业务锁（R1-T07 R5-1）。
     // 最后这一步也不能反过来等“已引用该成员、正在等业务锁”的事务（F-008 / R6-2，如首次交接插入替代人记录时
@@ -373,7 +400,7 @@ async function applyMembershipChange(
       await lockTenantAdmins(ctx.tx);
       await ctx.tx.execute(sql`SELECT tenant_lock_account(${change.userId}::uuid)`);
     }
-    const before = await findMembership(ctx, change, true);
+    const before = missing ? current : await findMembership(ctx, change, true);
     assertMembershipRevision(before, change, status);
     if (status === 'revoked' && before?.status === 'active') await assertAdminRemains(ctx.tx, change.userId);
     const after = before

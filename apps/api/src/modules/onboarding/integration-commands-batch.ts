@@ -85,6 +85,7 @@ async function runIntegrationBatch(
     deps.db,
     ctx.tenantId,
     {
+      ctx,
       commandId: key,
       requestHash: commandHash(ctx.userId, fingerprint),
     },

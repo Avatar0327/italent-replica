@@ -236,6 +236,8 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
       await tx.execute(sql`ALTER TABLE ${ident(s.table)} ADD COLUMN ${ident(s.column)} ${sql.raw(s.type)}`);
     }
     if (lockShim)
+      await tx.execute(sql`CREATE FUNCTION auth_lock_accounts(uuid[]) RETURNS void LANGUAGE sql AS 'SELECT'`);
+    if (lockShim)
       await tx.execute(sql`CREATE FUNCTION tenant_lock_account(p_user uuid, p_exclusive boolean DEFAULT false)
         RETURNS void LANGUAGE sql AS 'SELECT'`);
   });
@@ -252,6 +254,7 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
             await tx.execute(sql`DROP TABLE ${ident(s.table)}`);
           }
           if (temporaryOriginSeq) await tx.execute(sql`DROP SEQUENCE employment_origin_seq`);
+          if (lockShim) await tx.execute(sql`DROP FUNCTION auth_lock_accounts(uuid[])`);
           if (lockShim) await tx.execute(sql.raw(`DROP FUNCTION ${LOCK_FUNCTION_SHIM}`));
         });
         pending = false;

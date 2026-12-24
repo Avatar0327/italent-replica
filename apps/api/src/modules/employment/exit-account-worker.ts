@@ -5,6 +5,7 @@ import {
   exitAccountTasks,
   getUser,
   getTenant,
+  RevisionConflictError,
   setUserStatus,
   sql,
   withTenant,
@@ -246,8 +247,10 @@ async function processUser(db: Db, userId: string, now: Date, origin: TenantRow)
       },
       {
         sourceTenants: [...new Map(initial.map((f) => [f.tenant.id, f.tenant])).values()],
-        before: async (ctx, tenants) => {
+        before: async (ctx, tenants, tasks) => {
           locked = await facts(ctx.inTenant, tenants, userId, now);
+          if (locked.some((f) => !tasks.has(`${f.tenant.id}:${f.task.businessId}`)))
+            throw new RevisionConflictError('离职账号任务', user.revision);
           if (desired(locked, user) !== target)
             throw new AppError('CONFLICT', '账号任务来源已变化', {
               reason: 'EXIT_ACCOUNT_RECHECK',
