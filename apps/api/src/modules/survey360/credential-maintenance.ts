@@ -11,6 +11,9 @@
  * 进程在第 2、3 步之间崩溃：明文只在内存里，库里仍是 pending，认领过期后下一轮重领生成新值，不会出现两组凭据。
  * outbox 的 sealed 清理不在这里，归 F-077。
  */
+import { createJobFailureMonitor } from '../../job-failure-alert.js';
+import { tagTenant, type JobMonitor } from '../employment/slot-monitor.js';
+import { monitoredSweep, type SweepMonitor } from '../employment/sweep-monitor.js';
 import { logErrorCode } from '../../errors.js';
 import { type Db, pgErrorCode, sql, survey360Links, survey360Outbox, type Tx, withTenant } from '@italent/db';
 import { and, eq } from '@italent/db';
@@ -43,6 +46,7 @@ export interface MaintenanceHooks {
 }
 
 export interface MaintenanceOptions {
+  readonly sweep?: SweepMonitor;
   readonly clock?: () => Date;
   /** 只处理一个租户。 */
   readonly tenantId?: string;
@@ -244,10 +248,12 @@ async function issueTenant(db: Db, tenantId: string, options: MaintenanceOptions
   const hooks = options.hooks ?? {};
   const warn = hooks.warn ?? defaultWarn;
   await warnStale(db, tenantId, now, warn);
+  const lostBefore = report.lost;
   const context: IssueContext = { options, config, now, hooks, warn, failed: new Set<string>(), report };
   for (let round = 0; round < MAX_BATCHES; round += 1) {
     const claimed = await claim(tenantId, db, now, options.batchSize ?? BATCH_SIZE, context.failed);
-    if (!claimed.length) return;
+    // 本轮有失败的行不参与剩余量判断。丢失认领时即使行已被其他实例处理，也不能复位。
+    if (!claimed.length) return context.failed.size === 0 && report.lost === lostBefore;
     report.batches.push(claimed.length);
     try {
       await pool(claimed, options.kdfConcurrency ?? KDF_CONCURRENCY, (row) => issueRow(db, tenantId, row, context));
@@ -257,6 +263,7 @@ async function issueTenant(db: Db, tenantId: string, options: MaintenanceOptions
       throw error;
     }
   }
+  return false;
 }
 
 /** 一行：事务外生成与 KDF → 写回事务。写回失败记 attempts；回退除外，原样抛出，由上层放回认领并中止本轮。 */
@@ -274,7 +281,9 @@ async function issueRow(db: Db, tenantId: string, row: Claimed, context: IssueCo
     if (error instanceof KeyRollbackError) throw error;
     const code = pgErrorCode(error) === '23505' ? 'SERIAL_CONFLICT' : 'WRITE_FAILED';
     failed.add(row.id);
+    context.options.sweep?.fail(error, tenantId);
     const attempts = await recordFailure(db, tenantId, row, code);
+    if (attempts === undefined) logErrorCode(error);
     report.conflicts += 1;
     if (attempts !== undefined && attempts >= FAILING_ATTEMPTS) {
       warn('survey360.credential.issue_failing', { tenantId, linkId: row.id, attempts, code });
@@ -332,6 +341,31 @@ async function cleanupTenant(
       LIMIT ${limit} FOR UPDATE SKIP LOCKED)`),
   );
   report.sessionsDeleted += affected(sessions);
+  return { at, idle, kept };
+}
+
+// 复用清理时的三个截止点。普通快照读可见 SKIP LOCKED 跳过的行，未作废的 pending 也包括正被认领的行。
+async function hasRemainingWork(db: Db, tenantId: string, cutoffs: Awaited<ReturnType<typeof cleanupTenant>>) {
+  const { at, idle, kept } = cutoffs;
+  try {
+    const [row] = await withTenant(db, tenantId, async (tx) =>
+      rowsOf<{ remaining: boolean }>(
+        await tx.execute(sql`SELECT (
+          EXISTS (SELECT 1 FROM survey360_links WHERE credential_state = 'pending' AND NOT revoked)
+          OR EXISTS (SELECT 1 FROM survey360_login_throttle
+            WHERE locked_until IS NOT NULL AND locked_until <= ${at}::timestamptz)
+          OR EXISTS (SELECT 1 FROM survey360_login_throttle
+            WHERE locked_until IS NULL AND updated_at < ${idle}::timestamptz)
+          OR EXISTS (SELECT 1 FROM survey360_answer_sessions
+            WHERE expires_at < ${at}::timestamptz OR (revoked_at IS NOT NULL AND revoked_at < ${kept}::timestamptz))
+        ) AS remaining`),
+      ),
+    );
+    return row?.remaining !== false;
+  } catch {
+    // 监控复核不可用时保留原计数，不改变业务结果。
+    return true;
+  }
 }
 
 /** 跑一轮（所有启用 / 停用租户，或 options.tenantId）。可重复执行；多实例靠 SKIP LOCKED 与认领 CAS 去重。 */
@@ -349,8 +383,17 @@ export async function runCredentialMaintenance(db: Db, options: MaintenanceOptio
   // 尽早失败：CURRENT 低于全局已登记最高版本就不认领、不做 KDF；协调边界仍是每次写回里的复核
   await assertNoKeyRollback(db, options.config ?? credentialConfig());
   for await (const tenantId of tenantIds(db, options.tenantId)) {
-    await issueTenant(db, tenantId, options, report);
-    await cleanupTenant(db, tenantId, now, report, options.cleanupLimit ?? CLEANUP_LIMIT, options.hooks ?? {});
+    try {
+      const issuedAll = await issueTenant(db, tenantId, options, report);
+      const limit = options.cleanupLimit ?? CLEANUP_LIMIT;
+      const cutoffs = await cleanupTenant(db, tenantId, now, report, limit, options.hooks ?? {});
+      if (options.sweep) {
+        if (!issuedAll || (await hasRemainingWork(db, tenantId, cutoffs))) options.sweep.incomplete(tenantId);
+        else options.sweep.complete(tenantId);
+      }
+    } catch (error) {
+      throw tagTenant(error, tenantId);
+    }
   }
   return report;
 }
@@ -365,18 +408,21 @@ export function startCredentialMaintenanceScheduler(
   options: {
     readonly intervalMs?: number;
     readonly clock?: () => Date;
+    readonly monitor?: JobMonitor;
     readonly onError?: (error: unknown) => void;
   } = {},
 ): CredentialMaintenanceScheduler {
   const intervalMs = options.intervalMs ?? 60_000;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     throw new RangeError('凭据维护间隔须为不小于 1000 的毫秒数');
+  const monitor = options.monitor ?? createJobFailureMonitor(db);
   const onError = options.onError ?? logErrorCode;
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = runCredentialMaintenance(db, options.clock ? { clock: options.clock } : {})
-      .then(() => undefined)
+    running = monitoredSweep(db, monitor, 'survey360.credential-maintenance', (sweep) =>
+      runCredentialMaintenance(db, { sweep, ...(options.clock ? { clock: options.clock } : {}) }),
+    )
       .catch(onError)
       .finally(() => {
         running = null;
