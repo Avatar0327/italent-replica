@@ -639,7 +639,10 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/employment/import-access.ts': {
     authorizeExit: 'a19b95887273',
-    requireImportBatch: '9a3a8cda45f4',
+    requireImportBatch: 'a7055308120a',
+  },
+  'apps/api/src/modules/employment/import-overwrites.ts': {
+    overwritePage: '9f5afdf59b67',
   },
   'apps/api/src/modules/employment/import-projection.ts': {
     projectImportResults: '7fcb1ca7cdcd',
@@ -649,6 +652,7 @@ export const DIGESTS: Digests = {
     history: 'c0d627873a86',
     registered: '54620e9e8aa1',
     'route:GET /api/tenant/imports/batches': '32c2c9280d5f',
+    'route:GET /api/tenant/imports/batches/:id/overwrites': 'edada9989369',
     'route:GET /api/tenant/imports/batches/:id/rows': 'c0ad80a2b971',
   },
   'apps/api/src/modules/employment/integration-regularization-adapter.ts': {
@@ -3176,11 +3180,14 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/handled-read.ts#selectHandledRead': '01704aa908da',
   'apps/api/src/modules/employment/import-access.ts#authorizeExit': 'd5cf47e226cd',
   'apps/api/src/modules/employment/import-access.ts#requireImportBatch': '087c52a28afc',
+  'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': 'a16300653a5a',
   'apps/api/src/modules/employment/import-projection.ts#projectImportResults': '54e7aecd0ccb',
   'apps/api/src/modules/employment/import-projection.ts#projectRowResult': '9584610d42ae',
   'apps/api/src/modules/employment/import-routes.ts#history': '4ea76de44048',
   'apps/api/src/modules/employment/import-routes.ts#registered': 'e3b0c44298fc',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': '329931267bee',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/overwrites':
+    '99be42e61e46',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': '77fe45391916',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': '6b52c01e43f5',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': '4c77bf9b800e',

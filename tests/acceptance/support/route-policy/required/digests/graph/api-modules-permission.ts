@@ -456,6 +456,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/module-actions.ts#ORG_EMPLOYEE_APP',
   ],
   'apps/api/src/modules/permission/module-access.ts#scopeSql': ['#inIds', '#personSql', '#terms'],
+  'apps/api/src/modules/permission/module-access.ts#tenantDepsInTransaction': [
+    '#authorizeInTransaction',
+    '#providers',
+    '#registerScopeProvider',
+  ],
   'apps/api/src/modules/permission/module-access.ts#trimModuleFields': ['#RESPONSE_ENVELOPE'],
   'apps/api/src/modules/permission/module-access.ts#trimModuleResponse': [
     '#getModuleViewableFields',

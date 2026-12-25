@@ -35,6 +35,10 @@ async function gateVisible(viewer: Viewer, gate: keyof typeof masks, source?: st
 }
 
 const writtenThisBatch = (status: string) => ['succeeded', 'overwritten', 'succeeded_with_warning'].includes(status);
+export function isOverwrite(status: string, decision: string | null) {
+  return status === 'overwritten' || (writtenThisBatch(status) && decision === 'overwrite');
+}
+
 const written = (status: string) => status === 'already_done' || writtenThisBatch(status);
 const failure = (reason: string) => ({
   status: 'failed',
@@ -162,7 +166,7 @@ async function projectFacts(viewer: Viewer, facts: Row[], query: ReadQuery) {
     if (reason) reasons.set(`${sheet}:${rowNo}`, reason);
     // DEC-1457 事实按行号升序，取本次实际遮蔽的最小行号，不能从历史原因码反推。
     if (group && masked && !groups.has(group)) groups.set(group, rowNo);
-    const overwrite = row.status === 'overwritten' || (writtenThisBatch(row.status) && fact.decision === 'overwrite');
+    const overwrite = isOverwrite(row.status, fact.decision);
     // 已勾覆盖的同键旧单仍是待执行行，随组回滚时不能留下冲突计数和目标。
     const confirmed = row.conflictKind === 'ASSIGNMENT_EXISTS' && fact.decision === 'overwrite';
     const pending = row.status === 'pending' && !errors.length && (!row.conflictKind || confirmed);

@@ -332,7 +332,7 @@ const WITHHELD_SOURCE = {
   commandId: null,
 } as const;
 
-function eventColumns(viewer: Awaited<ReturnType<typeof auditViewer>>) {
+export function eventColumns(viewer: Awaited<ReturnType<typeof auditViewer>>) {
   return {
     ...getTableColumns(auditEvents),
     before: linkageSnapshot(sql`${auditEvents.before}`),
