@@ -4,6 +4,9 @@ import { sql } from '@italent/db';
 import { addDays, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { vi } from 'vitest';
+import * as audit from '../../apps/api/src/audit/record.js';
+import { setup as linkage, storedRows } from './AC-OA-02-05-support.js';
 import { partTimeNotFound } from '../../apps/api/src/modules/employment/part-time/read.js';
 import { editFromApproval } from '../../apps/api/src/modules/org-adjustment/approval-edit.js';
 import { applyPartTimeItem } from '../../apps/api/src/modules/org-adjustment/part-time-items.js';
@@ -490,4 +493,190 @@ it('AC-OA-39 V4 直接给不存在的部门或职位 ID 也在写入前统一拒
     [400, notFound],
   ]);
   expect(await state()).toEqual(before);
+});
+
+const parentColumn = 'orgItems.parentOrgId';
+const editButton = 'EditApprovalIngApply';
+async function referenced(link = false) {
+  const editableFields = [
+    end,
+    dept,
+    parentColumn,
+    'approvalSubjectOrgId',
+    'orgItems.code',
+    'orgItems.adjustNewHeadManager',
+  ];
+  const { w, view, top, unit, headChange } = await linkage(testDb().db, 'pt-r1', {
+    nodes: oaNodes([{ editableFields }]),
+  });
+  const { id, effectiveDate } = view;
+  const r = (await w.item(id, newOrg(top))).items[0]!.id;
+  const linked = link ? (await w.item(id, headChange())).items[0]!.id : undefined;
+  const employeeId = await w.staff(w.a);
+  const ctx = {
+    tenantId: w.tenant.id,
+    userId: w.hr.id,
+    timezone: w.tenant.timezone,
+    now: w.clock(),
+    expectedRevision: await w.revisionOf(id),
+    commandId: randomUUID(),
+  };
+  const result = await w.inTenant((tx) =>
+    applyPartTimeItem(tx, { authorize: w.authorize, clock: w.clock }, ctx, {
+      id,
+      operation: 'add',
+      itemId: null,
+      input: { operation: 1, employeeId, departmentId: w.a },
+    }),
+  );
+  const pt = (result.body as { change: { after: { id: string } } }).change.after.id;
+  await w.submitted(id);
+  const { tasks, revision } = await w.instance(id);
+  const task = tasks.find((row) => row.status === 'pending')!;
+  const send = (fields: Record<string, unknown>, idempotencyKey = randomUUID()) =>
+    w.call(
+      'POST',
+      `${approval}/tasks/${task.id}/edit`,
+      { ifMatch: revision, idempotencyKey, body: { fields } },
+      w.hrbp.userId,
+    );
+  const attach = { [dept]: [cell(pt, { itemRef: r })] };
+  const reparent = (value: string) => ({ [parentColumn]: [cell(r, value)] });
+  const access = (org: string) => {
+    w.access.org = only(w.a, w.b, w.subject, org);
+  };
+  const change = { [end]: [cell(pt, addDays(effectiveDate, 4))] };
+  return { w, id, r, top, unit, linked, send, attach, reparent, access, change };
+}
+
+it('DEC-1510 P2-1 无审批按钮时组织编码是否占用同形，负责人联动与审计不先写', async () => {
+  const { w, id, r, linked, send, change } = await referenced(true);
+  const code = await w.inTenant(
+    async (tx) =>
+      resultRows<{ code: string }>(
+        await tx.execute(sql`SELECT code FROM org_versions WHERE org_id=${w.b} ORDER BY version_no DESC LIMIT 1`),
+      )[0]!.code,
+  );
+  const state = async () => ({
+    head: await w.state(id),
+    generated: await storedRows(w, id),
+    events: await w.itemAudits(id),
+    snapshot: await w.inTenant((tx) => orgAdjustmentSnapshot(tx, w.tenant.id, id)),
+  });
+  const before = await state();
+  expect(before.generated.length).toBeGreaterThan(0);
+  w.access.deniedButtons.add(editButton);
+  const calls = vi.spyOn(audit, 'recordAudit');
+  try {
+    const responses = [];
+    for (const value of [code, 'PT-' + randomUUID()]) {
+      const res = await send({
+        ...change,
+        'orgItems.code': [cell(r, value)],
+        'orgItems.adjustNewHeadManager': [cell(linked!, false)],
+      });
+      responses.push([res.status, await res.text()]);
+    }
+    expect(await state()).toEqual(before);
+    expect.soft(calls.mock.calls.filter(([, event]) => event.action.startsWith('org-adjustment.'))).toHaveLength(0);
+    expect(responses).toEqual([
+      [403, responses[1]![1]],
+      [403, responses[1]![1]],
+    ]);
+  } finally {
+    calls.mockRestore();
+  }
+});
+
+it('DEC-1510 P2-2 职位或编制有权行与不可达兼职混批时 400 优先于审批按钮', async () => {
+  const { w, position, est, pt, edit, snapshot, effectiveDate } = await mixed();
+  const before = await snapshot();
+  w.access.deniedButtons.add(editButton);
+  w.access.employment = EMPTY_SCOPE;
+  const replies = [];
+  for (const other of [
+    { 'positionItems.name': [cell(position, '合成职位改名')] },
+    { 'establishmentItems.delta': [cell(est, 2)] },
+  ]) {
+    const res = await edit({ ...other, [end]: [cell(pt, addDays(effectiveDate, 2))] });
+    replies.push([res.status, await res.text()]);
+  }
+  expect(await snapshot()).toEqual(before);
+  expect(replies).toEqual([
+    [400, notFound],
+    [400, notFound],
+  ]);
+});
+
+it('DEC-1510 P2-2 兼职新侧引用新增组织，按同批改后上级判断可达', async () => {
+  const { send, attach, reparent, access, top, unit } = await referenced();
+  access(top);
+  await unreachable(await send({ ...attach, ...reparent(unit) }));
+  access(unit);
+  await status(await send({ ...attach, ...reparent(unit) }));
+});
+
+it('DEC-1510 P2-5 原兼职过期，同批缩范围和改目标，授权失败优先、授权后报基线', async () => {
+  const { w, move, add, state, send } = await setup();
+  const previous = await send({ [dept]: [cell(move.id, w.b)] });
+  await status(previous);
+  const { revision } = (await previous.json()) as InstanceView;
+  await w.inTenant((tx) =>
+    tx.execute(sql`UPDATE employment_business_objects SET revision=revision+1 WHERE id=${move.partTimeRecordId}`),
+  );
+  const before = await state();
+  const edit = () =>
+    send({ adjustmentRange: [w.a], [dept]: [cell(move.id, w.a), cell(add.id, w.a)] }, randomUUID(), revision);
+  w.access.deniedButtons.add(PART_TIME_BUTTONS.direct);
+  await status(await edit(), 403);
+  w.access.deniedButtons.clear();
+  await expectError(await edit(), 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
+  expect(await state()).toEqual(before);
+});
+
+it('DEC-1510 P2-6 引用的新增组织合法改挂后，按首次上级复判两个方向的撤权', async () => {
+  const { w, id, send, attach, change, reparent, access, top, unit } = await referenced();
+  await status(await send(attach));
+  const { tasks, revision } = await w.instance(id);
+  const task = tasks.find((t) => t.status === 'pending')!;
+  const idempotencyKey = randomUUID();
+  const replay = () =>
+    w.call(
+      'POST',
+      `${approval}/tasks/${task.id}/edit`,
+      { ifMatch: revision, idempotencyKey, body: { fields: change } },
+      w.hrbp.userId,
+    );
+  await status(await replay());
+  await status(await w.act(id, w.hrbp, 'edit', { fields: reparent(unit) }));
+  access(unit);
+  const lost = await replay();
+  access(top);
+  const retained = await replay();
+  expect([lost.status, retained.status]).toEqual([404, 200]);
+  await replayMissing(lost);
+});
+
+it('DEC-1510 P2-6 同批改主体后只撤旧主体范围，重放仍拒绝', async () => {
+  const { w, send, change } = await referenced();
+  const key = randomUUID();
+  const replay = () => send({ ...change, approvalSubjectOrgId: w.b }, key);
+  await status(await replay());
+  w.access.main = only(w.b);
+  await replayMissing(await replay());
+});
+
+it.each(['effectiveDate', 'approvalSubjectOrgId'])('DEC-1510 P3 第二条回执 %s 不一致，拒绝整批', async (field) => {
+  const { w, move, add, send, date } = await setup();
+  const fields = { [end]: [cell(move.id, null), cell(add.id, addDays(date, 2))] };
+  const key = randomUUID();
+  await status(await send(fields, key));
+  const bad = randomUUID();
+  const value = field === 'effectiveDate' ? addDays(date, 1) : w.b;
+  await w.inTenant((tx) =>
+    tx.execute(sql`INSERT INTO command_ledger (tenant_id,command_id,request_hash,response_status,response_body)
+ SELECT tenant_id,${bad},request_hash,response_status,jsonb_set(response_body,${'{editRecords,1,' + field + '}'}::text[],to_jsonb(${value}::text))
+ FROM command_ledger WHERE command_id=${key}`),
+  );
+  await replayMissing(await send(fields, bad));
 });
