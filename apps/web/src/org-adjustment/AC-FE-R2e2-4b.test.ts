@@ -1182,6 +1182,8 @@ async function returnWithRestrictedRows(scope: boolean, confirmed = false) {
   const organizations = holdRead();
   const positions = holdRead();
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    // 返回时预览也已裁剪，避免预览树的同名行干扰详情列表断言。
+    if (url === previewPath) return Response.json({ roots: [] });
     if (url === orgList) {
       await organizations.pending;
       return Response.json({ items: scope ? [] : [{ id: 'ref', adjustType: 1 }] });
