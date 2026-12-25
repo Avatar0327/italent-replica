@@ -1,4 +1,5 @@
 import { jobRunner, type JobRound, type MonitorOptions } from '../../job-round.js';
+import { logJobStepFailure } from '../../runtime-log.js';
 import { codedError } from '../employment/slot-monitor.js';
 import {
   and,
@@ -332,7 +333,10 @@ async function recoverCandidate(db: Db, ctx: ContractContext, candidate: Candida
       await tx.execute(sql`SELECT id FROM contract_job_attempts WHERE tenant_id=${ctx.tenantId}
       AND object_id=${candidate.id}::uuid AND kind=${candidate.kind} AND state='succeeded' LIMIT 1`),
     );
-    if (done) return { ...candidate, state: 'succeeded' };
+    if (done) {
+      logJobStepFailure('contracts', ctx.tenantId, error);
+      return { ...candidate, state: 'succeeded' };
+    }
     const state = error instanceof AppError ? 'failed' : 'unknown';
     const code = error instanceof AppError ? error.code : 'SERVICE_UNAVAILABLE';
     await saveAttempt(tx, ctx, candidate, state, code);
