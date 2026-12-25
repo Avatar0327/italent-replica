@@ -95,9 +95,13 @@ const isProvinceColumn = (letter: string) => EXIT_IMPORT_PROVINCE_COLUMNS.some((
 
 /** 提交人当前有查看权的列字母（设计 §8.2：按当前字段权裁剪，原始值不外泄）。 */
 export async function viewableColumns(deps: TenantRouteDeps, ctx: EmploymentContext): Promise<ReadonlySet<string>> {
+  return shownColumns((object) => getModuleViewableFields(deps, ctx, object));
+}
+
+export async function shownColumns(read: (object: string) => Promise<ReadonlySet<string> | undefined>) {
   const objects = [...new Set(Object.values(FIELD_OF).map(([object]) => object))];
   const viewable = new Map<string, ReadonlySet<string> | undefined>();
-  for (const object of objects) viewable.set(object, await getModuleViewableFields(deps, ctx, object));
+  for (const object of objects) viewable.set(object, await read(object));
   const shown = new Set<string>(['A', 'Z']);
   for (const [letter, [object, field]] of Object.entries(FIELD_OF)) {
     const fields = viewable.get(object);
@@ -121,7 +125,7 @@ export interface ErrorFileRow {
 }
 
 /** A 列：本行全部错误原文以「；」连接；无查看权的列换成 FIELD_HIDDEN 文案；整行级错误原样输出。 */
-function errorCell(row: ErrorFileRow, shown: ReadonlySet<string>): string {
+export function errorCell(row: ErrorFileRow, shown: ReadonlySet<string>): string {
   const texts: string[] = [];
   for (const error of row.errors) {
     const hidden = error.column !== null && !shown.has(error.column);

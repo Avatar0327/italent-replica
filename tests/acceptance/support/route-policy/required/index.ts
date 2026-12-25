@@ -9,6 +9,7 @@ import { AUDIT } from './audit.js';
 import { AVATAR } from './avatar.js';
 import { COMMAND_RESULT } from './command-result.js';
 import { CONTRACTS } from './contracts.js';
+import { IMPORTS } from './imports.js';
 import { EMPLOYMENT } from './employment.js';
 import { ESTABLISHMENT } from './establishment.js';
 import { EVALUATION } from './evaluation.js';
@@ -58,6 +59,7 @@ export const REQUIRED_BY_MODULE: Readonly<Record<string, RequiredTable>> = {
   onboarding: ONBOARDING,
   offers: OFFERS,
   permission: PERMISSION,
+  imports: IMPORTS,
   employment: EMPLOYMENT,
   approval: APPROVAL,
   talent: TALENT,

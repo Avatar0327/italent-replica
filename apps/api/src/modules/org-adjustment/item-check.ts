@@ -13,7 +13,7 @@ import { assertDeactivationVacant } from '../org/deactivation.js';
 import { rowsOf } from '../org/read-model.js';
 import { ORG_CODE_DUPLICATE } from './envelope.js';
 import { assertItemRules, planStop, validateContent } from './item-rules.js';
-import { liveTransfers, orgContext, PLAN_MESSAGES, planIssues, type ItemWorld } from './item-tree.js';
+import { followsStaged, liveTransfers, orgContext, PLAN_MESSAGES, planIssues, type ItemWorld } from './item-tree.js';
 import type { OrgItem } from './items-store.js';
 
 export interface ItemIssue {
@@ -80,7 +80,7 @@ function contentIssues(world: ItemWorld, live: readonly OrgItem[]) {
 
 /**
  * 负责人变化的行：新负责人须在生效日于本组织任职（主职或兼职），并叠加本单调动明细（§5.2、§8.2，11c 起计入）：
- * 本单把他调入该组织（含调入本单新增组织）算在；本单把他调出该组织算不在，调入优先。兼职明细随 11e2。
+ * 本单把他调入该组织（含调入本单新增组织）算在；本单把他调出该组织算不在，调入优先。兼职转移行的结束日只约束原段。
  */
 async function headIssues(tx: Tx, world: ItemWorld, live: readonly OrgItem[]) {
   const changed = live.filter(
@@ -93,11 +93,20 @@ async function headIssues(tx: Tx, world: ItemWorld, live: readonly OrgItem[]) {
     .filter((item) => item.targetOrgId)
     .map((item) => ({ employeeId: item.personInChargeId!, orgId: item.targetOrgId! }));
   const { effectiveDate } = world.view;
-  const inOrg = await employeesInOrgs(tx, world.tenantId, pairs, effectiveDate);
+  const staged = new Set(world.items.filter((item) => item.isStaged).map((item) => item.id));
+  const rows = world.partTimes.filter((row) => !followsStaged(row, staged));
+  // 结束日当天仍在职；只扣掉对应原段，同一人在同部门可能另有有效兼职。
+  const ended = rows.flatMap((row) =>
+    row.partTimeRecordId && row.endDate && row.endDate < effectiveDate ? [row.partTimeRecordId] : [],
+  );
+  const inOrg = await employeesInOrgs(tx, world.tenantId, pairs, effectiveDate, 'all', ended);
   // 本单把主职调出时只替换“主职归属”，生效日仍有效的兼职要保留（第 3 轮 P2-3）
-  const partTime = await employeesInOrgs(tx, world.tenantId, pairs, effectiveDate, 'partTime');
+  const partTime = await employeesInOrgs(tx, world.tenantId, pairs, effectiveDate, 'partTime', ended);
+  const incoming = rows.filter(
+    (row) => row.operation === 3 || (row.operation === 1 && (!row.endDate || row.endDate >= effectiveDate)),
+  );
   return changed
-    .filter((item) => !headInOrg(world, item, inOrg, partTime))
+    .filter((item) => !headInOrg(world, item, inOrg, partTime, incoming))
     .map((item) => issue(item, 'ORG_ADJUSTMENT_HEAD_NOT_IN_ORG', '请在本单为新负责人添加调动或兼职明细'));
 }
 
@@ -106,10 +115,12 @@ function headInOrg(
   item: OrgItem,
   inOrg: ReadonlySet<string>,
   partTime: ReadonlySet<string>,
+  incoming: ItemWorld['partTimes'],
 ): boolean {
   const employeeId = item.personInChargeId!;
   const mine = liveTransfers(world).filter((row) => row.employeeId === employeeId);
-  const movesIn = mine.some((row) =>
+  const additions = incoming.filter((row) => row.employeeId === employeeId);
+  const movesIn = [...mine, ...additions].some((row) =>
     item.targetOrgId ? row.departmentId === item.targetOrgId : row.departmentItemId === item.id,
   );
   if (movesIn) return true;

@@ -34,10 +34,14 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/preparation-work-result.ts#PREPARATION_COMMAND_RESULTS',
     'apps/api/src/modules/onboarding/welcome-result.ts#WELCOME_COMMAND_RESULTS',
   ],
+  'apps/api/src/modules/command-result/service.ts#latestFailureGroup': [
+    'apps/api/src/modules/auth/session-resolver.ts#recheckTenant',
+  ],
   'apps/api/src/modules/command-result/service.ts#readOwnCommandResult': [
     'apps/api/src/advisory-lock.ts#tryAdvisoryLock',
     'apps/api/src/command-rejection.ts#rejectionInFlight',
     'apps/api/src/command-type.ts#commandTypeOf',
+    'apps/api/src/modules/auth/session-resolver.ts#recheckTenant',
     '#commandResultRegistry',
     '#latestFailureGroup',
     '#ledgerStatus',

@@ -433,14 +433,18 @@ export async function updateOffer(
     ...(restart && before.status !== 'pending' ? { status: 'pending' as const } : {}),
   } as Partial<OfferRow>;
   const pushable = syncPendingEntry && !restart && before.status !== 'pending';
-  const push: OfferPush = pushable ? await pushEditToEntry(tx, ctx, { ...before, ...next } as OfferRow) : 'skipped';
-  const saved = await save(tx, ctx, before, 'update', { ...next, ...pushColumns(push, ctx, before) });
+  if (pushable)
+    return pushEditToEntry(tx, ctx, { ...before, ...next } as OfferRow, async (target, push) => {
+      const saved = await save(target, ctx, before, 'update', { ...next, ...pushColumns(push, ctx, before) });
+      return { ...saved, entrySync: typeof push === 'string' ? push : 'failed' };
+    });
+  const saved = await save(tx, ctx, before, 'update', next);
   // OF-R4 开：原单回到待发 / 未发起审批后，同一事务里实际发起审批（新 running 实例 + 待办）
   if (restart) {
     const { restartOfferApproval } = await import('./approval.js');
     return restartOfferApproval(tx, ctx, id, approvalFields);
   }
-  return pushable ? { ...saved, entrySync: typeof push === 'string' ? push : 'failed' } : saved;
+  return saved;
 }
 
 /** OF-R4 关分支：原 Offer 系统失效（有待入职则一并删除），按编辑后的字段值复制一份待发 / 未发起审批的新 Offer。 */

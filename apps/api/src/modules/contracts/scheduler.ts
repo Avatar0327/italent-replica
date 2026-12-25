@@ -1,3 +1,6 @@
+import { jobRunner, type JobRound, type MonitorOptions } from '../../job-round.js';
+import { logJobStepFailure } from '../../runtime-log.js';
+import { codedError } from '../employment/slot-monitor.js';
 import {
   and,
   eq,
@@ -77,7 +80,7 @@ const tenantCursors = new WeakMap<Db, string>();
 export async function runContractJobs(
   db: Db,
   input: ContractSchedulerInput = {},
-  options: { clock?: () => Date; authorize?: Authorizer } = {},
+  options: { clock?: () => Date; authorize?: Authorizer; round?: JobRound } = {},
 ) {
   const limit = input.limit ?? 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500)
@@ -100,10 +103,12 @@ export async function runContractJobs(
   let remaining = limit;
   for (const tenant of tenants.slice(0, 20)) {
     if (remaining === 0) break;
+    if (options.round) options.round.current = tenant.id;
     const today = tenantLocalDate(now, tenant.timezone);
     const candidates = await dueCandidates(db, tenant, today, remaining);
     const batch = candidates.slice(0, remaining);
     const outcomes = [];
+    const handled = { count: 0 };
     // 缓存仅属于本轮当前租户；在首个续签候选事务中读取，下轮重新按业务日展开。
     let expandedRules: Awaited<ReturnType<typeof rules>> | undefined;
     const renewalRules = async (tx: Tx) => {
@@ -111,11 +116,17 @@ export async function runContractJobs(
       return expandedRules;
     };
     for (const candidate of batch) {
-      outcomes.push(await runCandidate(db, tenant, candidate, now, authorize, renewalRules));
+      const outcome = await runCandidate(db, tenant, candidate, now, authorize, renewalRules, handled);
+      outcomes.push(outcome);
+      if ('error' in outcome && typeof outcome.error === 'string')
+        options.round?.fail(tenant.id, codedError(outcome.error));
     }
     // 游标只表示本租户仍有工作；每轮重新排到期优先级，不能让旧游标跳过新到期项。
     const nextCursor = candidates.length > batch.length ? 'pending' : null;
     runs.push({ tenantId: tenant.id, businessDate: today, outcomes, nextCursor });
+    if (!nextCursor && !outcomes.some((outcome) => outcome.state === 'locked'))
+      options.round?.complete(tenant.id, handled.count);
+    if (options.round) options.round.current = null;
     remaining -= batch.length;
   }
   const nextTenantCursor = tenants.length > runs.length ? (runs.at(-1)?.tenantId ?? null) : null;
@@ -251,6 +262,7 @@ async function runCandidate(
   now: Date,
   authorize: Authorizer,
   renewalRules: RenewalRules,
+  handled: { count: number },
 ) {
   const today = tenantLocalDate(now, tenant.timezone);
   const ctx: ContractContext = {
@@ -283,7 +295,7 @@ async function runCandidate(
         await tx.execute(sql`SELECT 1 FROM contract_job_attempts WHERE tenant_id=${tenant.id}
             AND object_id=${candidate.id}::uuid AND kind=${candidate.kind} AND state='succeeded' LIMIT 1`),
       );
-      if (done) return 'succeeded';
+      if (done) return 'replayed';
       const [ledger] = rowsOf<{ request_hash: string }>(
         await tx.execute(sql`SELECT request_hash FROM command_ledger
         WHERE tenant_id=${ctx.tenantId} AND command_id=${ctx.commandId}`),
@@ -303,6 +315,8 @@ async function runCandidate(
       await saveAttempt(tx, ctx, candidate, changed ? 'succeeded' : 'skipped');
       return changed ? 'succeeded' : 'skipped';
     });
+    if (result === 'replayed') return { ...candidate, state: 'succeeded' };
+    if (result !== 'locked') handled.count++;
     return { ...candidate, state: result };
   } catch (error) {
     return recoverCandidate(db, ctx, candidate, error);
@@ -319,7 +333,10 @@ async function recoverCandidate(db: Db, ctx: ContractContext, candidate: Candida
       await tx.execute(sql`SELECT id FROM contract_job_attempts WHERE tenant_id=${ctx.tenantId}
       AND object_id=${candidate.id}::uuid AND kind=${candidate.kind} AND state='succeeded' LIMIT 1`),
     );
-    if (done) return { ...candidate, state: 'succeeded' };
+    if (done) {
+      logJobStepFailure('contracts', ctx.tenantId, error);
+      return { ...candidate, state: 'succeeded' };
+    }
     const state = error instanceof AppError ? 'failed' : 'unknown';
     const code = error instanceof AppError ? error.code : 'SERVICE_UNAVAILABLE';
     await saveAttempt(tx, ctx, candidate, state, code);
@@ -355,14 +372,15 @@ async function saveAttempt(
 
 export function startContractScheduler(
   db: Db,
-  options: { intervalMs?: number; onError?: (error: unknown) => void } = {},
+  options: MonitorOptions & { intervalMs?: number; onError?: (error: unknown) => void } = {},
 ) {
   const interval = options.intervalMs ?? 300_000;
   if (!Number.isSafeInteger(interval) || interval < 1000) throw new RangeError('合同调度间隔须至少 1000ms');
+  const run = jobRunner(db, options, 'contracts');
   let running: Promise<unknown> | null = null;
   const tick = () => {
     if (running) return;
-    running = runContractJobs(db)
+    running = run((round) => runContractJobs(db, {}, { round }))
       .then((result) => {
         const failures = result.runs.flatMap((r) => r.outcomes.filter((o) => ['failed', 'unknown'].includes(o.state)));
         if (failures.length) options.onError?.(new Error(`合同任务失败 ${failures.length} 条，请查看失败列表`));

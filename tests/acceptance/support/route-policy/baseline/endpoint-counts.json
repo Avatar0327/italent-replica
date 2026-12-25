@@ -18,6 +18,7 @@
     "hr-process-dashboard": 3,
     "hr-structure": 5,
     "idp": 58,
+    "imports": 3,
     "insurance": 4,
     "job": 20,
     "offers": 26,
@@ -43,5 +44,5 @@
     "team-dashboard": 3,
     "tenant-settings": 3
   },
-  "total": 1069
+  "total": 1072
 }

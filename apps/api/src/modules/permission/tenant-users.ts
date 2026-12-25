@@ -1,3 +1,4 @@
+import { holdTenant, lockMemberUsers } from '../auth/session-resolver.js';
 import type { EmployeeStatus } from '../employment/employees.js';
 import {
   listContactEmailFilter,
@@ -81,14 +82,18 @@ export async function provisionAccount(
   write: WriteContext,
   email: string,
   displayName: string,
-): Promise<{ userId: string; created: boolean }> {
+): Promise<{ userId: string; created: boolean; prelocked?: boolean }> {
   // 锁序（B-01 §5.5.3）：租户行 → users。外部用户登记、建档入职绑定都经此，先取本租户行再碰账号
-  await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
+  const planned = await holdTenant(tx, write, undefined, email);
+  if (planned === undefined) await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
   const [row] = scopeRows<{ account_id: string; created: boolean }>(
     await tx.execute(sql`SELECT account_id, created
       FROM tenant_provision_account(${email}, ${displayName}, ${auditActor(write.userId)}::uuid, ${write.commandId})`),
   );
-  return { userId: row!.account_id, created: row!.created };
+  if (planned !== undefined && (!row || (row.created ? planned !== null : row.account_id !== planned)))
+    throw new AppError('CONFLICT', '该账号正在被其他操作登记', { reason: 'BUSY' });
+  const account = { userId: row!.account_id, created: row!.created };
+  return planned === undefined ? account : { ...account, prelocked: true };
 }
 
 /** 本租户成员的账号信息（不是本租户成员的账号不返回，迁移 0032）。 */
@@ -293,9 +298,8 @@ export async function registerExternalUser(
   input: ExternalUserInput,
 ): Promise<TenantUserView> {
   const account = await provisionAccount(tx, write, input.email, input.displayName);
-  const [current] = await memberQuery(tx, eq(tenantMemberships.userId, account.userId)).for('update', {
-    of: tenantMemberships,
-  });
+  const query = memberQuery(tx, eq(tenantMemberships.userId, account.userId));
+  const [current] = await (account.prelocked ? query : query.for('update', { of: tenantMemberships }));
   if (current?.employeeId) {
     throw new AppError('CONFLICT', '该账号已绑定本租户的人员档案', { reason: 'ACCOUNT_BOUND_TO_OTHER_PERSON' });
   }
@@ -323,6 +327,7 @@ export async function updateExternalUser(
   write: WriteContext,
   change: { readonly userId: string; readonly expectedRevision: number; readonly businessIdentity: string },
 ): Promise<TenantUserView> {
+  await lockMemberUsers(tx, write, [change.userId]);
   const [current] = await memberQuery(tx, eq(tenantMemberships.userId, change.userId)).for('update', {
     of: tenantMemberships,
   });

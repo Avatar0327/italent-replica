@@ -13,7 +13,9 @@ import { startSequenceSyncScheduler } from '../../apps/api/src/modules/job/seque
 import { startOfferSyncScheduler } from '../../apps/api/src/modules/offer/sync-scheduler.js';
 import { startOrderCodeScheduler } from '../../apps/api/src/modules/personnel/order-code-scheduler.js';
 import { startQualificationSyncScheduler } from '../../apps/api/src/modules/qualification/sync-worker.js';
+import { registerSuccessionSync } from '../../apps/api/src/modules/succession/ports.js';
 import { startSuccessionScheduler } from '../../apps/api/src/modules/succession/scheduler.js';
+import { createInMemoryTalentReviewSyncPort } from '../../apps/api/src/modules/talent-review/sync-port-memory.js';
 import { startCredentialMaintenanceScheduler } from '../../apps/api/src/modules/survey360/credential-maintenance.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -75,6 +77,17 @@ it('AC-AUD-F653：逐任务匹配，拒绝错名、漏报和同一任务重复�
   expect(onlyControlledLogs([audit, sequence, audit], jobs)).toBe(false);
 });
 
+it('AC-AUD-F653：任务名必须逐个匹配，不能缺失、替换或重复', () => {
+  const jobs = ['succession.org_stats', 'succession.org_health'];
+  const stats = [JSON.stringify(failureLine('succession.org_stats'))];
+  const health = [JSON.stringify(failureLine('succession.org_health'))];
+  const other = [JSON.stringify(failureLine('succession.exit_sweep'))];
+  expect(onlyControlledLogs([health, ['42501'], stats], jobs)).toBe(true);
+  expect(onlyControlledLogs([stats, other], jobs)).toBe(false);
+  expect(onlyControlledLogs([stats], jobs)).toBe(false);
+  expect(onlyControlledLogs([stats, stats, health], jobs)).toBe(false);
+});
+
 // DEC-1460：直接比对原串，每条预期行只允许消费一次，拒绝重复字段、多行 JSON 和额外参数。
 function onlyControlledLogs(calls: unknown[][], jobs: readonly string[]): boolean {
   const remaining = new Set(jobs.map((job) => JSON.stringify(failureLine(job))));
@@ -102,6 +115,22 @@ const schedulers = [
 
 const failureJobs = new Map<(typeof schedulers)[number], readonly string[]>([
   [startEmploymentActivationScheduler, ['employment.activation']],
+  [startContractScheduler, ['contracts']],
+  [startESignScheduler, ['esign']],
+  [startOfferSyncScheduler, ['offer.sync']],
+  [startOrderCodeScheduler, ['personnel.order-code']],
+  [startAttachmentCleanupScheduler, ['attachments.cleanup']],
+  [
+    startSuccessionScheduler,
+    [
+      'succession.exit_sweep',
+      'succession.position_risk',
+      'succession.org_stats',
+      'succession.org_health',
+      'succession.org_health_reset',
+      'succession.sync_recovery',
+    ],
+  ],
   [startAuditRetentionScheduler, ['audit.retention']],
   [startReviewGroupExitScheduler, ['review_group_exit']],
   [startSequenceSyncScheduler, ['job.sequence-sync']],
@@ -113,8 +142,16 @@ it.each(schedulers.map((start) => ({ start, name: start.name })))(
   'AC-AUD-F653：$name 默认日志只允许 SQLSTATE 和登记的失败告警',
   async ({ start }) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await start(broken(failure)).stop();
+    const db = broken(failure);
+    // 同步恢复仅在安装端口后扫描租户。让第六个任务也走真实的扫描失败路径。
+    if (start === startSuccessionScheduler)
+      registerSuccessionSync(db, (deps) => ({
+        ...deps,
+        port: createInMemoryTalentReviewSyncPort({ tenantId: sample }),
+      }));
+    await start(db).stop();
     expect(log.mock.calls.length).toBeGreaterThan(0);
+    expect(log.mock.calls).toContainEqual(['42501']);
     expect(onlyControlledLogs(log.mock.calls, failureJobs.get(start) ?? [])).toBe(true);
   },
 );
@@ -138,7 +175,8 @@ it('AC-AUD-F653：未识别的 code 和 message 不得回显，保留受控连�
   const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   for (const code of [sample, 'X1234', 'ECONNRESET'])
     await startContractScheduler(broken(Object.assign(new Error(sample), { code }))).stop();
-  expect(log.mock.calls).toEqual([['INTERNAL_ERROR'], ['INTERNAL_ERROR'], ['ECONNRESET']]);
+  const line = JSON.stringify(failureLine('contracts'));
+  expect(log.mock.calls).toEqual([[line], ['INTERNAL_ERROR'], [line], ['INTERNAL_ERROR'], [line], ['ECONNRESET']]);
 });
 
 it('AC-AUD-F704：租户与平台失败审计也不可写时，默认通道保留分类和错误码，不展开命令和原因', async () => {

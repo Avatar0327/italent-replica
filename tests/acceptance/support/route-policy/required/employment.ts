@@ -359,7 +359,7 @@ function exitImportDownloadObligations(route: keyof typeof DOWNLOAD_PATH): Oblig
       [
         fn(
           EXIT_IMPORT_FILE,
-          'viewableColumns',
+          'shownColumns',
           'fields?.has(field) || (fields === undefined && !isProvinceColumn(letter))',
         ),
         fn(EXIT_IMPORT_FILE, 'appendProvinceHeaders', 'shown.has(letter) && rows.some'),

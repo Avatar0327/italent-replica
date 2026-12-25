@@ -1,4 +1,5 @@
 /** D1b / §5.7 P0+P1：租户互斥 → T04 消费记录 → 目标锁 → 记录行；失败先回滚再记状态。 */
+import { logJobStepFailure } from '../../runtime-log.js';
 import {
   and,
   eq,
@@ -79,6 +80,8 @@ export async function release(tx: Tx, batch: Batch) {
   await tx.execute(sql`UPDATE succession_sync_mutex SET batch_id=NULL
     WHERE tenant_id=${batch.tenantId}::uuid AND batch_id=${batch.id}::uuid`);
 }
+// 只认本次 UPDATE 返回的对象。重读已有终态会得到另一行对象，不归本次恢复计数。
+export const savedBatches = new WeakSet<Batch>();
 export async function save(
   tx: Tx,
   batch: Batch,
@@ -111,6 +114,7 @@ export async function save(
     batchAuditSnapshot(before!),
     batchAuditSnapshot(saved!),
   );
+  savedBatches.add(saved!);
   return saved!;
 }
 export async function notify(tx: Tx, batch: Batch, now: Date, actorUserId: string | null = null) {
@@ -312,6 +316,7 @@ export async function planSyncRun(deps: SyncDeps, input: SyncInput): Promise<Bat
       if (error instanceof AppError) throw error;
       if (!(error instanceof PlanFailure) && !(error instanceof SyncPortError) && plan.pageCommandId) {
         const committed = await transaction((tx) => plan.confirm(tx));
+        if (committed || !attempt) logJobStepFailure('succession.sync_recovery', input.tenantId, error);
         if (committed) return committed;
         if (!attempt) continue;
       }

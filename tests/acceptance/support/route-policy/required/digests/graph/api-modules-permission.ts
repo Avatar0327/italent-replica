@@ -118,6 +118,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/permission/data-scope-admin.ts#applyGrantScopes': ['#assignUserAppScope'],
   'apps/api/src/modules/permission/data-scope-admin.ts#assignUserAppScope': [
+    'apps/api/src/modules/auth/session-resolver.ts#lockMemberUsers',
     '#getMou',
     '#getUserAppScope',
     '#notFound',
@@ -455,6 +456,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/permission/module-actions.ts#ORG_EMPLOYEE_APP',
   ],
   'apps/api/src/modules/permission/module-access.ts#scopeSql': ['#inIds', '#personSql', '#terms'],
+  'apps/api/src/modules/permission/module-access.ts#tenantDepsInTransaction': [
+    '#authorizeInTransaction',
+    '#providers',
+    '#registerScopeProvider',
+  ],
   'apps/api/src/modules/permission/module-access.ts#trimModuleFields': ['#RESPONSE_ENVELOPE'],
   'apps/api/src/modules/permission/module-access.ts#trimModuleResponse': [
     '#getModuleViewableFields',
@@ -1045,6 +1051,7 @@ export const GRAPH: Graph = {
     '#typeFilter',
   ],
   'apps/api/src/modules/permission/tenant-users.ts#provisionAccount': [
+    'apps/api/src/modules/auth/session-resolver.ts#holdTenant',
     'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
     'apps/api/src/system-actor.ts#auditActor',
   ],
@@ -1062,6 +1069,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/person-list-projection.ts#listContactEmailMatch',
   ],
   'apps/api/src/modules/permission/tenant-users.ts#updateExternalUser': [
+    'apps/api/src/modules/auth/session-resolver.ts#lockMemberUsers',
     'apps/api/src/modules/permission/audit.ts#audit',
     'apps/api/src/modules/permission/http.ts#revisionConflict',
     '#getTenantUser',
@@ -1088,7 +1096,10 @@ export const GRAPH: Graph = {
     'apps/api/src/advisory-lock.ts#asUuid',
   ],
   'apps/api/src/modules/permission/user-provisioning.ts#provisionEmployeeUser': [
+    'apps/api/src/advisory-lock.ts#advisoryLock',
+    'apps/api/src/advisory-lock.ts#asUuid',
     'apps/api/src/modules/permission/audit.ts#audit',
+    'apps/api/src/modules/permission/scope-hierarchy.ts#scopeRows',
     'apps/api/src/modules/permission/tenant-users.ts#getTenantUser',
     'apps/api/src/modules/permission/tenant-users.ts#insertMembership',
     'apps/api/src/modules/permission/tenant-users.ts#memberSnapshot',

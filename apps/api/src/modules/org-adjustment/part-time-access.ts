@@ -43,6 +43,8 @@ const COLUMN_FIELD = {
   endDate: 'endDate',
 } as const;
 type Side = Pick<PartTimeItem, keyof typeof COLUMN_FIELD>;
+export const completePartTimeSide = (row: Side) => Object.keys(COLUMN_FIELD).every((key) => Object.hasOwn(row, key));
+
 export interface PartTimeChange {
   readonly before: Side | null;
   readonly after: Side | null;
@@ -60,7 +62,9 @@ export async function authorizePartTime(
   ctx: TenantContext,
   view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
   change: PartTimeChange,
-): Promise<{ basis: JudgedBasis; source: PartTimeSource | undefined }> {
+  // DEC-1487：仅提交及其重放将原记录的可选性留给整单基线校验。
+  { priorDepartment, submission }: { priorDepartment?: string | null; submission?: boolean } = {},
+) {
   const sides = [change.before, change.after].filter((side) => side !== null);
   const anchors = sides.map((side) => side.departmentId).filter((id) => id !== null);
   await authorizeItem(tx, deps, ctx, { button: BUTTON, subjectOrgId: view.approvalSubjectOrgId, orgIds: anchors });
@@ -85,18 +89,22 @@ export async function authorizePartTime(
     row && row.operation !== ADD && row.partTimeRecordId
       ? await readPartTimeSource(tx, emp.tenantId, row.employeeId, row.partTimeRecordId, view.effectiveDate)
       : undefined;
+  if (source && priorDepartment && priorDepartment !== source.departmentId)
+    await requirePartTimeRecordScope(tx, emp, source, priorDepartment);
+  const buttons: string[] = [];
   const grants = [];
+  const current = submission ? null : change.after;
   for (const side of sides)
-    grants.push(await authorizeSide(tx, emp, view.effectiveDate, side, side === change.after, source));
-  for (const grant of grants) await grant(writes);
-  const basis = { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
-  return { basis, source };
+    grants.push(await authorizeSide(tx, emp, view.effectiveDate, side, side === current, source));
+  for (const grant of grants) await grant(writes, buttons);
+  const basis: JudgedBasis = { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
+  return { basis, source, buttons };
 }
 
 const differs = (before: Side, after: Side, column: string) =>
   before[column as keyof Side] !== after[column as keyof Side];
 
-async function authorizeSide(
+export async function authorizeSide(
   tx: Tx,
   emp: EmploymentContext,
   effectiveDate: string,
@@ -115,7 +123,7 @@ async function authorizeSide(
     if (current && !source.base) throw partTimeNotFound();
   }
   if (side.departmentId) await requireScopedEmploymentObject(tx, emp, side.employeeId, side.departmentId);
-  return async (writes: JudgedWrite[]) => {
+  return async (writes: JudgedWrite[], buttons: string[]) => {
     if (side.operation !== END) {
       // 新增 / 转移的新段 = 任职 create（开始日 = 生效日，按 effectiveDate 判，§7.2）
       const created = {
@@ -125,30 +133,55 @@ async function authorizeSide(
         ...(side.positionId || side.positionItemId ? { positionId: side.positionId ?? side.positionItemId } : {}),
       };
       await requireEmploymentWrite(emp, 'create', created, PART_TIME_BUTTONS.direct);
+      buttons.push(PART_TIME_BUTTONS.direct);
       writes.push(judgedWrite(EMPLOYMENT_OBJECT, 'create', created));
     }
     if (side.operation !== ADD) {
       await requireEmploymentWrite(emp, 'update', { endDate: side.endDate }, PART_TIME_BUTTONS.edit);
+      buttons.push(PART_TIME_BUTTONS.edit);
       writes.push(judgedWrite(EMPLOYMENT_OBJECT, 'update', { endDate: side.endDate }));
     }
   };
 }
 
 /** 口径②：新增 / 转移行目标部门、结束 / 转移行原兼职所在部门都须在调整范围内；本单新增组织按行 ID 判（照 transferMiss）。 */
-export function assertPartTimeInRange(world: ItemWorld, row: Side, sourceDepartmentId: string | null) {
-  const nodes = rangeNodes(world, world.items);
+function partTimeRefs(row: Side, sourceDepartmentId: string | null) {
   const target = row.departmentId
     ? orgRef(row.departmentId)
     : row.departmentItemId
       ? itemRef(row.departmentItemId)
       : null;
-  const refs = [sourceDepartmentId ? orgRef(sourceDepartmentId) : null, target].filter((ref) => ref !== null);
-  const miss = refs.find((ref) => !isInAdjustmentRange(ref, world.view.adjustmentRange, nodes))?.id;
-  if (miss)
-    throw new AppError('VALIDATION_FAILED', '组织不在本单调整范围内', {
-      reason: OUT_OF_RANGE,
-      section: 'partTime',
-      orgId: miss,
-      field: 'partTimeItems.departmentId',
-    });
+  return [sourceDepartmentId ? orgRef(sourceDepartmentId) : null, target].filter((ref) => ref !== null);
+}
+
+export function partTimeMisses(
+  world: ItemWorld,
+  rows: readonly PartTimeItem[],
+  sourceOf: (row: PartTimeItem) => string | null,
+) {
+  const nodes = rangeNodes(world, world.items);
+  return rows.flatMap((row) => {
+    const source = sourceOf(row);
+    const refs = partTimeRefs(row, source);
+    const miss = refs.find((ref) => !isInAdjustmentRange(ref, world.view.adjustmentRange, nodes))?.id;
+    if (!miss) return [];
+    return [
+      {
+        reason: OUT_OF_RANGE,
+        section: 'partTime' as const,
+        itemId: row.id,
+        // 折叠时原兼职可能已换部门，整单问题不能携带先前读到的原部门。
+        ...(miss !== source && { orgId: miss }),
+        field: 'partTimeItems.departmentId',
+        message: '组织不在本单调整范围内',
+      },
+    ];
+  });
+}
+
+export function assertPartTimeInRange(world: ItemWorld, row: PartTimeItem, sourceDepartmentId: string | null) {
+  const [miss] = partTimeMisses(world, [row], () => sourceDepartmentId);
+  if (!miss) return;
+  const { itemId: _id, message, ...details } = miss;
+  throw new AppError('VALIDATION_FAILED', message, { ...details, orgId: details.orgId ?? sourceDepartmentId });
 }

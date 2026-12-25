@@ -1302,10 +1302,12 @@ export const GRAPH: Graph = {
     '#FirstPlan',
     '#denied',
     'apps/api/src/modules/talent-review/sync-port.ts#SyncPortError',
+    'apps/api/src/runtime-log.ts#logJobStepFailure',
   ],
   'apps/api/src/modules/succession/sync-consume.ts#save': [
     'apps/api/src/modules/succession/sync-audit.ts#batchAuditSnapshot',
     'apps/api/src/modules/succession/sync-audit.ts#recordSyncAudit',
+    '#savedBatches',
     'apps/api/src/modules/succession/sync-control.ts#retryTime',
   ],
   'apps/api/src/modules/succession/sync-control.ts#abortSync': ['#batchWhere', '#terminalBatch', '#terminateLocal'],
@@ -1373,6 +1375,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/succession/sync-health.ts#enqueueSyncHealth',
     'apps/api/src/modules/succession/sync-health.ts#executeHealthTarget',
     'apps/api/src/modules/talent-review/sync-port.ts#SyncPortError',
+    'apps/api/src/runtime-log.ts#logJobStepFailure',
   ],
   'apps/api/src/modules/succession/sync-execute.ts#executeSyncBatch': ['#Execution'],
   'apps/api/src/modules/succession/sync-health.ts#enqueueSyncHealth': [

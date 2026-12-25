@@ -13,6 +13,7 @@ import { auditActor } from '../../system-actor.js';
 import {
   PART_TIME_DEPARTMENT,
   PART_TIME_END,
+  PART_TIME_POSITION,
   PART_TIME_START,
   partTimeFrom,
   partTimeNotFound,
@@ -165,6 +166,8 @@ export interface PartTimeSource {
   readonly id: string;
   readonly employeeId: string;
   readonly departmentId: string | null;
+  readonly positionId: string | null;
+  readonly endDate: string | null;
   readonly base: PartTimeBaseline | null;
 }
 
@@ -176,21 +179,41 @@ export async function readPartTimeSource(
   recordId: string,
   date: string,
 ): Promise<PartTimeSource | undefined> {
-  type Row = Pick<PartTimeSource, 'id' | 'departmentId'> & PartTimeBaseline & { selectable: boolean };
-  const [row] = rowsOf<Row>(
+  const source = (await partTimeSources(tx, tenantId, [recordId], date, employeeId)).get(recordId.toLowerCase());
+  return source;
+}
+
+export const sourceIds = (rows: readonly PartTimeItem[]) => rows.flatMap((row) => row.partTimeRecordId ?? []);
+
+/** 同批取当前部门和基线，供可见性、改头与整单校验复用。 */
+export async function partTimeSources(
+  tx: Tx,
+  tenantId: string,
+  ids: readonly string[],
+  date: string,
+  employeeId?: string,
+) {
+  const sources = new Map<string, PartTimeSource>();
+  if (!ids.length) return sources;
+  type Row = Omit<PartTimeSource, 'base'> & PartTimeBaseline & { selectable: boolean };
+  const rows = rowsOf<Row>(
     await tx.execute(sql`
-      SELECT r.id, ${PART_TIME_DEPARTMENT} AS "departmentId",
+      SELECT r.id, r.employee_id AS "employeeId", ${PART_TIME_DEPARTMENT} AS "departmentId",
+        ${PART_TIME_POSITION} AS "positionId", ${PART_TIME_END}::text AS "endDate",
         b.revision, r.start_date::text AS "startDate",
         (r.kind=${PART_TIME_KIND} AND ${partTimeCurrentSql(PART_TIME_START, PART_TIME_END, date)}) AS selectable
       ${partTimeFrom({ tenantId })}
-      WHERE r.tenant_id=${tenantId} AND r.id=${recordId}::uuid AND r.employee_id=${employeeId}::uuid
+      WHERE r.tenant_id=${tenantId} AND r.id = ANY(${`{${ids.join(',')}}`}::uuid[])
+        ${employeeId === undefined ? sql`` : sql`AND r.employee_id=${employeeId}::uuid`}
         AND r.service_type <> 'primary'
     `),
   );
-  if (!row) return undefined;
-  const { id, departmentId } = row;
-  const base = row.selectable ? { revision: Number(row.revision), startDate: row.startDate } : null;
-  return { id, employeeId, departmentId, base };
+  for (const row of rows) {
+    const { id, employeeId, departmentId, positionId, endDate } = row;
+    const base = row.selectable ? { revision: Number(row.revision), startDate: row.startDate } : null;
+    sources.set(id, { id, employeeId, departmentId, positionId, endDate, base });
+  }
+  return sources;
 }
 
 async function readBaseline(tx: Tx, tenantId: string, employeeId: string, recordId: string, date: string) {
@@ -216,10 +239,13 @@ export async function partTimeBaselineIssues(
   tenantId: string,
   effectiveDate: string,
   rows: readonly PartTimeItem[],
+  sources?: ReadonlyMap<string, PartTimeSource>,
 ): Promise<PartTimeIssue[]> {
+  const records = sources ?? (await partTimeSources(tx, tenantId, sourceIds(rows), effectiveDate));
   const issues: PartTimeIssue[] = [];
   for (const row of rows.filter((entry) => entry.operation !== ADD)) {
-    const base = await readBaseline(tx, tenantId, row.employeeId, row.partTimeRecordId!, effectiveDate);
+    const source = records.get(row.partTimeRecordId!);
+    const base = source?.employeeId === row.employeeId ? source.base : null;
     if (base?.revision !== row.baseRecordRevision)
       issues.push({
         section: 'partTime',
@@ -244,7 +270,13 @@ export interface PartTimeRowChange {
 }
 
 /** 插 / 改 / 删一行并在同一事务记审计（写法同 persistEstablishment）。 */
-export async function persistPartTime(tx: Tx, ctx: WriteContext, view: AdjustmentView, change: PartTimeRowChange) {
+export async function persistPartTime(
+  tx: Tx,
+  ctx: WriteContext,
+  view: AdjustmentView,
+  change: PartTimeRowChange,
+  rebase = false,
+) {
   const { before, after } = change;
   const row = after ?? before!;
   const predicate = and(eq(table.tenantId, ctx.tenantId), eq(table.adjustmentId, view.id), eq(table.id, row.id));
@@ -254,15 +286,19 @@ export async function persistPartTime(tx: Tx, ctx: WriteContext, view: Adjustmen
     const { id: _id, tenantId: _tenant, adjustmentId: _adjustment, seq: _seq, ...content } = after;
     await tx.update(table).set(content).where(predicate);
   }
+  const baseline = (item: PartTimeItem | null) =>
+    rebase && item ? { adjustmentId: item.adjustmentId, baseRecordRevision: item.baseRecordRevision } : item;
   await recordAudit(tx, {
     tenantId: ctx.tenantId,
     actorUserId: auditActor(ctx.userId),
-    action: `org-adjustment.item.${before ? (after ? 'update' : 'delete') : 'create'}`,
+    action: rebase
+      ? 'org-adjustment.rebase'
+      : `org-adjustment.item.${before ? (after ? 'update' : 'delete') : 'create'}`,
     objectType: 'org-adjustment-item',
     objectId: row.id,
     commandId: ctx.commandId,
-    before,
-    after,
+    before: baseline(before),
+    after: baseline(after),
     scope: { orgId: view.approvalSubjectOrgId },
     occurredAt: ctx.now,
   });
@@ -288,7 +324,7 @@ export async function applyPartTimeItem(
   const { id, itemId, operation, input } = applied;
   const view = await editable(tx, ctx, id);
   const world = await loadWorld(tx, ctx.tenantId, view);
-  const rows = await loadPartTimes(tx, ctx.tenantId, id);
+  const rows = world.partTimes;
   const before = operation === 'add' ? null : rows.find((row) => row.id === itemId);
   if (before === undefined) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
   const draft =

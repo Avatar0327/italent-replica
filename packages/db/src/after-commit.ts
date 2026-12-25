@@ -20,6 +20,7 @@ type Frame = {
   /** 本层（根事务或保存点）新取的行锁；保存点成功并入外层，回滚则丢弃（PostgreSQL 回滚保存点即释放其锁） */
   locks: Map<string | undefined, Map<string, HeldLockMode>>;
   parent?: Frame;
+  transactionKey: object;
   scope?: TenantScope;
   open: boolean;
 };
@@ -27,6 +28,7 @@ type Frame = {
 const frameKey = Symbol('transactionFrame');
 type TrackedTx = Tx & { [frameKey]?: Frame };
 const frameOf = (tx: Tx) => (tx as TrackedTx)[frameKey];
+export const transactionKey = (tx: Tx) => frameOf(tx)?.transactionKey ?? tx;
 const draining = new AsyncLocalStorage<Map<string, Effect>[]>();
 
 function appendBeforeCommit(frame: Frame, key: string, batch: BeforeCommitBatch) {
@@ -155,6 +157,7 @@ export function trackTransactionCommits(db: Db, root: Db = db, parent?: Frame): 
       beforeCommit: new Map(),
       locks: new Map(),
       parent,
+      transactionKey: parent?.transactionKey ?? {},
       scope: parent?.scope,
       open: true,
     };

@@ -16,6 +16,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 
@@ -58,7 +59,7 @@ export const users = pgTable(
   {
     id: id(),
     // F-493 S1：登录名可空（导入的历史离职人员无登录名）；UNIQUE 对 NULL 不冲突
-    email: text('email').unique(),
+    email: text('email'),
     displayName: text('display_name').notNull(),
     status: text('status').$type<UserStatus>().notNull().default('active'),
     revision: integer('revision').notNull().default(1),
@@ -66,6 +67,9 @@ export const users = pgTable(
     updatedAt: utc('updated_at'),
   },
   (t) => [
+    uniqueIndex('users_email_unique')
+      .on(t.email)
+      .where(sql`${t.email} IS NOT NULL`),
     check('users_email_lowercase', sql`${t.email} = lower(${t.email})`),
     check('users_status_valid', sql`${t.status} IN ('active', 'disabled')`),
     // B-01 §5.5.2：全 0 UUID 留给“未知账号”探针（固定一行 false），真实账号不得占用

@@ -7,6 +7,7 @@
  *   平台审计记整轮汇总；某个租户失败不影响其他租户，返回错误码，下一轮重试；
  * - DEC-198：到期整条清理，首个新增事件不例外；数据范围「创建人」所需的最小元数据另存，不随之删除。
  */
+import { logJobStepFailure } from '../runtime-log.js';
 import {
   findPlatformCommandResult,
   isUuid,
@@ -70,6 +71,7 @@ export async function runAuditRetention(
     try {
       runs.push(await purgeTenant(db, meta, tenantId, now, options.sweep));
     } catch (error) {
+      logJobStepFailure('audit.retention', tenantId, error);
       options.sweep?.fail(error, tenantId);
       errors.push({
         tenantId,

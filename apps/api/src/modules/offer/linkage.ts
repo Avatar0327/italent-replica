@@ -23,6 +23,7 @@ import {
   deletePendingEntry,
   pushOfferToPendingEntry,
 } from '../employment/entry-actions.js';
+import { withReplacementAccountLast } from '../employment/exit-account-hooks.js';
 import type { EntryOfferHooks } from '../employment/entry-offer-hooks.js';
 import { lockEmploymentEmployee, rowsOf } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
@@ -39,11 +40,26 @@ export async function readOfferLinkageSetting(tx: Tx, tenantId: string): Promise
   return validOfferLinkageSetting(value) ? value : OFFER_LINKAGE_DEFAULT;
 }
 
+// DEC-1501 / 1503：只对本次联动的两个来源排序。发事件前才取锁，此时员工、业务头和组织均已锁好。
+// 如果推送未换单或取消已幂等返回，没有入职事件，则在保存 Offer 前取一次。
+function linkedSignatureLock(tenantId: string, offerId: string, entryId: string) {
+  let locked: Tx | undefined;
+  return async (tx: Tx) => {
+    if (locked === tx) return;
+    await tx.execute(sql`SELECT id FROM esign_tasks
+      WHERE tenant_id = ${tenantId} AND status = 'signing'
+        AND ((scene = 'offer' AND offer_id = ${offerId}::uuid)
+          OR (scene = 'entry' AND business_id = ${entryId}::uuid))
+      ORDER BY id FOR UPDATE`);
+    locked = tx;
+  };
+}
+
 interface LiveEntry {
   readonly id: string;
   readonly employeeId: string;
   /** revision 取锁后的当前业务头值（入站命令须带当前 revision）。 */
-  readonly context: EmploymentContext;
+  readonly context: EmploymentContext & { lockLinkedSignatures: ReturnType<typeof linkedSignatureLock> };
 }
 
 /**
@@ -65,7 +81,11 @@ async function liveEntry(tx: Tx, ctx: OfferSyncContext, offer: OfferRow): Promis
       FROM employment_business_objects b WHERE b.tenant_id = ${ctx.tenantId} AND b.id = ${id}::uuid`),
   );
   if (!head || head.state === 'deleted') return null;
-  return { id, employeeId: owner.employeeId, context: inboundEmploymentContext(ctx, head.revision) };
+  const context = {
+    ...inboundEmploymentContext(ctx, head.revision),
+    lockLinkedSignatures: linkedSignatureLock(ctx.tenantId, offer.id, id),
+  };
+  return { id, employeeId: owner.employeeId, context };
 }
 
 /** 取消关联的待入职（转已拒绝 / 已发退回待发，OF-R4）；不回调 onEntryCancelled，原因取拒绝原因（同一套 5 项编码）。 */
@@ -83,6 +103,7 @@ export async function cancelLinkedEntry(
     reason: code,
     ...(reason?.remark ? { remark: reason.remark } : {}),
   });
+  await live.context.lockLinkedSignatures(tx);
   return true;
 }
 
@@ -125,23 +146,37 @@ function entryChange(offer: OfferRow) {
  * skipped（一概不写）；没有差异 → unchanged。推送在保存点里：业务规则拒绝（含合同日期冲突）回滚推送、给出原因（同 #407 的同步
  * 失败口径，Offer 本身的编辑保留），其他错误原样抛出整笔回滚。
  */
-export async function pushEditToEntry(tx: Tx, ctx: OfferContext, after: OfferRow): Promise<OfferPush> {
+export async function pushEditToEntry<T>(
+  tx: Tx,
+  ctx: OfferContext,
+  after: OfferRow,
+  persist: (tx: Tx, push: OfferPush) => Promise<T>,
+): Promise<T> {
   const live = await liveEntry(tx, ctx, after);
-  if (!live || !after.plannedEntryDate) return 'skipped';
+  if (!live || !after.plannedEntryDate) return persist(tx, 'skipped');
+  // DEC-1498：save 也会取得签署锁。与推送、账号共用保存点，保存本身的失败必须原样传出。
+  let saving = false;
   try {
-    const pushed = await tx.transaction((savepoint) =>
-      pushOfferToPendingEntry(savepoint, live.context, live.id, {
-        ...entryChange(after),
-        profile: profilePatch(after) as Record<string, string>,
-        validate: () => assertContractDates(after),
+    return await tx.transaction((savepoint) =>
+      withReplacementAccountLast(savepoint, async () => {
+        const pushed = await pushOfferToPendingEntry(savepoint, live.context, live.id, {
+          ...entryChange(after),
+          profile: profilePatch(after) as Record<string, string>,
+          validate: () => assertContractDates(after),
+        });
+        await live.context.lockLinkedSignatures(savepoint);
+        saving = true;
+        const saved = await persist(savepoint, pushed === 'cancelled' ? 'skipped' : pushed);
+        saving = false;
+        return saved;
       }),
     );
-    return pushed === 'cancelled' ? 'skipped' : pushed;
   } catch (error) {
+    if (saving) throw error;
     const failure = ruleRejection(error);
     if (!failure) throw error;
     const { code, message, rule } = failure.detail as { code: string; message: string; rule: string | null };
-    return { failed: { reason: rule ?? code, message } };
+    return persist(tx, { failed: { reason: rule ?? code, message } });
   }
 }
 
@@ -159,7 +194,8 @@ const systemSave = (tx: Tx, ctx: OfferSyncContext, before: OfferRow, action: str
  */
 export const offerEntryHooks: EntryOfferHooks = {
   beforeEntryAction: async (tx, ctx, event) => {
-    await findOfferByPendingEntry(tx, ctx.tenantId, event.businessId, { lock: true });
+    const offer = await findOfferByPendingEntry(tx, ctx.tenantId, event.businessId, { lock: true });
+    if (offer) return linkedSignatureLock(ctx.tenantId, offer.id, event.businessId);
   },
   onEntryCancelled: async (tx, ctx, event) => {
     const offer = await findOfferByPendingEntry(tx, ctx.tenantId, event.businessId, { lock: true });

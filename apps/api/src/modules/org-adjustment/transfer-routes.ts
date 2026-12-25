@@ -47,6 +47,9 @@ const TRANSFER_ITEMS = `${BASE}/:id/transfer-items`;
 /** 载荷键 → 调动明细字段编码；联动里的合同变更走外部字段容器（逐行编码随读侧，§4.5）。 */
 const FIELD_CODE: Readonly<Record<string, string>> = {
   employeeId: 'employeeId',
+  transferTypeCode: 'employeeId',
+  formId: 'employeeId',
+  reasonCode: 'reasonCode',
   department: 'departmentId',
   positionId: 'positionId',
   positionItemId: 'positionId',
@@ -204,6 +207,8 @@ async function positionGate(
 /** 行的身份与基线列总是返回；内容列按 `transferItems.<字段>` 查看权，虚线经理随直线经理，联动随其区块。 */
 const IDENTITY = new Set(['id', 'seq', 'baseRecordId', 'baseEmployeeRevision', 'generatedByItemId', 'generatedReason']);
 const FOLLOWS: Readonly<Record<string, string>> = {
+  transferTypeCode: 'employeeId',
+  formId: 'employeeId',
   departmentItemId: 'departmentId',
   positionItemId: 'positionId',
   dottedManagerId: 'directManagerId',

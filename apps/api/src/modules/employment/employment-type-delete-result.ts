@@ -1,3 +1,4 @@
+import { recheckTenant } from '../auth/session-resolver.js';
 import { and, auditCommandFailures, commandLedger, eq, sql, type Tx } from '@italent/db';
 import { advisoryLock, asUuid } from '../../advisory-lock.js';
 import { commandHash } from '../../commands.js';
@@ -26,6 +27,7 @@ export async function readEmploymentTypeDeleteResult(
   await advisoryLock(tx, asUuid(ctx.tenantId), ':employment-types');
   const result = (status: 'deleted' | 'not_deleted' | 'unknown') => ({ commandId, id, revision, status });
   const path = canonicalDeletePath(`/api/tenant/employment/employment-types/${id}`);
+  await recheckTenant(tx, ctx);
   const [entry] = await tx
     .select()
     .from(commandLedger)

@@ -548,6 +548,7 @@ export function moduleDirs(fullPath: string): RouteModule {
   const table: readonly (readonly [string, string, readonly string[]])[] = [
     ['onboarding', '/api/tenant/onboarding/integration/task-pool', [path.join(modules, 'onboarding')]],
     ['onboarding', '/api/tenant/onboarding/integration', [path.join(modules, 'onboarding')]],
+    ['imports', '/api/tenant/imports', [path.join(modules, 'employment')]],
     ['employment', '/api/tenant/employment', ['employment', 'transfer'].map((d) => path.join(modules, d))],
     ['onboarding', '/api/tenant/onboarding', [path.join(modules, 'onboarding')]],
     // 公共码说明页（BE-16 16a-6a）：无租户上下文，与管理端同在 onboarding 目录
