@@ -26,6 +26,7 @@ import {
   type GroupExecutor,
   type GroupExecutors,
 } from './execution-groups.js';
+import { partTimeBaselineIssues, partTimeSources, sourceIds } from './part-time-items.js';
 import { transferExecutors, resolveApplicantScope, type ApplicantScopeOf } from './executors/index.js';
 import { applicantStartCheck, type ScopeAt } from './executors/applicant-scope.js';
 import {
@@ -156,14 +157,24 @@ async function start(tx: Tx, run: Run) {
     await tx.execute(sql`SELECT group_item_id, org_id FROM org_adjustment_scope_orgs
       WHERE tenant_id=${tenantId} AND adjustment_id=${id}::uuid`),
   );
+  // DEC-1508：兼职基线与暂停范围共用一次读取，避免把原记录的变更误判为范围扩大。
+  const parts = allowed ? items.filter((item) => item.adjustType === 'part_time') : [];
+  const sources = await partTimeSources(tx, tenantId, sourceIds(parts), effectiveDate);
+  const issues = await partTimeBaselineIssues(tx, tenantId, effectiveDate, parts, sources);
+  const stale = new Map(issues.map((issue) => [issue.itemId, issue.message]));
   const paused = new Set<string>();
   for (const group of await executionGroupsOf(tx, tenantId, items, effectiveDate)) {
     if (!allowed) {
       await failGroup(tx, run, group, failed('APPLICANT_OUT_OF_SCOPE', '申请人已无权调整该组织'));
       continue;
     }
+    const changed = group.lead.adjustType === 'part_time' && stale.get(group.id);
+    if (changed) {
+      await failGroup(tx, run, group, failed('BASELINE_CHANGED', changed));
+      continue;
+    }
     const approved = new Set(scope.filter((s) => s.group_item_id === group.id).map((s) => s.org_id));
-    const actual = await groupScope(tx, tenantId, group, items, effectiveDate);
+    const actual = await groupScope(tx, tenantId, group, items, effectiveDate, sources);
     if (actual.some((orgId) => !approved.has(orgId)))
       await failGroup(tx, run, group, failed('SCOPE_CHANGED', '审批后涉及组织范围已扩大，请另起单据'));
     else actual.forEach((orgId) => paused.add(orgId));

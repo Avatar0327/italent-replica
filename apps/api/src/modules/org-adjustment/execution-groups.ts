@@ -9,7 +9,13 @@ import type { EstablishmentGroupCollector } from '../establishment/group-collect
 import { findCurrentRecord } from '../employment/read-model.js';
 import { orgSubtreeAt } from '../org/employment-linkage.js';
 import { anchorOrg, loadPositions, positionOrganizations, type PositionRow } from './position-items.js';
-import { loadPartTimes, partTimeSources, sourceIds, type PartTimeItem } from './part-time-items.js';
+import {
+  loadPartTimes,
+  partTimeSources,
+  sourceIds,
+  type PartTimeItem,
+  type PartTimeSource,
+} from './part-time-items.js';
 import { followsStaged } from './item-tree.js';
 
 interface OrgExecutionItem {
@@ -311,6 +317,7 @@ export async function groupScope(
   group: ExecutionGroup,
   items: readonly ExecutionItem[],
   date: string,
+  partTimeSnapshot?: ReadonlyMap<string, PartTimeSource>,
 ): Promise<string[]> {
   const byId = new Map(items.filter(isOrg).map((item) => [item.id, item]));
   const scope = new Set<string>();
@@ -326,7 +333,7 @@ export async function groupScope(
       continue;
     }
     if (item.adjustType === 'part_time') {
-      const sources = await partTimeSources(tx, tenantId, sourceIds([item]), date);
+      const sources = partTimeSnapshot ?? (await partTimeSources(tx, tenantId, sourceIds([item]), date));
       add(sources.get(item.partTimeRecordId ?? '')?.departmentId);
       add(item.departmentId ?? resolveParent(byId.get(item.departmentItemId ?? ''), byId));
       continue;

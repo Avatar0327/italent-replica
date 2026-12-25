@@ -103,13 +103,14 @@ export async function checkNewPartTime(
   normalized: NormalizedPartTime,
   excludeRequestId?: string,
   saved?: Pick<PresetFields, 'employmentType' | 'employmentForm'>,
+  justEndedRecordId?: string,
 ) {
   const { cycle, warnings } = await assertPartTimeWithinCycle(tx, ctx, {
     employeeId: employee.id,
     startDate: normalized.startDate,
     endDate: normalized.endDate,
   });
-  await assertExclusiveTypeFree(tx, ctx, normalized, undefined, excludeRequestId);
+  await assertExclusiveTypeFree(tx, ctx, normalized, justEndedRecordId, excludeRequestId);
   const fields = partTimePresetFields(normalized, { jobNumber: employee.code, employType: cycle.employType as never });
   await validateSelectedEmploymentType(tx, ctx.tenantId, fields.employmentType, saved?.employmentType ?? null);
   await validateSelectedEmploymentForm(tx, ctx.tenantId, fields.employmentForm, saved?.employmentForm ?? null);
@@ -182,6 +183,8 @@ export async function createPartTime(
   tx: Tx,
   ctx: EmploymentContext,
   input: CreatePartTimeInput,
+  // DEC-1508：仅组织调整转移可传同事务刚结束的原记录，提前执行时它在当天仍有效。
+  justEndedRecordId?: string,
 ): Promise<CreatedPartTime> {
   const normalized = normalizeNewPartTime(input);
   // 有下属时先按 UUID 升序取整个联动闭包（§7.1），再取员工行锁（已持有则重入）
@@ -190,7 +193,7 @@ export async function createPartTime(
   // PT-R2 / PT-R3：员工按主职在范围，且兼职部门在范围（默认开，A-6）；可信端口（无 scope）不设限
   await requireEmployeeInScope(tx, ctx, employee.id);
   await requireScopedEmploymentObject(tx, ctx, employee.id, normalized.departmentId);
-  const checked = await checkNewPartTime(tx, ctx, employee, normalized);
+  const checked = await checkNewPartTime(tx, ctx, employee, normalized, undefined, undefined, justEndedRecordId);
   const { id, staffId } = await insertCheckedPartTime(tx, ctx, employee.id, normalized, checked);
   const span = { startDate: normalized.startDate, endDate: normalized.endDate };
   const today = tenantLocalDate(ctx.now, ctx.timezone);

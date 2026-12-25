@@ -5,7 +5,7 @@ import { AppError } from '../../../errors.js';
 import { SYSTEM_USER_ID } from '../../../system-actor.js';
 import { sequenceForNewPost } from '../../employment/field-derivations.js';
 import { loadPartTime, type PartTimeRecordDto } from '../../employment/part-time/read.js';
-import { createPartTime, departmentHeadOn } from '../../employment/part-time/service.js';
+import { createPartTime, departmentHeadOn, type CreatePartTimeInput } from '../../employment/part-time/service.js';
 import { PART_TIME_TRANSFER_PORT } from '../../employment/part-time/transfer-port.js';
 import { findCurrentRecord } from '../../employment/read-model.js';
 import {
@@ -72,7 +72,7 @@ export function partTimeExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
     const old = await endOriginal(tx, ctx, row);
     if (row.operation === 2) return 'done';
 
-    const created = await createPartTime(tx, ctx, {
+    const creation: CreatePartTimeInput = {
       ...(old && (await inherited(tx, input, old, positionId))),
       employeeId,
       departmentId: departmentId!,
@@ -81,7 +81,8 @@ export function partTimeExecutor(scopeOf: ApplicantScopeOf): GroupExecutor {
       endDate: old ? (old.endDate && old.endDate >= date ? old.endDate : null) : row.endDate,
       serviceType: old ? (old.serviceType as PartTimeServiceType) : 'part_time',
       directManagerId: await manager(tx, input, departmentId!, employeeId),
-    });
+    };
+    const created = await createPartTime(tx, ctx, creation, old?.id);
     await tx.update(table).set({ createdRecordId: created.id }).where(key);
     return 'done';
   };
