@@ -30,13 +30,33 @@ import { TALENT_REVIEW_POLICIES } from './modules/talent-review/policy.js';
 import { SUCCESSION_POLICIES } from './modules/succession/policy.js';
 import { TENANT_SETTING_POLICIES } from './modules/tenant-settings/policy.js';
 import { defineTable, mergeTables, type PolicyTable } from './route-policy/index.js';
-import { member, none, NOT_FOUND, own, projector, publicRoute, write } from './route-policy/presets.js';
+import {
+  admin,
+  any,
+  listScope,
+  member,
+  none,
+  NOT_FOUND,
+  own,
+  projector,
+  publicRoute,
+  write,
+} from './route-policy/presets.js';
 
 const fields = projector('imports.results', 'imports.batch');
 const submitter = own({ predicate: 'imports.submitter', guards: ['imports.kind'], denied: NOT_FOUND, fields });
+const overwriteFields = projector('audit.visibility', 'imports.overwrites');
 const IMPORT_POLICIES = defineTable('imports', {
   'GET /api/tenant/imports/batches': member('仅列本人当前可读的批次', fields, { optional: { batch: submitter } }),
   'GET /api/tenant/imports/batches/:id/rows': submitter,
+  'GET /api/tenant/imports/batches/:id/overwrites': any([
+    own({ predicate: 'imports.submitter', guards: ['imports.kind'], denied: NOT_FOUND, fields: overwriteFields }),
+    admin('audit_log', {
+      scope: listScope('audit.visibility'),
+      guards: ['imports.kind'],
+      fields: overwriteFields,
+    }),
+  ]),
 });
 
 export const ROOT_POLICIES = defineTable('root', {

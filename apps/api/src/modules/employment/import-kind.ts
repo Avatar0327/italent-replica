@@ -34,6 +34,10 @@ export interface ImportKindHandler {
   // DEC-1485：列全行目标、门禁来源和键域对象，不含仅供 DEC-1456 引用解析的对象。
   readObjects?: readonly ImportObject[];
   object?(row: Row): ImportObject;
+  // §8.4 写入方（S1b / S2）保证一个审计事件只登记一条 import_audit_links。
+  overwriteObject?(targetType: string): ImportObject | undefined;
+  // 按查看人当前字段权返回编码，无权时只隐去编码。
+  targetCode?(tx: Tx, viewer: ImportReader, targetType: string, targetId: string): Promise<string | null>;
   referencesVisible?(row: Row, column: string | null, read: Read): Promise<boolean>;
   // 返回当前查看人有权看的键、摘要和字段名。
   conflict?(tx: Tx, viewer: ImportReader, row: Row): Promise<Conflict>;

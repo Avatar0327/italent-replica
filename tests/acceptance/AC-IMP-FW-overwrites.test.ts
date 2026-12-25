@@ -52,7 +52,7 @@ async function fixture(kind: ImportKind = 'onboard', db: Db = database().db) {
     return row!.allowed;
   }
   let settings: { level: string; readonly: string } | undefined;
-  // 档案 A 的范围由审计谓词控制，档案 C 还要过逐目标判据。混用两个快照时会只剩 A。
+  // 档案 A 的范围由审计谓词控制，档案 C 还要过逐目标判据。混用快照时会看到 A 却看不到 C。
   const secondary = randomUUID();
   const authorities = new ImportAuthorities();
   for (const object of ['profile', 'education'] as const) {
@@ -80,13 +80,17 @@ async function fixture(kind: ImportKind = 'onboard', db: Db = database().db) {
           if (database().driver === 'pg') {
             [settings] = rowsOf<{ level: string; readonly: string }>(
               await tx.execute(sql`
-          SELECT current_setting('transaction_isolation') AS level,current_setting('transaction_read_only') AS readonly`),
+                SELECT current_setting('transaction_isolation') AS level,
+                       current_setting('transaction_read_only') AS readonly`),
             );
           }
           return rights.full;
         },
         overwriteObject: (type) => {
-          if (type === education) return hooks.map === 'unknown' ? undefined : hooks.map ? 'hire' : 'education';
+          if (type === education) {
+            if (hooks.map === 'unknown') return undefined;
+            return hooks.map === 'unregistered' ? 'hire' : 'education';
+          }
           return type === profile ? 'profile' : undefined;
         },
         targetCode: async (tx, _viewer, _type, target) => {
@@ -227,7 +231,7 @@ async function fixture(kind: ImportKind = 'onboard', db: Db = database().db) {
   };
 }
 
-it('V1 S-12 一键整租户审计员只看获准字段，部分范围和 rows 同形拒绝', async () => {
+it('AC-IMP-FW V1 S-12 一键整租户审计员只看获准字段，部分范围和 rows 同形拒绝', async () => {
   const x = await fixture('tenant');
   x.rights.code = false;
   const response = await x.get();
@@ -239,7 +243,7 @@ it('V1 S-12 一键整租户审计员只看获准字段，部分范围和 rows �
   await x.denied(x.get('', x.userId));
 });
 
-it('V2 S-11/S-13/T-01/D-03 批次不可达或撤权均与未知 id 同形', async () => {
+it('AC-IMP-FW V2 S-11/S-13/T-01/D-03 批次不可达或撤权均与未知 id 同形', async () => {
   const x = await fixture();
   await x.denied(x.get('', x.peer, 'bad'));
   await x.denied(x.get('', x.peer, x.id, x.other));
@@ -258,7 +262,7 @@ it('V2 S-11/S-13/T-01/D-03 批次不可达或撤权均与未知 id 同形', asyn
   await exit.denied(exit.get('', exit.userId));
 });
 
-it('V3 先准入再校验游标和条数', async () => {
+it('AC-IMP-FW V3 先准入再校验游标和条数', async () => {
   const x = await fixture();
   x.rights.audit = false;
   for (const query of ['?cursor=bad', '?limit=0']) {
@@ -271,7 +275,7 @@ it('V3 先准入再校验游标和条数', async () => {
   }
 });
 
-it('V4 D-04/A-04 提交人失去目标后只消失该条', async () => {
+it('AC-IMP-FW V4 D-04/A-04 提交人失去目标后只消失该条', async () => {
   const x = await fixture();
   const before = (await (await x.get('', x.userId)).json()) as unknown[];
   expect(before).toHaveLength(3);
@@ -279,7 +283,7 @@ it('V4 D-04/A-04 提交人失去目标后只消失该条', async () => {
   expect(await (await x.get('', x.userId)).json()).toEqual(before.slice(0, 2));
 });
 
-it('V5 同行两个目标分别撤权不影响另一条', async () => {
+it('AC-IMP-FW V5 同行两个目标分别撤权不影响另一条', async () => {
   const x = await fixture();
   for (const i of [0, 1]) {
     x.hidden.clear();
@@ -288,7 +292,7 @@ it('V5 同行两个目标分别撤权不影响另一条', async () => {
   }
 });
 
-it('V6 A-05 同行不同 id 的档案与教育均返回，缺映射或未登记的目标单独隐藏', async () => {
+it('AC-IMP-FW V6 A-05 同行不同 id 的档案与教育均返回，缺映射或未登记的目标单独隐藏', async () => {
   const x = await fixture();
   expect(x.rows[0]!.targetId).not.toBe(x.rows[1]!.targetId);
   expect(await (await x.get()).json()).toEqual(x.rows);
@@ -298,7 +302,7 @@ it('V6 A-05 同行不同 id 的档案与教育均返回，缺映射或未登记�
   }
 });
 
-it('V7 A-06 审计员与提交人所见字段不同，不返回未变字段或裁剪为空的事件', async () => {
+it('AC-IMP-FW V7 A-06 审计员与提交人所见字段不同，不返回未变字段或裁剪为空的事件', async () => {
   const x = await fixture();
   const own = await (await x.get('', x.userId)).text();
   expect(own).toContain('first@example.com');
@@ -308,7 +312,7 @@ it('V7 A-06 审计员与提交人所见字段不同，不返回未变字段或�
   expect(await (await x.get()).json()).toEqual([x.rows[0], x.rows[2]]);
 });
 
-it('V8 无编码查看权时不丢事件，全文不含编码', async () => {
+it('AC-IMP-FW V8 无编码查看权时不丢事件，全文不含编码', async () => {
   const x = await fixture();
   x.rights.code = false;
   const body = await (await x.get()).text();
@@ -324,7 +328,7 @@ async function singleConnection() {
 }
 
 pg(
-  'V9 单连接请求的准入、授权、范围、字段和编码共用一个只读可重复读事务',
+  'AC-IMP-FW V9 单连接请求的准入、授权、范围、字段和编码共用一个只读可重复读事务',
   async () => {
     const pool = await singleConnection();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -357,7 +361,7 @@ pg(
 );
 
 for (const revoke of ['fields', 'scope'] as const) {
-  pg('V10 双连接准入后撤权，当前请求快照完整，下一次按新权 ' + revoke, async () => {
+  pg('AC-IMP-FW V10 双连接准入后撤权，当前请求快照完整，下一次按新权 ' + revoke, async () => {
     const x = await fixture('tenant');
     const before = await (await x.get('', x.userId)).json();
     expect(before).toHaveLength(3);
@@ -373,7 +377,7 @@ for (const revoke of ['fields', 'scope'] as const) {
   });
 }
 
-it('V11 首项失权后沿原游标续翻，UUID 大小写等价，批外游标为空页', async () => {
+it('AC-IMP-FW V11 首项失权后沿原游标续翻，UUID 大小写等价，批外游标为空页', async () => {
   const x = await fixture();
   const first = await x.get('?limit=1');
   expect(await first.json()).toEqual(x.rows.slice(0, 1));
@@ -397,7 +401,7 @@ it('V11 首项失权后沿原游标续翻，UUID 大小写等价，批外游标�
   expect(empty.headers.has('X-Next-Cursor')).toBe(false);
 });
 
-it('V12 处理器业务冲突和普通异常各自保留状态', async () => {
+it('AC-IMP-FW V12 处理器业务冲突和普通异常各自保留状态', async () => {
   const x = await fixture();
   x.hooks.error = new AppError('CONFLICT', '合成冲突');
   const conflict = await x.get();
@@ -407,7 +411,7 @@ it('V12 处理器业务冲突和普通异常各自保留状态', async () => {
   expect((await x.get()).status).toBe(500);
 });
 
-it('V13 覆盖判据与 rows 一致，排除无决定的成功、跳过和失败行', async () => {
+it('AC-IMP-FW V13 覆盖判据与 rows 一致，排除无决定的成功、跳过和失败行', async () => {
   const x = await fixture();
   const { overwrittenCount } = (await (await x.get('rows', x.userId)).json()) as { overwrittenCount: number };
   expect(overwrittenCount).toBe(2);

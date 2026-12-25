@@ -9504,6 +9504,40 @@
         ]
       }
     },
+    "GET /api/tenant/imports/batches/:id/overwrites": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "imports",
+      "primitives": {
+        "admin": [
+          "admin.*"
+        ],
+        "fieldsOut": [
+          "audit views"
+        ],
+        "object": [
+          "object.* 动作"
+        ],
+        "or": [
+          "imports.overwriteReader"
+        ],
+        "scope": [
+          "auditViewer"
+        ]
+      }
+    },
     "GET /api/tenant/imports/batches/:id/rows": {
       "edge": {
         "anonymous": {
