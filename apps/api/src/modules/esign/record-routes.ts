@@ -1,7 +1,8 @@
 /** F-481 S3b §4.3/10：记录 view；动作/下载各自按钮；我的文件仅 signer own。 */
-import { withTenant } from '@italent/db';
+import { pgErrorCode, withTenant } from '@italent/db';
 import { z } from 'zod';
 import type { Context, Hono } from 'hono';
+import { mapErrors } from '../../audit/request-context.js';
 import { runCommand } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
@@ -45,38 +46,51 @@ const context = (c: Context<TenantEnv>, deps: TenantRouteDeps) => ({
   expectedRevision: 0,
 });
 
+function lockConflict(error: unknown): unknown {
+  if (!['40P01', '40001', '55P03'].includes(pgErrorCode(error) ?? '')) return error;
+  return new AppError('CONFLICT', '签署任务正被并发处理，请刷新后重试', { reason: 'ESIGN_CONCURRENT_CONFLICT' });
+}
+
 async function batch(c: Context<TenantEnv>, deps: TenantRouteDeps, action: 'remind' | 'revoke') {
   const ctx = context(c, deps);
   const code = action === 'remind' ? 'ESignRecord.Remind' : 'ESignRecord.Revoke';
   await button(deps, ctx, RECORD_OBJECT, code, 'list');
   const input = await parseBody(c, batchSchema);
   checkIds(input.items.map((item) => item.id));
-  const result = await runCommand(deps.db, ctx, {
-    id: c.req.header('idempotency-key'),
-    fingerprint: { method: c.req.method, path: c.req.path, input },
-    guard: {
-      before: async (tx) => {
-        await button(
-          { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) },
-          ctx,
-          RECORD_OBJECT,
-          code,
-          'list',
-        );
+  return mapErrors(lockConflict, async () => {
+    const result = await runCommand(deps.db, ctx, {
+      id: c.req.header('idempotency-key'),
+      fingerprint: { method: c.req.method, path: c.req.path, input },
+      guard: {
+        before: async (tx) => {
+          await button(
+            { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) },
+            ctx,
+            RECORD_OBJECT,
+            code,
+            'list',
+          );
+        },
       },
-    },
-    execute: async (tx, commandId) => {
+      execute: async (tx, commandId) => {
+        const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, RECORD_OBJECT);
+        return { status: 200, body: await actOnRecords(tx, { ...ctx, commandId }, scope, input.items, action) };
+      },
+    });
+    // 初次结果、台账命中与失败回查共享此出口；成功和失败回执都按当前范围复核。
+    const body = await withTenant(deps.db, ctx.tenantId, async (tx) => {
+      await button(
+        { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) },
+        ctx,
+        RECORD_OBJECT,
+        code,
+        'list',
+      );
       const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, RECORD_OBJECT);
-      return { status: 200, body: await actOnRecords(tx, { ...ctx, commandId }, scope, input.items, action) };
-    },
+      return trimReceipts(tx, ctx, scope, result.body as { items: Receipt[] });
+    });
+    return c.json(body, result.status);
   });
-  // 初次结果、台账命中与失败回查共享此出口；成功和失败回执都按当前范围复核。
-  const body = await withTenant(deps.db, ctx.tenantId, async (tx) => {
-    await button({ ...deps, authorize: authorizeInTransaction(deps.authorize, tx) }, ctx, RECORD_OBJECT, code, 'list');
-    const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, RECORD_OBJECT);
-    return trimReceipts(tx, ctx, scope, result.body as { items: Receipt[] });
-  });
-  return c.json(body, result.status);
 }
 
 async function download(c: Context<TenantEnv>, deps: TenantRouteDeps, own: boolean) {

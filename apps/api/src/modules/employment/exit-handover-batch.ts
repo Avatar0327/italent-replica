@@ -10,7 +10,14 @@ import {
   isDefiniteFailure,
   recordCommandFailure,
 } from '../../audit/failures.js';
-import { commandHash, replayAfterFailure, runCommand, type CommandGuard, type CommandResult } from '../../commands.js';
+import {
+  commandHash,
+  projectBatchReceipt,
+  replayAfterFailure,
+  runCommand,
+  type CommandGuard,
+  type CommandResult,
+} from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { commandContext, requireEmploymentWrite } from './context.js';
@@ -143,7 +150,7 @@ async function runHandoverBatch(
 
 /** 不返回旧权限下缓存的 requestId / 状态 / 原因；无权项只回显用户提供的离职 ID 与拒绝原因。 */
 async function visibleBatchReceipt(deps: TenantRouteDeps, ctx: EmploymentContext, body: unknown) {
-  return withTenant(deps.db, ctx.tenantId, async (tx) => {
+  return projectBatchReceipt(deps.db, ctx, async (tx) => {
     const scoped = await commandContext(tx, deps, ctx);
     const result: Receipt[] = [];
     for (const receipt of (body as { items: Receipt[] }).items) {

@@ -7,10 +7,9 @@ import { registerOfferSourceEvents } from '../offer/source-events.js';
 import { markOfferSignSourceDeleted } from './offer-source.js';
 import { applySignEvent } from './sign-events.js';
 
-async function revokeForSource(tx: Tx, ctx: ESignSourceEventContext, event: ESignSourceEvent) {
-  if (event.source === 'offer' && event.change === 'deleted') await markOfferSignSourceDeleted(tx, ctx, event.sourceId);
+function lockSigningTasks(tx: Tx, ctx: ESignSourceEventContext, event: Pick<ESignSourceEvent, 'source' | 'sourceId'>) {
   const sourceColumn = event.source === 'offer' ? esignTasks.offerId : esignTasks.businessId;
-  const tasks = await tx
+  return tx
     .select({ id: esignTasks.id, revision: esignTasks.revision })
     .from(esignTasks)
     .where(
@@ -23,6 +22,15 @@ async function revokeForSource(tx: Tx, ctx: ESignSourceEventContext, event: ESig
     )
     .orderBy(esignTasks.id)
     .for('update');
+}
+
+async function prelockOffer(tx: Tx, ctx: ESignSourceEventContext, sourceId: string) {
+  await lockSigningTasks(tx, ctx, { source: 'offer', sourceId });
+}
+
+async function revokeForSource(tx: Tx, ctx: ESignSourceEventContext, event: ESignSourceEvent) {
+  if (event.source === 'offer' && event.change === 'deleted') await markOfferSignSourceDeleted(tx, ctx, event.sourceId);
+  const tasks = await lockSigningTasks(tx, ctx, event);
   for (const task of tasks) {
     await applySignEvent(tx, { ...ctx, expectedRevision: task.revision }, task, {
       type: 'revoked',
@@ -34,6 +42,6 @@ async function revokeForSource(tx: Tx, ctx: ESignSourceEventContext, event: ESig
 }
 
 export function registerESignSourceLifecycle() {
-  registerOfferSourceEvents('esign', revokeForSource);
+  registerOfferSourceEvents('esign', revokeForSource, prelockOffer);
   registerEntrySourceEvents('esign', revokeForSource);
 }

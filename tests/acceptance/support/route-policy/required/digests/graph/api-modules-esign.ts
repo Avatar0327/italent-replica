@@ -96,10 +96,12 @@ export const GRAPH: Graph = {
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/esign/record-routes.ts#batch': [
+    'apps/api/src/audit/request-context.ts#mapErrors',
     'apps/api/src/modules/esign/record-access.ts#RECORD_OBJECT',
     '#batchSchema',
     '#checkIds',
     '#context',
+    '#lockConflict',
     'apps/api/src/modules/esign/records.ts#actOnRecords',
     'apps/api/src/modules/esign/records.ts#trimReceipts',
     'apps/api/src/modules/job/context.ts#parseBody',

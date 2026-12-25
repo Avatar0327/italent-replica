@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { insertCommandFailure, RevisionConflictError, withTenant, type Tx } from '@italent/db';
+import { insertCommandFailure, RevisionConflictError, type Tx } from '@italent/db';
 import {
   classifyCommandFailure,
   commandFailureEntry,
   failureResponse,
   recordCommandFailure,
 } from '../../audit/failures.js';
-import { commandHash, replayAfterFailure, runCommand } from '../../commands.js';
+import { commandHash, projectBatchReceipt, replayAfterFailure, runCommand } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { BusinessContext } from '../job/context.js';
@@ -127,7 +127,7 @@ async function runIntegrationBatch(
       guard,
       execute: async () => ({ status: 200, body: { items } }),
     }));
-  return withTenant(deps.db, ctx.tenantId, async (tx) => ({
+  return projectBatchReceipt(deps.db, ctx, async (tx) => ({
     items: await filterIntegrationBatch(tx, deps, ctx, (result.body as { items: Item[] }).items),
   }));
 }

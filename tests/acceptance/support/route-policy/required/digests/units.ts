@@ -552,7 +552,7 @@ export const DIGESTS: Digests = {
     batchGuard: '8f0ebe7f3c4f',
     handoverRowActions: '1e404092c176',
     runHandoverBatch: 'd6e0c70051de',
-    visibleBatchReceipt: '35b9ebc74020',
+    visibleBatchReceipt: '49df4bd44582',
   },
   'apps/api/src/modules/employment/exit-handover-launch.ts': {
     handoverSubmitGuard: 'd6043f98cd0f',
@@ -885,7 +885,7 @@ export const DIGESTS: Digests = {
     signer: '359b83a1e12d',
   },
   'apps/api/src/modules/esign/record-routes.ts': {
-    batch: 'f2dd35ba7a87',
+    batch: '9714dd156a35',
     download: '988772840b64',
     'route:GET /api/tenant/esign/records': 'a0e921ca18d4',
   },
@@ -1380,7 +1380,7 @@ export const DIGESTS: Digests = {
     requireIntegrationAction: '0d8454c834b4',
   },
   'apps/api/src/modules/onboarding/integration-commands-batch.ts': {
-    runIntegrationBatch: '1b1c22600d46',
+    runIntegrationBatch: '510a4a80bb54',
   },
   'apps/api/src/modules/onboarding/integration-commands-routes.ts': {
     'route:POST /plans': 'fd48e039c9a4',
@@ -3114,7 +3114,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/exit-handover-batch.ts#batchGuard': '47659727261c',
   'apps/api/src/modules/employment/exit-handover-batch.ts#handoverRowActions': 'd5fce766c2f9',
   'apps/api/src/modules/employment/exit-handover-batch.ts#runHandoverBatch': '7d1ba027343a',
-  'apps/api/src/modules/employment/exit-handover-batch.ts#visibleBatchReceipt': '051734cc581e',
+  'apps/api/src/modules/employment/exit-handover-batch.ts#visibleBatchReceipt': '29cba0e346cf',
   'apps/api/src/modules/employment/exit-handover-launch.ts#handoverSubmitGuard': 'f55cdf5a099e',
   'apps/api/src/modules/employment/exit-handover-launch.ts#requireHandoverSubmit': '41727b23d94a',
   'apps/api/src/modules/employment/exit-handover-list-routes.ts#route:POST /exits/:id/handover/submit-from-list':
@@ -3347,7 +3347,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/esign/record-access.ts#recordScope': '4dd826f3092f',
   'apps/api/src/modules/esign/record-access.ts#requireFiles': '50662a28b37b',
   'apps/api/src/modules/esign/record-access.ts#signer': 'b368b1d097ca',
-  'apps/api/src/modules/esign/record-routes.ts#batch': '4ed6f823c24f',
+  'apps/api/src/modules/esign/record-routes.ts#batch': 'e04db84db7da',
   'apps/api/src/modules/esign/record-routes.ts#download': '723f072f4b6d',
   'apps/api/src/modules/esign/record-routes.ts#route:GET /api/tenant/esign/records': '1cc638f90197',
   'apps/api/src/modules/esign/reissue.ts#REISSUE_BUTTON': 'e3b0c44298fc',
@@ -3702,7 +3702,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationActions': 'e3b0c44298fc',
   'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationCycle': 'ec45b765081f',
   'apps/api/src/modules/onboarding/integration-commands-access.ts#requireIntegrationAction': '2bc3f20198ea',
-  'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': 'aa4f42fb2df0',
+  'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': '7ba6a70fec0e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans': '2b99129f941e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/:id/restart': '2b99129f941e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/:id/sync-task-text': '2b99129f941e',
