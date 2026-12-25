@@ -3323,7 +3323,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/import-writes.ts#parseBody': ['277d5c9d08f0', 'a503567b4dbc'],
   'apps/api/src/modules/employment/import-writes.ts#revision': ['77d33f6ad160', 'fa363758b0fe'],
   'apps/api/src/modules/employment/import-writes.ts#submit': ['ae99402a8ced', '721e5b88f43d'],
-  'apps/api/src/modules/employment/import-writes.ts#writeBatch': ['906ff4cc59b0', '261e9aae17cc'],
+  'apps/api/src/modules/employment/import-writes.ts#writeBatch': ['949681d5c923', 'ad9f768678dd'],
   'apps/api/src/modules/employment/inheritance.ts#NEW_CYCLES': ['640d4680d81c', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/inheritance.ts#RESOLUTION_FIRST': ['331354ac6368', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/inheritance.ts#applyCustomInheritance': ['a0fcd5fa9d6c', 'e65075d502e5'],

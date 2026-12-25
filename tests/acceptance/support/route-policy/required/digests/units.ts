@@ -663,7 +663,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/employment/import-writes.ts': {
     decide: 'c41b0e7aba00',
-    writeBatch: '906ff4cc59b0',
+    writeBatch: '949681d5c923',
   },
   'apps/api/src/modules/employment/integration-regularization-adapter.ts': {
     closeRegularization: '3a8d77b84d35',
@@ -3205,7 +3205,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/import-routes.ts#route:PUT /api/tenant/imports/batches/:id/decisions':
     'e9a9417a2fcf',
   'apps/api/src/modules/employment/import-writes.ts#decide': '5f85fc4f8cc8',
-  'apps/api/src/modules/employment/import-writes.ts#writeBatch': '261e9aae17cc',
+  'apps/api/src/modules/employment/import-writes.ts#writeBatch': 'ad9f768678dd',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': '6b52c01e43f5',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': '4c77bf9b800e',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': '9c4d15a09456',

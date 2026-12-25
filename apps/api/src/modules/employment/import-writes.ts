@@ -97,23 +97,27 @@ async function decide(
 
 export async function writeBatch(c: Context, db: Db, ctx: ImportViewer, id: string, op: Operation) {
   const { tenantId, userId, kinds } = ctx;
-  // DEC-1518：规范化对象键序，保留数组顺序。解析错误留到准入通过后再抛。
+  // DEC-1518：只有结构校验通过的正文才能递归规范化并计算指纹。参数错误留到准入后再抛。
   const input = await jsonBody(c)
-    .then(canonicalReceipt)
-    .catch((error: unknown) => error);
+    .then((raw) => parseBody(op, raw))
+    .catch((error: unknown) => {
+      if (error instanceof AppError) return error;
+      throw error;
+    });
+  let body: ReturnType<typeof parseBody>;
   let handler: ImportKindHandler;
   async function admit(tx: Tx) {
     const kind = await requireImportBatch(tx, ctx, id, op);
-    if (input instanceof Error) throw input;
+    if (input instanceof AppError) throw input;
+    body = input;
     handler = kinds.get(kind);
   }
   const result = await runCommand(db, ctx, {
     id: c.req.header('Idempotency-Key'),
     voidRef: id,
-    fingerprint: { id, op, body: input },
+    fingerprint: { id, op, body: input instanceof AppError ? null : canonicalReceipt(input) },
     guard: { before: admit, replayed: admit, conflicted: admit },
     async execute(tx, commandId) {
-      const body = parseBody(op, input);
       const where = and(
         eq(exitImportBatches.tenantId, tenantId),
         eq(exitImportBatches.id, id),
