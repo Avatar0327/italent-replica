@@ -20,6 +20,7 @@ import { auditEmployment } from './context.js';
 import { entryOfferHooks } from './entry-offer-hooks.js';
 import { entrySourceEvents } from './entry-source-events.js';
 import { changePendingEntryStatus, lockPendingEntry } from './employee-status.js';
+import { withReplacementAccountLast } from './exit-account-hooks.js';
 import { businessDate } from './fields.js';
 import { withdrawRehireAccount } from './rehire-account.js';
 import {
@@ -298,22 +299,24 @@ export async function postponePendingEntry(
   if (effectiveDate === locked.record.effectiveDate && locked.record.entryStatus !== ENTRY_STATUS.cancelled)
     throw new AppError('VALIDATION_FAILED', '改期后的入职日期不能与原入职日期相同', { reason: 'ENTRY_DATE_UNCHANGED' });
   const wasCancelled = locked.record.entryStatus === ENTRY_STATUS.cancelled;
-  const { business, contract } = await replacePendingEntry(tx, ctx, locked, {
-    action: 'postpone',
-    effectiveDate,
-    entryStatus: ENTRY_STATUS.postponed,
-    remark: input.remark,
-    syncContract: true,
-  });
-  // 已取消经改期恢复：通知 Offer 联动端口回到已接受；不传日期，Offer 拟入职日期保持原值（F-192a / DEC-546）
-  if (wasCancelled)
-    await entryOfferHooks.entryRestored(tx, ctx, {
-      employeeId: locked.record.employeeId,
-      businessId: business.id,
-      previousBusinessId: recordId,
+  return withReplacementAccountLast(tx, async () => {
+    const { business, contract } = await replacePendingEntry(tx, ctx, locked, {
+      action: 'postpone',
+      effectiveDate,
+      entryStatus: ENTRY_STATUS.postponed,
+      remark: input.remark,
+      syncContract: true,
     });
-  // 前端据此提示“待入职记录中劳动合同起止日期改为YYYY/MM/DD-”；存量待入职没有合同则不提示
-  return { ...business, contractNotice: contract && { startDate: contract.startDate, endDate: contract.endDate } };
+    // 已取消经改期恢复：通知 Offer 联动端口回到已接受；不传日期，Offer 拟入职日期保持原值（F-192a / DEC-546）
+    if (wasCancelled)
+      await entryOfferHooks.entryRestored(tx, ctx, {
+        employeeId: locked.record.employeeId,
+        businessId: business.id,
+        previousBusinessId: recordId,
+      });
+    // 前端据此提示“待入职记录中劳动合同起止日期改为YYYY/MM/DD-”；存量待入职没有合同则不提示
+    return { ...business, contractNotice: contract && { startDate: contract.startDate, endDate: contract.endDate } };
+  });
 }
 
 /**
@@ -336,16 +339,17 @@ export async function editPendingEntry(
   const employType =
     input.employType !== undefined && input.employType !== record.fields.employType ? input.employType : undefined;
   if (effectiveDate !== record.effectiveDate || employType !== undefined)
-    return (
-      await replacePendingEntry(tx, ctx, locked, {
+    return withReplacementAccountLast(tx, async () => {
+      const replaced = await replacePendingEntry(tx, ctx, locked, {
         action: 'edit',
         effectiveDate,
         entryStatus,
         probation: input.probation,
         employType,
         syncContract: false,
-      })
-    ).business;
+      });
+      return replaced.business;
+    });
   const before = await loadPendingProbation(tx, ctx, recordId);
   await savePendingProbation(tx, ctx, record.employeeId, recordId, input.probation);
   // F-505 设计 §6.2：试用期实际变化才是来源变化（同 ID 原地改），同事务发 changed；值没变只 +1 revision，不发

@@ -23,6 +23,7 @@ import {
   deletePendingEntry,
   pushOfferToPendingEntry,
 } from '../employment/entry-actions.js';
+import { withReplacementAccountLast } from '../employment/exit-account-hooks.js';
 import type { EntryOfferHooks } from '../employment/entry-offer-hooks.js';
 import { lockEmploymentEmployee, rowsOf } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
@@ -125,23 +126,36 @@ function entryChange(offer: OfferRow) {
  * skipped（一概不写）；没有差异 → unchanged。推送在保存点里：业务规则拒绝（含合同日期冲突）回滚推送、给出原因（同 #407 的同步
  * 失败口径，Offer 本身的编辑保留），其他错误原样抛出整笔回滚。
  */
-export async function pushEditToEntry(tx: Tx, ctx: OfferContext, after: OfferRow): Promise<OfferPush> {
+export async function pushEditToEntry<T>(
+  tx: Tx,
+  ctx: OfferContext,
+  after: OfferRow,
+  persist: (tx: Tx, push: OfferPush) => Promise<T>,
+): Promise<T> {
   const live = await liveEntry(tx, ctx, after);
-  if (!live || !after.plannedEntryDate) return 'skipped';
+  if (!live || !after.plannedEntryDate) return persist(tx, 'skipped');
+  // DEC-1498：save 也会取得签署锁。与推送、账号共用保存点，保存本身的失败必须原样传出。
+  let saving = false;
   try {
-    const pushed = await tx.transaction((savepoint) =>
-      pushOfferToPendingEntry(savepoint, live.context, live.id, {
-        ...entryChange(after),
-        profile: profilePatch(after) as Record<string, string>,
-        validate: () => assertContractDates(after),
+    return await tx.transaction((savepoint) =>
+      withReplacementAccountLast(savepoint, async () => {
+        const pushed = await pushOfferToPendingEntry(savepoint, live.context, live.id, {
+          ...entryChange(after),
+          profile: profilePatch(after) as Record<string, string>,
+          validate: () => assertContractDates(after),
+        });
+        saving = true;
+        const saved = await persist(savepoint, pushed === 'cancelled' ? 'skipped' : pushed);
+        saving = false;
+        return saved;
       }),
     );
-    return pushed === 'cancelled' ? 'skipped' : pushed;
   } catch (error) {
+    if (saving) throw error;
     const failure = ruleRejection(error);
     if (!failure) throw error;
     const { code, message, rule } = failure.detail as { code: string; message: string; rule: string | null };
-    return { failed: { reason: rule ?? code, message } };
+    return persist(tx, { failed: { reason: rule ?? code, message } });
   }
 }
 

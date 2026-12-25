@@ -1813,6 +1813,7 @@ export const GRAPH: Graph = {
     '#replacePendingEntry',
     'apps/api/src/modules/employment/entry-probation.ts#loadPendingProbation',
     'apps/api/src/modules/employment/entry-probation.ts#savePendingProbation',
+    'apps/api/src/modules/employment/exit-account-hooks.ts#withReplacementAccountLast',
     'apps/api/src/modules/employment/fields.ts#businessDate',
     'apps/api/src/modules/employment/record-edit.ts#bumpAndNotifyEntry',
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
@@ -1824,6 +1825,7 @@ export const GRAPH: Graph = {
     '#assertRemark',
     '#replacePendingEntry',
     'apps/api/src/modules/employment/entry-offer-hooks.ts#entryOfferHooks',
+    'apps/api/src/modules/employment/exit-account-hooks.ts#withReplacementAccountLast',
     'apps/api/src/modules/employment/fields.ts#businessDate',
     'packages/domain/src/employment/employee-status.ts#ENTRY_STATUS',
   ],
@@ -2196,6 +2198,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/errors.ts#EmploymentError': ['#EMPLOYMENT_STATUS'],
   'apps/api/src/modules/employment/establishment-confirmation.ts#deleteConfirmed': ['#splitConfirmed'],
+  'apps/api/src/modules/employment/exit-account-hooks.ts#withReplacementAccountLast': ['#replacements'],
   'apps/api/src/modules/employment/exit-account-routes.ts#accountTaskInTenant': [
     'apps/api/src/modules/employment/exit-account-store.ts#taskKey',
   ],
