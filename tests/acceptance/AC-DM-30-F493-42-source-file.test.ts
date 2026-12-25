@@ -231,17 +231,36 @@ describe('AC-DM-30-F493-42 权限与租户隔离', () => {
     expect((await sourceFile(x, 'not-a-uuid')).status).toBe(400);
   });
 
-  it('撤提交人档案对象看全部范围 403；撤人员对象 403；只撤任职对象看全部仍 200；没有导入按钮 403', async () => {
-    const x = await importWorld(database().db, '42-scope');
+  async function downloadableBatch(label: string) {
+    const x = await importWorld(database().db, label);
     const op = await importOperator(x);
     const { batchId } = await threeRowBatch(x, op);
     const url = `/exits/import/batches/${batchId}/source-file`;
+    expect((await op.get(url)).status).toBe(200);
+    return { op, url };
+  }
+
+  it('只撤任职对象看全部：仍可下载原文件 200', async () => {
+    const { op, url } = await downloadableBatch('42-scope-record');
     await op.revokeScope(RECORD_OBJECT_CODE);
     expect((await op.get(url)).status).toBe(200); // DEC-874：任职对象不要求看全部
+  });
+
+  it('没有导入按钮：下载原文件 403', async () => {
+    const { op, url } = await downloadableBatch('42-no-button');
     await op.reconfigure({ noButton: true });
     expect((await op.get(url)).status).toBe(403);
+  });
+
+  it('撤导入按钮后恢复原权限：可下载原文件 200', async () => {
+    const { op, url } = await downloadableBatch('42-restore-button');
+    await op.reconfigure({ noButton: true });
     await op.reconfigure({});
     expect((await op.get(url)).status).toBe(200);
+  });
+
+  it('只撤档案对象看全部：下载原文件 403', async () => {
+    const { op, url } = await downloadableBatch('42-scope-profile');
     await op.revokeScope(PROFILE_OBJECT_CODE);
     expect((await op.get(url)).status).toBe(403);
   });
