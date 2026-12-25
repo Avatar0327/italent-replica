@@ -34,7 +34,7 @@ import { persistPartTime } from './part-time-items.js';
 import { trimmedForViewer } from './envelope.js';
 import { headRowsToReplace, replaceApprovalHeadRows } from './head-change.js';
 import { hiddenAmong, hiddenTransferIds } from './hidden-rows.js';
-import { patchItemSchema, type ItemPatch } from './item-validation.js';
+import { patchItemSchema, toContent, type ItemPatch } from './item-validation.js';
 import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision, loadItems, type OrgItem } from './items-store.js';
 import { persistRevisions, planRevisions } from './org-items.js';
@@ -307,17 +307,27 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const transferPatches = parseTransfers(fields);
   const next: AdjustmentView = head ? { ...view, ...head } : view;
   const world = await loadWorld(tx, ctx.tenantId, next);
+  const judge = (candidate: ItemWorld, preview = false) =>
+    asRowMissing(() => judgePartTimeEdits(tx, ctx, { ...world, view }, candidate, partTimes, preview), 'partTimeItems');
+  if (partTimes.size) {
+    const items = world.items.map((row) => ({ ...row, ...toContent(patches.get(row.id) ?? {}) }));
+    const positions = revisedRows(world.positions, planPositionEdits(world, fields).edits);
+    await judge({ ...world, items, positions }, true);
+    await authorizeApprover(tx, ctx, view, fields);
+  }
+  const moved = reparented(world, patches, new Set([...partTimes.values()].map((row) => row.departmentItemId)));
   const touched = [...patches.keys()].map((itemId) =>
     world.items.find((item) => item.id === itemId && !item.cascadedFromItemId),
   );
   // 审批人组织范围外的隐藏行与不存在的行同一 400，不经“组织不存在”暴露行存在（F-343 BE-10c 补充）
   const touchesRows = patches.size > 0 || transferPatches.size > 0;
   const hidden = touchesRows ? await hiddenAmong(tx, approverDeps(ctx), ctx, world.items) : new Set<string>();
-  if (touched.some((item) => !item || hidden.has(item.id))) throw invalid('orgItems', ROW_MISSING);
+  const inaccessible = (id: string) => hidden.has(id) && !moved.has(id);
+  if (touched.some((item) => !item || inaccessible(item.id))) throw invalid('orgItems', ROW_MISSING);
   const before = touched.map((item) => item!);
   const after = before.map((item) => ({ ...item, ...toRefs(patches.get(item.id)!) }));
-  if (head && !partTimes.size) await authorizeApprover(tx, ctx, next, fields);
-  await assertRowsInScope(tx, ctx, [...before, ...after]);
+  if (head) await authorizeApprover(tx, ctx, next, fields);
+  await assertRowsInScope(tx, ctx, [...before.filter((row) => !moved.has(row.id)), ...after]);
   await authorizeOrgEdits(tx, ctx, patches, before);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
   const { edits: positionEdits, missing: positionRowsMissing } = planPositionEdits(world, fields);
@@ -334,7 +344,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const edited = new Map(transferEdits.map(([row, changed]) => [row.id, changed]));
   const afterEdits = { ...candidate, transfers: world.transfers.map((row) => edited.get(row.id) ?? row) };
   const affected = headRowsToReplace(world, afterEdits);
-  if ([...affected.keys()].some((itemId) => hidden.has(itemId))) throw invalid('orgItems', ROW_MISSING);
+  if ([...affected.keys()].some(inaccessible)) throw invalid('orgItems', ROW_MISSING);
   const generated = await replaceApprovalHeadRows(tx, ctx, beforeWorld, afterEdits, gate, affected);
   const removed = new Set(generated.removed.map((row) => row.id));
   const revised = {
@@ -345,15 +355,8 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
       ...(await sourceDepartments(tx, ctx.tenantId, generated.created)),
     ]),
   };
-  const partTimeEdits = await asRowMissing(
-    () => judgePartTimeEdits(tx, approverDeps(ctx), ctx, beforeWorld, revised, partTimes),
-    'partTimeItems',
-  );
-  if (partTimes.size) {
-    await authorizeApprover(tx, ctx, view, fields);
-    if (head) await authorizeApprover(tx, ctx, next, fields);
-    revised.partTimes = revisedRows(world.partTimes, partTimeEdits);
-  }
+  const partTimeEdits = await judge(revised);
+  if (partTimes.size) revised.partTimes = revisedRows(world.partTimes, partTimeEdits);
   if (head) await assertHeadPatch(tx, revised, head);
   await assertWhole(tx, revised, ctx.now, approverReadable(tx, ctx), { e3: false });
   if (head) await persistHead(tx, ctx, view, head);
@@ -368,6 +371,16 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   }
   for (const before of generated.removed) ctx.editRecords?.push({ before, after: null } satisfies ApproverEditRecord);
   for (const after of generated.created) ctx.editRecords?.push({ before: null, after } satisfies ApproverEditRecord);
+}
+
+// DEC-1510：仅新引用的新增组织只改挂上级时，按已验过的候选上级判。
+function reparented(world: ItemWorld, patches: Map<string, ItemPatch>, refs: Set<string | undefined>) {
+  const moved = new Set<string>();
+  for (const row of world.items) {
+    const patch = patches.get(row.id);
+    if (row.adjustType === 1 && refs.has(row.id) && patch?.parent && Object.keys(patch).length === 1) moved.add(row.id);
+  }
+  return moved;
 }
 
 /** 职位 / 编制明细的按行载荷：`<前缀>.<列>` 的每个 `{ itemId, value }` 归并到该行；`orgId` 给 `{ itemRef }` 时改写成 `orgItemId`。 */
@@ -541,7 +554,7 @@ export async function replayApproverEdit(
         if (!Array.isArray(records) || records.some((r) => !r || typeof r !== 'object')) throw partTimeNotFound();
         const saved = records.filter((r): r is PartTimeEdit => 'section' in r && r.section === 'partTime');
         const world = await loadWorld(tx, ctx.tenantId, view);
-        await judgePartTimeEdits(tx, approverDeps(ctx), ctx, world, world, partTimes, saved);
+        await judgePartTimeEdits(tx, ctx, world, world, partTimes, false, saved);
       }
       await authorizeApprover(tx, ctx, view, fields);
       const patches = parseItems(fields);

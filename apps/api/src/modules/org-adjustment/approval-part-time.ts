@@ -1,7 +1,8 @@
 /** R2-T08 §4.4、§6.3：审批中编辑兼职，新旧两侧先整批判可达，再逐行判写权。 */
 import { isDeepStrictEqual } from 'node:util';
 import { and, eq, inArray, jobPositionObjects, type Tx } from '@italent/db';
-import { addDays } from '@italent/domain';
+import { z } from 'zod';
+import { addDays, ORG_ADJUSTMENT_OBJECT_CODE as OBJECT } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
 import { partTimeNotFound } from '../employment/part-time/read.js';
@@ -13,18 +14,23 @@ import type { ItemWorld } from './item-tree.js';
 import type { JudgedBasis } from './judged-basis.js';
 import { assertPartTimeInRange, authorizePartTime, authorizeSide, completePartTimeSide } from './part-time-access.js';
 import {
-  assertPartTimeRefs,
+  assertPartTimeTargets,
   mergePartTime,
   partTimePatch,
   partTimePatchOf,
+  partTimeBaselineIssues,
   partTimeSources,
   sourceIds,
   type PartTimeItem,
   type PartTimePatch,
 } from './part-time-items.js';
-import type { TransferAuthorityDeps } from './transfer-access.js';
+import { anchorOrg } from './position-items.js';
+import { orgSectionDisclosed } from './disclosure.js';
+import { getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
+import { WholeCheckError } from './envelope.js';
 
 export const PART_TIME_PREFIX = 'partTimeItems.';
+const itemRef = z.strictObject({ itemRef: z.string() });
 type Patches = Map<string, PartTimePatch>;
 export interface PartTimeEdit {
   section: 'partTime';
@@ -35,6 +41,9 @@ export interface PartTimeEdit {
   sourceOrg: string | null;
   effectiveDate: string;
   approvalSubjectOrgId: string;
+  priorSubject: string;
+  beforeParent: string | null;
+  afterParent: string | null;
 }
 
 export function parsePartTimeEdits(fields: Record<string, unknown>) {
@@ -48,16 +57,9 @@ export function parsePartTimeEdits(fields: Record<string, unknown>) {
     for (const entry of entries as { itemId?: unknown; value?: unknown }[]) {
       if (typeof entry?.itemId !== 'string' || !('value' in entry)) throw invalid(code, '明细字段须按行给值');
       const id = entry.itemId.toLowerCase();
-      const value = entry.value;
-      const ref =
-        key !== 'endDate' &&
-        value &&
-        typeof value === 'object' &&
-        'itemRef' in value &&
-        typeof value.itemRef === 'string' &&
-        Object.keys(value).length === 1;
+      const ref = key !== 'endDate' && itemRef.safeParse(entry.value).data;
       const column = ref ? key.replace('Id', 'ItemId') : key;
-      const parsed = partTimePatch.safeParse({ [column]: ref ? value.itemRef : value });
+      const parsed = partTimePatch.safeParse({ [column]: ref ? ref.itemRef : entry.value });
       if (!parsed.success || seen.has(id)) throw invalid('partTimeItems', '兼职明细字段格式不正确');
       seen.add(id);
       patches.set(id, { ...patches.get(id), ...parsed.data });
@@ -66,16 +68,30 @@ export function parsePartTimeEdits(fields: Record<string, unknown>) {
   return patches;
 }
 
-function plan(world: ItemWorld, patches: Patches, saved?: readonly PartTimeEdit[]) {
+function parentOf(tx: Tx, world: ItemWorld, row: PartTimeItem) {
+  const orgItemId = row.departmentItemId;
+  return orgItemId ? anchorOrg(tx, { ...row, orgItemId }, world.items) : null;
+}
+
+// 回执按首次实际部门复核，不能再沿当前明细解析上级。
+function visibleSide(row: PartTimeItem, parent?: string | null) {
+  if (!parent) return row;
+  return { ...row, departmentItemId: null, departmentId: parent };
+}
+
+async function plan(tx: Tx, ctx: ApprovalContext, world: ItemWorld, patches: Patches, saved?: readonly PartTimeEdit[]) {
   const rows = new Map(saved ? [] : world.partTimes.map((row) => [row.id, row]));
   const records = new Map(saved?.map((record) => [record.before?.id, record]));
   if (saved && (saved.length !== patches.size || records.size !== patches.size)) throw partTimeNotFound();
-  return [...patches].map(([id, patch]) => {
+  const changes = [...patches].map(([id, patch]) => {
     if (saved) {
       const prior = records.get(id);
       if (!prior?.basis || !Array.isArray(prior.buttons) || !prior.effectiveDate || !prior.approvalSubjectOrgId)
         throw partTimeNotFound();
+      if (!prior.priorSubject || prior.priorSubject !== saved[0]!.priorSubject) throw partTimeNotFound();
       for (const row of [prior.before, prior.after]) {
+        const parent = row === prior.before ? prior.beforeParent : prior.afterParent;
+        if (row?.departmentItemId ? !parent : parent !== null) throw partTimeNotFound();
         if (row?.id !== id || row.tenantId !== world.tenantId || row.adjustmentId !== world.view.id)
           throw partTimeNotFound();
         if (!completePartTimeSide(row) || !row.employeeId || ![1, 2, 3].includes(row.operation))
@@ -84,15 +100,27 @@ function plan(world: ItemWorld, patches: Patches, saved?: readonly PartTimeEdit[
         if (row.operation === 1 ? prior.sourceOrg !== null : !row.partTimeRecordId || !prior.sourceOrg)
           throw partTimeNotFound();
       }
-      return { before: prior.before, after: prior.after, prior, patch };
+      return { before: prior.before, after: prior.after, prior };
     }
     const before = rows.get(id);
     if (!before || before.generatedByItemId) throw partTimeNotFound();
     const after = mergePartTime(before, patch);
     // 空结束日回填后再判写权，确保回执中的两侧与首次判权一致。
     if (after.operation !== 1 && !after.endDate) after.endDate = addDays(world.view.effectiveDate, -1);
-    return { before, after, patch };
+    return { before, after };
   });
+  const deps = { authorize: ctx.exitEditAuthorize!, clock: () => ctx.now };
+  const { effectiveDate, approvalSubjectOrgId } = saved?.[0] ?? world.view;
+  if (saved) {
+    if (saved.some((r) => r.effectiveDate !== effectiveDate || r.approvalSubjectOrgId !== approvalSubjectOrgId))
+      throw partTimeNotFound();
+    await authorizeItem(tx, deps, ctx, { subjectOrgId: saved[0]!.priorSubject, orgIds: [] });
+    if (saved.some((r) => r.beforeParent || r.afterParent)) {
+      const fields = await getModuleViewableFieldsInTransaction(deps, ctx, OBJECT, tx);
+      if (!orgSectionDisclosed({ fields })) throw partTimeNotFound();
+    }
+  }
+  return { changes, deps, effectiveDate, approvalSubjectOrgId };
 }
 
 /** 直接引用也在写入前整批判存在，不能由外键报错或区分陌生部门与不可见部门。 */
@@ -109,23 +137,22 @@ async function assertTargets(tx: Tx, world: ItemWorld, targets: PartTimeItem[]) 
 
 export async function judgePartTimeEdits(
   tx: Tx,
-  deps: TransferAuthorityDeps,
   ctx: ApprovalContext,
   beforeWorld: ItemWorld,
   world: ItemWorld,
   patches: Patches,
+  preview: boolean,
   saved?: readonly PartTimeEdit[],
 ) {
   const edits: PartTimeEdit[] = [];
   if (!patches.size) return edits;
   try {
-    const changes = plan(world, patches, saved);
-    const { effectiveDate, approvalSubjectOrgId } = saved?.[0] ?? world.view;
+    const { changes, deps, effectiveDate, approvalSubjectOrgId } = await plan(tx, ctx, world, patches, saved);
     const view = { id: world.view.id, effectiveDate, approvalSubjectOrgId };
-    const rows = changes.map((c) => c.before);
+    const rows = changes.map((c) => visibleSide(c.before, c.prior?.beforeParent));
     const oldView = saved ? view : beforeWorld.view;
     const scope = await assertPartTimesVisible(tx, deps, ctx, oldView, rows, beforeWorld);
-    const targets = changes.map((c) => c.after);
+    const targets = changes.map((c) => visibleSide(c.after, c.prior?.afterParent));
     await assertPartTimesVisible(tx, deps, ctx, view, targets, world);
     if (!saved) await assertTargets(tx, world, targets);
     if (!scope) throw partTimeNotFound();
@@ -140,7 +167,8 @@ export async function judgePartTimeEdits(
       if (source && prior?.sourceOrg && prior.sourceOrg !== source.departmentId)
         await requirePartTimeRecordScope(tx, emp, source, prior.sourceOrg);
     }
-    for (const { before, after, prior, patch } of changes) {
+    if (preview) return edits;
+    for (const { before, after, prior } of changes) {
       const options = { approval: true, submission: true, priorDepartment: prior?.sourceOrg };
       const { basis, buttons, source } = await authorizePartTime(tx, deps, ctx, view, { before, after }, options);
       const sourceOrg = source?.departmentId ?? null;
@@ -151,22 +179,30 @@ export async function judgePartTimeEdits(
           throw partTimeNotFound();
         continue;
       }
-      // 原记录已变动时不套用新基线，交整单校验报告 BASELINE_CHANGED。
-      const base = source?.base ?? null;
-      if (before.operation !== 1 && base?.revision !== before.baseRecordRevision) continue;
-      const validated = partTimePatchOf(before, patch, effectiveDate, base);
-      assertPartTimeRefs(world, validated);
-      assertPartTimeInRange(world, validated, sourceOrg);
+      assertPartTimeTargets(world, after);
+      if (source) sources.set(source.id, source);
       edits.push({
         section: 'partTime',
         before,
-        after: validated,
+        after,
         basis,
         buttons,
         sourceOrg,
         effectiveDate,
         approvalSubjectOrgId,
+        priorSubject: beforeWorld.view.approvalSubjectOrgId,
+        beforeParent: await parentOf(tx, beforeWorld, before),
+        afterParent: await parentOf(tx, world, after),
       });
+    }
+    if (saved) return edits;
+    const stale = await partTimeBaselineIssues(tx, ctx.tenantId, effectiveDate, rows, sources);
+    if (stale.length) throw new WholeCheckError(stale);
+    for (const edit of edits) {
+      const { before, sourceOrg } = edit;
+      const base = sources.get(before.partTimeRecordId!)?.base ?? null;
+      edit.after = partTimePatchOf(before, patches.get(before.id)!, effectiveDate, base);
+      assertPartTimeInRange(world, edit.after, sourceOrg);
     }
     return edits;
   } catch (error) {

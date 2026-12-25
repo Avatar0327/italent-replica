@@ -342,7 +342,7 @@ export async function applyPartTimeItem(
       : newPartTimeItem(ctx.tenantId, view, rows, input as PartTimeAdd, base);
   if (after) assertSingleEnd(rows, after);
   const change = { before, after };
-  await checkStoredRefs(tx, deps, ctx, world, change);
+  await assertPartTimeRefs(tx, deps, ctx, world, change);
   if (after) assertPartTimeInRange(world, after, source?.departmentId ?? null);
   await persistPartTime(tx, ctx, view, change);
   const revision = await bumpRevision(tx, ctx, id);
@@ -377,7 +377,7 @@ function assertSingleEnd(rows: readonly PartTimeItem[], row: PartTimeItem) {
  * 部门只能引用本单新增组织行、职位只能引用本单职位明细（照 assertOrgItemTarget，不靠 FK）。新侧不存在与两侧引用隐藏
  * 同一 404：旧侧引用的行因范围收缩隐藏后也不能改绑 / 删除（Sol r1 P2-3，可见性同读接口 hiddenEnvelopeIds）。
  */
-async function checkStoredRefs(
+async function assertPartTimeRefs(
   tx: Tx,
   deps: TransferAuthorityDeps,
   ctx: WriteContext,
@@ -387,17 +387,14 @@ async function checkStoredRefs(
   const refs = [before, after].flatMap((row) => (row ? [row.departmentItemId, row.positionItemId] : []));
   if (!refs.some(Boolean)) return;
   const hidden = await hiddenEnvelopeIds(tx, deps, ctx, world.view.id);
-  assertPartTimeRefs(
-    world,
-    after,
-    refs.some((ref) => ref && hidden.has(ref)),
-  );
+  if (refs.some((ref) => ref && hidden.has(ref))) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  assertPartTimeTargets(world, after);
 }
 
 /** 审批编辑的可见性随新旧候选分开判，不能从库里旧行推算。 */
-export function assertPartTimeRefs(world: ItemWorld, after: PartTimeItem | null, hidden = false) {
+export function assertPartTimeTargets(world: ItemWorld, after: PartTimeItem | null) {
   const item = after?.departmentItemId ? world.items.find((entry) => entry.id === after.departmentItemId) : null;
   const position = !after?.positionItemId || world.positions.some((entry) => entry.id === after.positionItemId);
-  if (item === undefined || !position || hidden) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  if (item === undefined || !position) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
   if (item && item.adjustType !== 1) throw invalid('departmentItemId', '兼职部门只能引用本单新增的组织明细');
 }
