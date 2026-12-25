@@ -383,6 +383,7 @@ async function storedResults(run: Run, group: ExecutionGroup) {
 function loadRunItems(tx: Tx, run: Run) {
   return loadExecutionItems(tx, run.lease.tenantId, run.adjustment.id, {
     includeTransfers: !!run.executors.transfer,
+    includePartTimes: !!run.executors.part_time,
     includePositions: !!run.executors.position,
     includeEstablishments: !!run.executors.establishment,
   });

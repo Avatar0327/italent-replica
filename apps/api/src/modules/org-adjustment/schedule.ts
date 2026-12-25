@@ -26,8 +26,13 @@ export async function scheduleOrgAdjustmentExecution(
   tx: Tx,
   ctx: ScheduleContext,
   adjustmentId: string,
-  // BE-11c-b：生产排期计入调动明细（与运行器默认执行器同时开闸）；11b 之前的内部调用可显式关闭
-  sections: ExecutionSections = { includeTransfers: true, includePositions: true, includeEstablishments: true },
+  // 排期计入所有分区，运行器按注入的执行器选择分区。
+  sections: ExecutionSections = {
+    includeTransfers: true,
+    includePositions: true,
+    includeEstablishments: true,
+    includePartTimes: true,
+  },
 ) {
   const [head] = rowsOf<{ effective_date: string; approval_status: number; scheduled: boolean }>(
     await tx.execute(sql`SELECT a.effective_date::text, a.approval_status,

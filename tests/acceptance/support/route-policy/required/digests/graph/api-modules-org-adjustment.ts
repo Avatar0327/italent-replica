@@ -731,6 +731,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     '#isOrg',
     '#resolveParent',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
     'apps/api/src/modules/org-adjustment/position-items.ts#anchorOrg',
     'apps/api/src/modules/org-adjustment/position-items.ts#positionOrganizations',
     'apps/api/src/modules/org/employment-linkage.ts#orgSubtreeAt',
@@ -738,7 +740,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/execution-groups.ts#loadExecutionItems': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
     'apps/api/src/modules/org-adjustment/establishment-items.ts#loadEstablishments',
+    '#loadTransfers',
     'apps/api/src/modules/org-adjustment/item-tree.ts#followsStaged',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#loadPartTimes',
     'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
   ],
   'apps/api/src/modules/org-adjustment/execution-groups.ts#resolveParent': ['#resolveParent'],

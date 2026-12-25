@@ -28,7 +28,9 @@ import { transferExecutors, type ApplicantScopeOf } from '../../apps/api/src/mod
 import { scheduleOrgAdjustmentExecution } from '../../apps/api/src/modules/org-adjustment/schedule.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { APV_TODAY } from './AC-APV-support.js';
-import { employmentTypeId } from './AC-EMP-support.js';
+import * as jobs from '../../apps/api/src/modules/job/read-model.js';
+import { grantJobUnit } from './support/job-unit.js';
+import { employmentTypeId, installProbationSeeds } from './AC-EMP-support.js';
 import { ALL, only, ORG } from './AC-OA-head-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { requestWorld } from './AC-PT-request-support.js';
@@ -46,6 +48,7 @@ async function fixture(label: string, effectiveDate = E) {
   const db = database().db;
   const w = await requestWorld(db, label);
   const tenantId = w.tenant.id;
+  await installProbationSeeds(db, tenantId);
   const employeeId = w.worker.employeeId;
   const { id } = await seedAdjustment(db, tenantId, {
     createdBy: w.hr.id,
@@ -92,7 +95,7 @@ async function fixture(label: string, effectiveDate = E) {
     });
   const move = (partTimeRecordId: string, positionId?: string) =>
     row({ operation: 3, partTimeRecordId, departmentId: target, positionId });
-  const org = (over: Record<string, unknown> = {}) =>
+  const orgItem = (over: Record<string, unknown> = {}) =>
     seedItem(db, tenantId, id, { adjust_type: 1, parent_org_id: w.primary, seq: 1, level: 3, ...over });
   const schedule = () => w.run((tx) => scheduleOrgAdjustmentExecution(tx, { ...w.context(), now: w.clock() }, id));
   const holderToken = randomUUID();
@@ -125,7 +128,7 @@ async function fixture(label: string, effectiveDate = E) {
     rows,
     row,
     move,
-    org,
+    orgItem,
     schedule,
     execute,
     executor,
@@ -142,9 +145,9 @@ const failed = (executionReason: string) => ({
   createdRecordId: null,
 });
 
-it('V10 排期计入原部门和目标，排除暂存来源；只注入兼职也执行，生产默认未接入', async () => {
+it('AC-OA-08 V10 排期计入原部门和目标，排除暂存来源；只注入兼职也执行，生产默认未接入', async () => {
   const f = await fixture('volume');
-  const staged = await f.org({ is_staged: true });
+  const staged = await f.orgItem({ is_staged: true });
   await f.row({ operation: 1, departmentId: f.primary }, staged);
   const item = await f.move(await f.record());
   expect((await f.schedule()).dataVolume).toBe(1);
@@ -163,11 +166,16 @@ it('V10 排期计入原部门和目标，排除暂存来源；只注入兼职也
   expect(await f.partTimeRecords()).toHaveLength(2);
 });
 
-it('V1/V2/V3b 迟到仍按 E 和手填结束日落地，取 E 的负责人，核对期限来源和各条审计', async () => {
+it('AC-OA-08 V1/V2/V3b 迟到仍按 E 和手填结束日落地，取 E 的负责人，核对期限来源和各条审计', async () => {
   const f = await fixture('dates');
   const manager = f.approvers.pHead.employeeId;
-  await f.setOrgRoles(f.target, { head: manager });
-  const positionId = await f.job('positions', { orgId: f.target });
+  await f.json(
+    await f.request(f.hr.id, 'PATCH', '/api/tenant/org/organizations/' + f.target, {
+      ifMatch: 1,
+      body: { effectiveDate: E, personInChargeId: manager },
+    }),
+  );
+  const positionId = await f.job('positions', { orgId: f.target, postId: await f.job('posts') });
   const ended = await f.record();
   const moved = await f.record({ directManagerId: f.approvers.sHead.employeeId });
   await f.row({ operation: 1, departmentId: f.target, positionId, endDate: until });
@@ -212,74 +220,95 @@ it('V1/V2/V3b 迟到仍按 E 和手填结束日落地，取 E 的负责人，核
   expect(await f.partTimeRecords()).toHaveLength(4);
 });
 
-it.each(['无职位', '无职务', '相同', '不同', '原职务为空'])('V3 转移沿用最新快照和任职类型，职位 %s', async (mode) => {
-  const f = await fixture('carry');
-  const sequenceId = await f.job('sequences');
-  const postId = mode === '原职务为空' ? null : await f.job('posts', { sequenceId });
-  const levelId = await f.job('levels', { level: 3, levelTypeId: await f.job('level-types') });
-  const switched = mode === '不同' || !postId;
-  const nextSequence = switched ? await f.job('sequences') : sequenceId;
-  const nextPost = switched ? await f.job('posts', { sequenceId: nextSequence }) : postId;
-  const positionId =
-    mode === '无职位'
-      ? undefined
-      : await f.job('positions', { orgId: f.target, postId: mode === '无职务' ? null : nextPost });
-  const field = await f.json<{ id: string }>(
-    await f.request(f.hr.id, 'POST', '/api/tenant/employment/custom-fields', {
-      ifMatch: 0,
-      body: { name: '合成字段', objectType: 'employment', valueType: 'text' },
-    }),
-    201,
-  );
-  const serviceType = switched ? 'expatriate' : 'secondment';
-  const employmentType = await employmentTypeId(f.db, f.tenant.id, '职能后台');
-  const customFields = { [field.id]: '合成值' };
-  const sub = await f.person('合成下属', f.side);
-  const original = await f.record({
-    serviceType,
-    postId,
-    levelId,
-    sequenceId,
-    employmentType,
-    employmentForm: 'full_time',
-    directManagerId: f.approvers.pHead.employeeId,
-    customFields,
-    isDepartmentHead: true,
-    addedSubordinateIds: [sub.employeeId],
-  });
-  const dottedManagerId = f.approvers.sHrbp.employeeId;
-  await f.run((tx) => editPartTime(tx, f.context(1), original, { dottedManagerId }));
-  await f.move(original, positionId);
-  await f.schedule();
-  await f.runItems();
-  const rows = await f.rows();
-  expect(rows).toMatchObject([success]);
-  expect(await f.read(rows[0]!.createdRecordId!)).toMatchObject({
-    serviceType,
-    customFields,
-    endDate: until,
-    fields: {
-      employmentForm: 'full_time',
+it.each(['无职位', '无职务', '相同', '不同', '原职务为空'])(
+  'AC-OA-08 V3 转移沿用最新快照和任职类型，职位 %s',
+  async (mode) => {
+    const f = await fixture('carry');
+    await grantJobUnit((method, path, options) => f.request(f.hr.id, method, path, options), f.hr.id, f.tenant.id);
+    const sequenceId = await f.job('sequences');
+    const postId = mode === '原职务为空' ? null : await f.job('posts', { sequenceId });
+    const levelId = await f.job('levels', { level: 3, levelTypeId: await f.job('level-types') });
+    const switched = mode === '不同' || !postId;
+    const nextSequence = switched ? await f.job('sequences') : sequenceId;
+    const nextPost = switched ? await f.job('posts', { sequenceId: nextSequence }) : postId;
+    const positionId = mode === '无职位' ? undefined : await f.job('positions', { orgId: f.target, postId: nextPost });
+    const field = await f.json<{ id: string }>(
+      await f.request(f.hr.id, 'POST', '/api/tenant/employment/custom-fields', {
+        ifMatch: 0,
+        body: { name: '合成字段', objectType: 'employment', valueType: 'text' },
+      }),
+      201,
+    );
+    const serviceType = switched ? 'expatriate' : 'secondment';
+    const employmentType = await employmentTypeId(f.db, f.tenant.id, '职能后台');
+    const customFields = { [field.id]: '合成值' };
+    const departmentId = await f.org('合成原部门');
+    const sub = await f.person('合成下属', departmentId);
+    const original = await f.record({
+      departmentId,
+      serviceType,
+      postId,
+      levelId,
+      sequenceId,
       employmentType,
-      dottedManagerId,
-      positionId: positionId ?? null,
-      departmentId: f.target,
-      directManagerId: null,
-      isDepartmentHead: null,
-      addedSubordinateIds: null,
-      postId: nextPost,
-      sequenceId: nextSequence,
-      levelId: switched ? null : levelId,
-    },
-  });
-  expect((await f.read(original))?.endDate).toBe(cutoff);
-});
+      employmentForm: 'full_time',
+      directManagerId: f.approvers.pHead.employeeId,
+      customFields,
+      isDepartmentHead: true,
+      addedSubordinateIds: [sub.employeeId],
+    });
+    const dottedManagerId = f.approvers.sHrbp.employeeId;
+    await f.run((tx) => editPartTime(tx, f.context(1), original, { dottedManagerId }));
+    await f.move(original, positionId);
+    await f.schedule();
+    // 职位表 post_id 为 NOT NULL，单独模拟无职务的读取结果，不修改库约束。
+    let simulated = false;
+    const load = jobs.loadJobObject;
+    const probe = vi.spyOn(jobs, 'loadJobObject').mockImplementation(async (...args) => {
+      const job = await load(...args);
+      if (mode === '无职务' && job && args[2] === 'positions' && args[3] === positionId) {
+        const copy = { ...job };
+        simulated = true;
+        delete copy.postId;
+        return copy;
+      }
+      return job;
+    });
+    try {
+      await f.runItems();
+    } finally {
+      probe.mockRestore();
+    }
+    const rows = await f.rows();
+    expect(rows).toMatchObject([success]);
+    expect(simulated).toBe(mode === '无职务');
+    expect(await f.read(rows[0]!.createdRecordId!)).toMatchObject({
+      serviceType,
+      customFields,
+      endDate: until,
+      fields: {
+        employmentForm: 'full_time',
+        employmentType,
+        dottedManagerId,
+        positionId: positionId ?? null,
+        departmentId: f.target,
+        directManagerId: null,
+        isDepartmentHead: null,
+        addedSubordinateIds: null,
+        postId: nextPost,
+        sequenceId: nextSequence,
+        levelId: switched ? null : levelId,
+      },
+    });
+    expect((await f.read(original))?.endDate).toBe(cutoff);
+  },
+);
 
-it('V3b 同单先换负责人；本人和无负责人均留空', async () => {
+it('AC-OA-08 V3b 同单先换负责人；本人和无负责人均留空', async () => {
   const f = await fixture('head');
   const head = (await f.person('合成新负责人', f.target)).employeeId;
   const [base] = await f.run((tx) => loadOrgSnapshot(tx, f.tenant.id, E, undefined, { id: f.target }));
-  await f.org({
+  await f.orgItem({
     adjust_type: 2,
     target_org_id: f.target,
     parent_org_id: null,
@@ -299,23 +328,22 @@ it('V3b 同单先换负责人；本人和无负责人均留空', async () => {
   expect(actual).toEqual([head, null, null]);
 });
 
-it.each(['成功', '组织失败', '职位失败'])('V4 同单新增组织与职位 %s', async (scenario) => {
+it.each(['成功', '组织失败', '职位失败'])('AC-OA-08 V4 同单新增组织与职位 %s', async (scenario) => {
   const f = await fixture('refs');
   const head = f.approvers.pHead.employeeId;
-  const departmentItemId = await f.org({ person_in_charge_id: head });
+  const departmentItemId = await f.orgItem({ person_in_charge_id: head });
   const positionItemId = randomUUID();
+  const postId = await f.job('posts');
   await f.run((tx) =>
-    tx
-      .insert(orgAdjustmentPositionItems)
-      .values({
-        ...f.keys,
-        id: positionItemId,
-        seq: 1,
-        adjustType: 1,
-        orgItemId: departmentItemId,
-        name: '合成职位',
-        postId: null,
-      }),
+    tx.insert(orgAdjustmentPositionItems).values({
+      ...f.keys,
+      id: positionItemId,
+      seq: 1,
+      adjustType: 1,
+      orgItemId: departmentItemId,
+      name: '合成职位',
+      postId,
+    }),
   );
   const item = await f.row({ operation: 1, departmentItemId, positionItemId });
   await f.schedule();
@@ -350,11 +378,11 @@ it.each(['成功', '组织失败', '职位失败'])('V4 同单新增组织与职
   });
 });
 
-it.each(['员工', '原部门', '目标', '新增上级'])('V5 申请人已无%s范围，不落兼职与审计', async (scenario) => {
+it.each(['员工', '原部门', '目标', '新增上级'])('AC-OA-08 V5 申请人已无%s范围，不落兼职与审计', async (scenario) => {
   const future = scenario === '新增上级';
   const f = await fixture('scope', future ? addDays(E, 1) : E);
   const record = await f.record();
-  if (future) await f.row({ operation: 3, partTimeRecordId: record, departmentItemId: await f.org() });
+  if (future) await f.row({ operation: 3, partTimeRecordId: record, departmentItemId: await f.orgItem() });
   else await f.move(record);
   const scope: ApplicantScopeOf = async (_tx, q) =>
     q.objectCode === ORG
@@ -372,7 +400,7 @@ it.each(['员工', '原部门', '目标', '新增上级'])('V5 申请人已无%s
   expect((await f.read(record))?.endDate).toBe(until);
 });
 
-it.each(['编辑', '提前结束', '错属'])('V6 原兼职%s，锁内拒绝基线变化', async (scenario) => {
+it.each(['编辑', '提前结束', '错属'])('AC-OA-08 V6 原兼职%s，锁内拒绝基线变化', async (scenario) => {
   const f = await fixture('baseline');
   const record = await f.record();
   await f.move(record);
@@ -404,7 +432,7 @@ it.each(['编辑', '提前结束', '错属'])('V6 原兼职%s，锁内拒绝基�
   expect(await f.mark()).toEqual(before);
 });
 
-it('V7 沿用人员类别已停用，新增失败回滚原期限、在审申请、审批任务与审计', async () => {
+it('AC-OA-08 V7 沿用人员类别已停用，新增失败回滚原期限、在审申请、审批任务与审计', async () => {
   const f = await fixture('rollback');
   const employmentType = await employmentTypeId(f.db, f.tenant.id, '职能后台');
   const record = await f.record({ employmentType });
@@ -425,7 +453,22 @@ it('V7 沿用人员类别已停用，新增失败回滚原期限、在审申请�
   expect(await f.mark()).toEqual(before);
 });
 
-it('V8 中断后只续未完成组，同单重跑不重复新增', async () => {
+it('AC-OA-08 V7 已停用的用工形式不能作为新选项，保留原期限', async () => {
+  const f = await fixture('form');
+  const record = await f.record({ employmentForm: 'full_time' });
+  await f.move(record);
+  await f.schedule();
+  await f.run((tx) => tx.execute(sql`UPDATE employment_forms SET enabled=false WHERE code='full_time'`));
+  const before = await f.mark();
+  await f.runItems();
+  expect(await f.rows()).toMatchObject([
+    { ...failed('EMPLOYMENT_FORM_DISABLED'), executionMessage: '用工形式不存在或已停用' },
+  ]);
+  expect(await f.terms(record)).toMatchObject([{ end_date: until }]);
+  expect(await f.mark()).toEqual(before);
+});
+
+it('AC-OA-08 V8 中断后只续未完成组，同单重跑不重复新增', async () => {
   const f = await fixture('resume');
   await f.row({ operation: 1, departmentId: f.target });
   await f.row({ operation: 1, departmentId: f.side });
@@ -446,7 +489,7 @@ it('V8 中断后只续未完成组，同单重跑不重复新增', async () => {
   expect(await f.partTimeRecords()).toHaveLength(2);
 });
 
-it('V9 同员工先调动，再兼职，失败组不影响后续行', async () => {
+it('AC-OA-08 V9 同员工先调动，再兼职，失败组不影响后续行', async () => {
   const f = await fixture('order');
   const transfer = randomUUID();
   await f.run(async (tx) => {
@@ -454,24 +497,22 @@ it('V9 同员工先调动，再兼职，失败组不影响后续行', async () =
     const [base] = resultRows<{ revision: number }>(
       await tx.execute(sql`SELECT revision FROM employment_employees WHERE id=${f.employeeId}`),
     );
-    await tx
-      .insert(orgAdjustmentTransferItems)
-      .values({
-        ...f.keys,
-        id: transfer,
-        seq: 1,
-        employeeId: f.employeeId,
-        baseRecordId: current!.id,
-        baseEmployeeRevision: base!.revision,
-        departmentId: f.staff,
-        transferTypeCode: 'cross_department',
-        formId: 'TenantBase.CrossDepartmentTransferMultiFormView',
-      });
+    await tx.insert(orgAdjustmentTransferItems).values({
+      ...f.keys,
+      id: transfer,
+      seq: 1,
+      employeeId: f.employeeId,
+      baseRecordId: current!.id,
+      baseEmployeeRevision: base!.revision,
+      departmentId: f.staff,
+      transferTypeCode: 'cross_department',
+      formId: 'TenantBase.CrossDepartmentTransferMultiFormView',
+    });
   });
   const bad = await f.row({
     operation: 1,
     departmentId: f.target,
-    positionId: await f.job('positions', { orgId: f.side }),
+    positionId: await f.job('positions', { orgId: f.side, postId: await f.job('posts') }),
   });
   const good = await f.row({ operation: 1, departmentId: f.side });
   await f.schedule();
@@ -498,9 +539,10 @@ async function raceWorld(label: string) {
   return { f, record };
 }
 
-describe.skipIf(!process.env.TEST_DATABASE_URL)('V11 真 PG 双连接交错', () => {
+describe.skipIf(!process.env.TEST_DATABASE_URL)('AC-OA-08 V11 真 PG 双连接交错', () => {
   it('a 别人持员工锁，执行立即让出，放锁后同一持有者续跑', async () => {
     const { f, record } = await raceWorld('busy');
+    const before = await f.mark();
     await withHeldLock(
       {
         run: f.run,
@@ -514,6 +556,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('V11 真 PG 双连接交错', ()
         expect((await attempt).stopped).toBe('busy');
         expect(await f.rows()).toMatchObject([{ execPhase: 0, executionResult: null, createdRecordId: null }]);
         expect(await f.terms(record)).toHaveLength(1);
+        expect(await f.mark()).toEqual(before);
         expect(await tableRows(f.db, f.tenant.id, 'org_adjustment_group_attempts', f.id)).toEqual([]);
       },
     );

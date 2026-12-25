@@ -218,7 +218,7 @@ export interface PartTimePreview {
 }
 
 /** 兼职部门在开始日的负责人（Q-M0-121④“自动带出直线经理（该部门负责人）”）：只取该部门自己的，不沿行政上级找。 */
-async function departmentHeadOn(tx: Tx, tenantId: string, departmentId: string, date: string) {
+export async function departmentHeadOn(tx: Tx, tenantId: string, departmentId: string, date: string) {
   const [org] = await loadOrgSnapshot(tx, tenantId, date, undefined, { id: departmentId, includeDisabled: false });
   return org?.personInChargeId ?? null;
 }
