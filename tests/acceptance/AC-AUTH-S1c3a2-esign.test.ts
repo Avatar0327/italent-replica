@@ -1,6 +1,7 @@
 import { pgErrorCode, sql, withTenant, type Db } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as notifications from '../../apps/api/src/modules/approval/notifications.js';
 import * as records from '../../apps/api/src/modules/esign/records.js';
 import * as access from '../../apps/api/src/modules/esign/record-access.js';
 import * as binding from '../../apps/api/src/modules/permission/user-provisioning.js';
@@ -26,7 +27,7 @@ function signal() {
   return { promise, resolve };
 }
 
-async function fixture(mode: 'switch' | 'reuse' | 'unlinked' | 'empty' | 'records' = 'switch') {
+async function fixture(mode: 'switch' | 'reuse' | 'unlinked' | 'empty' | 'records' = 'switch', paired = false) {
   const { db } = database();
   const codes: string[] = [];
   const observed: Db = Object.create(db);
@@ -92,6 +93,33 @@ async function fixture(mode: 'switch' | 'reuse' | 'unlinked' | 'empty' | 'record
     return task;
   }
   const task = mode === 'unlinked' || mode === 'empty' ? undefined : await initiate();
+  const pair = [];
+  if (paired) {
+    const other = await fullSocial(w, { personalEmail: x.email });
+    await ok(
+      await w.request('POST', `/${other.id}/link-employee`, {
+        ifMatch: other.revision,
+        body: { employeeId: intern.id },
+      }),
+    );
+    const template = await ok<{ id: string }>(
+      await hr('esign/templates', {
+        code: uniqueSuffix(),
+        name: '合成批量模板',
+        body: '合成签署正文',
+      }),
+      201,
+    );
+    for (const source of [accepted, await w.accepted(await w.get(other.id))]) {
+      const { taskId } = await ok<{ taskId: string }>(
+        await account('offers/' + source.id + '/esign-tasks', { templateIds: [template.id] }, source.revision),
+        201,
+      );
+      const signing = await tasks.read(taskId);
+      expect(signing).toMatchObject({ status: 'signing', initiatorUserId: x.id, employeeId: intern.id });
+      pair.push({ signing, source });
+    }
+  }
   if (mode === 'switch' || mode === 'empty') {
     const current = await ok<{ revision: number }>(await w.employment('GET', '/employees/' + intern.id));
     const date = new Date(OF_NOW);
@@ -120,7 +148,7 @@ async function fixture(mode: 'switch' | 'reuse' | 'unlinked' | 'empty' | 'record
       0,
       key,
     );
-  return { db, w, tenantId, intern, task, tasks, action, sync, codes, x, accepted };
+  return { db, w, tenantId, intern, task, tasks, action, sync, codes, x, accepted, pair, caller };
 }
 
 describe.skipIf(testDbMode() !== 'pg')('DEC-1488 签署任务与账号', () => {
@@ -272,6 +300,99 @@ describe.skipIf(testDbMode() !== 'pg')('C8 电子签记录并发冲突', () => {
       expect(await receipts()).toHaveLength(1);
       expect((await tasks.read(id)).status).toBe(name === 'revoke' ? 'revoked' : 'signing');
       expect(await tasks.notices(id)).toHaveLength(before.length + (name === 'revoke' ? 2 : 1));
+    });
+  }
+});
+
+describe.skipIf(testDbMode() !== 'pg')('DEC-1488 P2-1 批量通知与换人同步', () => {
+  for (const action of ['revoke', 'remind'] as const) {
+    it.each([true, false])(action + ' 同步先到=%s', async (syncFirst) => {
+      const { db, w, tenantId, tasks, pair, x, caller, codes, intern } = await fixture('empty', true);
+      // 两份真实 Offer 都能换人，选择任务编号靠后的那份同步。
+      pair.sort((a, b) => a.signing.id.localeCompare(b.signing.id));
+      const first = pair[0]!.signing;
+      const { signing: s1, source } = pair[1]!;
+      await ok(await tasks.sign(first, first.employeeSignerUserId!));
+      const s0 = await tasks.read(first.id);
+      expect(s0).toMatchObject({ status: 'signing', currentNode: 'enterprise', initiatorUserId: x.id });
+      const other = await newUser(db);
+      await member(db, tenantId, other.id);
+      const operator = await caller(other.id);
+      const hr = await caller(w.user.id);
+      const sync = () => hr('offers/' + source.id + '/sync', {}, source.revision);
+      const batch = () =>
+        operator('esign/records/' + action, {
+          items: [s1, s0].map(({ id, revision }) => ({ id, revision })),
+        });
+      const held = signal();
+      const resume = signal();
+      if (syncFirst) {
+        const provision = binding.provisionEmployeeUser;
+        vi.spyOn(binding, 'provisionEmployeeUser').mockImplementation(async (...args) => {
+          held.resolve();
+          await resume.promise;
+          return provision(...args);
+        });
+      } else {
+        const notify = notifications.notifyMessage;
+        vi.spyOn(notifications, 'notifyMessage').mockImplementation(async (...args) => {
+          await notify(...args);
+          const [, , target, notice] = args;
+          if ('businessId' in target && target.businessId === s0.id && notice.recipientUserId === x.id) {
+            held.resolve();
+            await resume.promise;
+          }
+        });
+      }
+      await withRelease(resume.resolve, async ({ track }) => {
+        const one = track(syncFirst ? sync() : batch());
+        expect(await Promise.race([held.promise, one])).toBeUndefined();
+        const two = track(syncFirst ? batch() : sync());
+        expect(await settledOrBlocked(db, two, 1)).toBe('blocked');
+        resume.resolve();
+        const [synced, acted] = await Promise.all(syncFirst ? [one, two] : [two, one]);
+        expect(codes).toEqual([]);
+        expect(await ok(synced)).toMatchObject({ syncStatus: 'success', hasPendingEntry: true });
+        const entry = await w.entryOf(await w.read(source.id));
+        expect(entry.employeeId).not.toBe(intern.id);
+        expect(
+          await tasks.query(sql`SELECT user_id FROM permission_user_person_links
+          WHERE employee_id=${entry.employeeId}::uuid`),
+        ).toEqual([{ user_id: x.id }]);
+        expect(await ok(acted)).toEqual({
+          items: [
+            syncFirst ? { id: s1.id, ok: false, code: 'REVISION_CONFLICT' } : { id: s1.id, ok: true },
+            { id: s0.id, ok: true },
+          ],
+        });
+        expect((await tasks.notices(s0.id)).filter((n) => n.recipient === x.id)).toHaveLength(1);
+        expect((await tasks.read(s1.id)).revokeCause).toBe(
+          !syncFirst && action === 'revoke' ? 'manual' : 'source_changed',
+        );
+      });
+    });
+  }
+});
+
+describe('DEC-1488 P2-3 签署命令与独立投影', () => {
+  for (const name of ['remind', 'revoke'] as const) {
+    it.each([true, false])(name + ' 投影 40P01，重放=%s', async (replay) => {
+      const { action, tasks, codes } = await fixture('records');
+      const key = uniqueSuffix();
+      if (replay) await ok(await action(name, key));
+      vi.spyOn(records, 'trimReceipts').mockImplementationOnce(async (tx) => {
+        await tx.execute(sql`DO $$ BEGIN RAISE deadlock_detected; END $$`);
+        throw new Error('PG 未按预期拒绝投影');
+      });
+      const response = await action(name, key);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        error: { code: 'CONFLICT', details: { reason: 'ESIGN_CONCURRENT_CONFLICT' } },
+      });
+      expect(codes).toContain('40P01');
+      expect(await tasks.query(sql`SELECT 1 FROM command_ledger WHERE command_id=${key}`)).toHaveLength(1);
+      expect(await tasks.query(sql`SELECT outcome FROM audit_command_failures WHERE command_id=${key}`)).toEqual([]);
+      await ok(await action(name, key));
     });
   }
 });

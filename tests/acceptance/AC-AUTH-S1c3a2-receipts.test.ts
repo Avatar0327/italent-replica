@@ -3,6 +3,8 @@ import { type Db, sql, withPlatform, withTenant } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as commands from '../../apps/api/src/commands.js';
+import * as sessions from '../../apps/api/src/modules/auth/session-resolver.js';
+import { settledOrBlocked, withRelease } from './support/pg-interleave.js';
 import { SYSTEM_USER_ID, auditActor } from '../../apps/api/src/system-actor.js';
 import * as handovers from '../../apps/api/src/modules/employment/exit-handover-launch.js';
 import * as integrations from '../../apps/api/src/modules/onboarding/integration-commands.js';
@@ -247,6 +249,111 @@ describe.skipIf(testDbMode() !== 'pg')('C3/C4 总回执与独立投影', () => {
         SELECT 1 FROM audit_command_failures WHERE command_id=${key} AND outcome='unknown'`),
       );
       expect(rowsOf(unknown)).toEqual([]);
+    });
+  }
+});
+
+describe.skipIf(testDbMode() !== 'pg')('DEC-1476 C1/C2 持锁披露与登出竞争', () => {
+  it.each(['IDEMPOTENCY_CONFLICT', 'COMMAND_VOIDED'])('%s 抛出后、事务回滚前登出必须等锁', async (code) => {
+    const { db } = database();
+    const { actor, command, requestHash } = await ledger(db, code);
+    const { id: sessionId, token } = await plantSession(db, actor.userId, { createdAt: now.getTime() });
+    const ctx = {
+      ...actor,
+      session: { sessionId, userId: actor.userId, epoch: '0', lockNow: () => now.toISOString() },
+    };
+    const observed: Db = Object.create(db);
+    let held!: () => void;
+    let resume!: () => void;
+    const rejected = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    // 在真实事务回调内截住出口抛出的 409，不依赖被测代码调用哪种复核函数。
+    observed.transaction = (fn, config) =>
+      db.transaction(async (tx) => {
+        try {
+          return await fn(tx);
+        } catch (error) {
+          expect(error).toMatchObject({ status: 409, code });
+          held();
+          await release;
+          throw error;
+        }
+      }, config);
+    await withRelease(resume, async ({ track }) => {
+      const receipt = track(
+        commands.replayAfterFailure(
+          observed,
+          actor.tenantId,
+          { ctx, commandId: command.id, requestHash },
+          new Error('败者'),
+        ),
+      );
+      await Promise.race([rejected, receipt]);
+      const other = track(logout(db, token));
+      expect(await settledOrBlocked(db, other, 1)).toBe('blocked');
+      resume();
+      await expect(receipt).rejects.toMatchObject({ status: 409, code });
+      await other;
+    });
+  });
+});
+
+describe.skipIf(testDbMode() !== 'pg')('DEC-1476 P2-3 总回执失败审计边界', () => {
+  for (const setup of [handover, preparation, integration]) {
+    it.each(['提交前', '首次投影', '重放投影', '投影断连'])(setup.name + ' %s', async (stage) => {
+      const { db } = database();
+      const { tenant, user, at, path, body, status } = await setup(db);
+      const key = cmd().commandId;
+      const clock = { now: at.getTime() };
+      const { app, name } = await sessionApp(db, { clock });
+      const { token } = await plantSession(db, user, { createdAt: clock.now });
+      const send = () =>
+        app.request(path, {
+          method: 'POST',
+          headers: {
+            ...SAME_ORIGIN,
+            cookie: name + '=' + token,
+            'x-tenant-id': tenant,
+            'content-type': 'application/json',
+            'if-match': '"0"',
+            'idempotency-key': key,
+          },
+          body: JSON.stringify(body),
+        });
+      if (stage === '重放投影') expect((await send()).status).toBe(status);
+      const run = commands.runCommand;
+      const project = vi.spyOn(commands, 'projectBatchReceipt');
+      const check = sessions.recheckTenant;
+      vi.spyOn(commands, 'runCommand').mockImplementation(async (conn, ctx, command) => {
+        if (stage === '提交前' && command.id === key) await logout(db, token, at);
+        return run(conn, ctx, command);
+      });
+      vi.spyOn(sessions, 'recheckTenant').mockImplementation(async (...args) => {
+        await check(...args);
+        if (!project.mock.calls.length) return;
+        if (stage === '投影断连') throw Object.assign(new Error('模拟投影断连'), { code: 'ECONNRESET' });
+        await logout(db, token, at);
+      });
+      const res = await send();
+      const lost = stage === '投影断连';
+      const before = stage === '提交前';
+      expect(res.status).toBe(lost ? 503 : 401);
+      expect(await res.json()).toMatchObject({
+        error: lost ? { details: { reason: 'RESULT_UNKNOWN', commandId: key } } : { code: 'UNAUTHENTICATED' },
+      });
+      expect(project).toHaveBeenCalledTimes(before ? 0 : 1);
+      const read = (query: ReturnType<typeof sql>) =>
+        withTenant(db, tenant, async (tx) => rowsOf(await tx.execute(query)));
+      const saved = await read(sql`SELECT response_status FROM command_ledger WHERE command_id=${key}`);
+      expect(saved).toEqual(before ? [] : [{ response_status: status }]);
+      const failures = await read(sql`SELECT outcome FROM audit_command_failures WHERE command_id=${key}`);
+      if (before) expect(failures).toContainEqual({ outcome: 'business_failed' });
+      else if (lost) expect(failures).toEqual([{ outcome: 'unknown' }]);
+      else expect(failures).toEqual([]);
     });
   }
 });
