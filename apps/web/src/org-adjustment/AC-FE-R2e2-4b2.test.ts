@@ -616,7 +616,7 @@ it('R1 P2-2 409 核对区显示原值、最新、我的引用名称，裁剪后�
   expect(cells('orgId')).toEqual([
     '所属组织',
     expect.stringContaining('原组织'),
-    expect.stringContaining('本单组织'),
+    expect.stringContaining('他人组织2'),
     expect.stringContaining('原组织'),
   ]);
   expect(cells('postId')).toEqual([
@@ -660,4 +660,15 @@ it('R1 P2-3 保存成功重挂前不能操作，第三版内容和写版本一�
   await change('职位名称', '再次改名');
   await click('保存');
   expect(writes[1]).toEqual([endpoint + '/change', 'PATCH', '3', { name: '再次改名' }]);
+});
+
+it('R1 P2-2 本单所属组织不在候选时提示无权查看，改名仍保留原引用', async () => {
+  added = { orgId: { itemRef: oldOrg } };
+  await open();
+  await edit('add');
+  expect(organization().selectedOptions[0]?.textContent).toBe(hiddenLabel);
+  expect(organization().value).toBe(oldOrg);
+  await change('职位名称', '改名保留组织');
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/add', 'PATCH', '1', { name: '改名保留组织' }]]);
 });
