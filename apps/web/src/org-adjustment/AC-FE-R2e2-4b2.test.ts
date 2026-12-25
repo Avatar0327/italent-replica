@@ -520,7 +520,9 @@ it.each(['新建下级组织', '删除'])('R1 P2-1 %s 弹窗开过又关闭，�
   await click(action);
   await act(async () => modal()!.querySelector<HTMLButtonElement>('.ant-modal-close')!.click());
   await release();
-  expect(modal()).toBeNull();
+  // 删除确认框有离场动画，直接检查是否出现了编辑表单。
+  expect(document.querySelector('.ant-modal form')).toBeNull();
+  expect(document.querySelector('.ant-modal:not(.ant-zoom-leave)')).toBeNull();
   expect(writes).toEqual([]);
 });
 
