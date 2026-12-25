@@ -476,3 +476,18 @@ it('AC-OA-39 V9 原兼职换到可见部门后仍复核首次原部门的组织�
   w.access.employment = onlyPeople(w.a, employeeId);
   await replayMissing(await replay());
 });
+
+it('AC-OA-39 V4 直接给不存在的部门或职位 ID 也在写入前统一拒绝', async () => {
+  const { add, send, state } = await setup();
+  const before = await state();
+  const results = [];
+  for (const code of [pos, dept]) {
+    const res = await send({ [code]: [cell(add.id, randomUUID())] });
+    results.push([res.status, await res.text()]);
+  }
+  expect(results).toEqual([
+    [400, notFound],
+    [400, notFound],
+  ]);
+  expect(await state()).toEqual(before);
+});
