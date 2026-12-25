@@ -16,7 +16,7 @@ import type { InstanceView } from './AC-APV-support.js';
 import { estWorld } from './AC-OA-11e-support.js';
 import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
 import { ALL, BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
-import { newOrg, rename } from './AC-OA-items-support.js';
+import { newOrg, rename, stop } from './AC-OA-items-support.js';
 import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 
@@ -248,7 +248,7 @@ it('AC-OA-08 V7 新生效日决定转移和结束的边界，缩范围整次回�
   expect((await state()).rows.slice(1).map((r) => r.endDate)).toEqual([cutoff, cutoff]);
 });
 
-type Reference = 'unrelated' | 'org' | 'position';
+type Reference = 'unrelated' | 'org' | 'position' | 'positionViaOrg' | 'stop';
 async function mixed(extraFields: string[] = [], reference?: Reference) {
   const editableFields = [
     ...extraFields,
@@ -262,10 +262,13 @@ async function mixed(extraFields: string[] = [], reference?: Reference) {
   const { id, effectiveDate } = w.view;
   const org = (await w.item(id, newOrg(w.a))).items[0]!.id;
   const existing = (await w.item(id, rename(w.b))).items[0]!.id;
-  const other = reference && (await w.item(id, newOrg(w.sub))).items[0]!.id;
+  const otherInput = () =>
+    reference === 'stop' ? stop(w.sub, { transferTo: { itemId: org }, batchTransfer: true }) : newOrg(w.sub);
+  const other = reference && (await w.item(id, otherInput())).items[0]!.id;
+  const owner = reference === 'positionViaOrg' ? { orgItemId: org } : { orgId: w.src };
   const res = await w.call('POST', `${BASE}/${id}/position-items`, {
     ifMatch: await w.revisionOf(id),
-    body: { adjustType: 1, name: '合成职位', postId: w.post.id, orgId: w.src },
+    body: { adjustType: 1, name: '合成职位', postId: w.post.id, ...owner },
   });
   await status(res, 201);
   const position = ((await res.json()) as { items: { id: string }[] }).items[0]!.id;
@@ -290,7 +293,7 @@ async function mixed(extraFields: string[] = [], reference?: Reference) {
         operation: 1,
         employeeId,
         ...(reference === 'org' ? { departmentItemId: org } : { departmentId: w.a }),
-        ...(reference === 'position' && { positionItemId: position }),
+        ...((reference === 'position' || reference === 'positionViaOrg') && { positionItemId: position }),
       },
     }),
   );
@@ -722,8 +725,8 @@ it.each(['effectiveDate', 'approvalSubjectOrgId'])('DEC-1510 P3 第二条回执 
 
 const positionOrg = 'positionItems.orgId';
 
-async function previewBatch(reference: Reference, revoked = false) {
-  const batch = await mixed([parentColumn, positionOrg], reference);
+async function previewBatch(reference: Reference, revoked = false, extraFields: string[] = []) {
+  const batch = await mixed([parentColumn, positionOrg, ...extraFields], reference);
   const { w, pt, effectiveDate, snapshot, edit, other } = batch;
   const state = async () => ({
     head: await w.stored(w.view.id),
@@ -797,4 +800,37 @@ it('DEC-1520 组织上级和职位所属组织都可改为可见的本单新增�
   const fields = { ...change, [parentColumn]: [parent], [positionOrg]: [cell(position, { itemRef: x })] };
   await status(await edit(fields));
   expect((await snapshot()).values).toMatchObject({ ...fields, [parentColumn]: expect.arrayContaining([parent]) });
+});
+
+const transferTarget = 'orgItems.transferToOrgId';
+
+for (const revoked of [false, true]) {
+  const button = revoked ? '已撤按钮' : '保留按钮';
+  it.each(['org', 'positionViaOrg'] as const)(
+    `DEC-1524 ${button}，兼职经 %s 引用组织，转移目标隐藏与缺失逐字相同`,
+    async (reference) => {
+      const { w, org, x, reply } = await previewBatch(reference, revoked, [transferTarget]);
+      const send = (id: string) =>
+        reply({
+          [transferTarget]: [cell(org, { itemRef: id })],
+          [parentColumn]: [cell(id, w.a)],
+        });
+      const hidden = await send(x);
+      const absent = await send(randomUUID());
+      expect([hidden, absent]).toEqual([
+        [400, notFound],
+        [400, notFound],
+      ]);
+    },
+  );
+}
+
+it('DEC-1524 同批原样提交停用行的可见转移目标并保存兼职结束日', async () => {
+  const { w, org, other, pt, effectiveDate, edit, snapshot } = await mixed([transferTarget], 'stop');
+  w.access.org = only(w.a, w.b, w.src, w.sub, w.view.approvalSubjectOrgId);
+  const target = { [transferTarget]: [cell(other!, { itemRef: org })] };
+  expect((await snapshot()).values).toMatchObject(target);
+  const fields = { ...target, [end]: [cell(pt, addDays(effectiveDate, 2))] };
+  await status(await edit(fields));
+  expect((await snapshot()).values).toMatchObject(fields);
 });
