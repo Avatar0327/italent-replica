@@ -26,7 +26,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function setup(kind: ImportKind = 'assignment', overwrite = true) {
+async function setup(kind: ImportKind = 'assignment', overwrite = true, hardOnly = false) {
   const db = database().db;
   const { ctx, id, peer, other } = await batchWorld(db, kind);
   const { tenantId, userId, kinds } = ctx;
@@ -73,8 +73,8 @@ async function setup(kind: ImportKind = 'assignment', overwrite = true) {
     run((tx) => tx.update(exitImportBatches).set(changes).where(eq(exitImportBatches.id, id)));
   await batch({
     status: 'prechecked',
-    total: 4,
-    conflictCount: 2,
+    total: hardOnly ? 1 : 4,
+    conflictCount: hardOnly ? 0 : 2,
     precheckExpiresAt: new Date(clock().getTime() + 60000),
   });
   const key = { tenantId, batchId: id, sheet: '任职' };
@@ -83,8 +83,17 @@ async function setup(kind: ImportKind = 'assignment', overwrite = true) {
       tx
         .insert(importRowResults)
         .values([
-          ...targets.map((targetId, i) => ({ ...key, rowNo: i + 1, conflictKind: 'ASSIGNMENT_EXISTS', targetId })),
-          { ...key, rowNo: 3 },
+          ...(hardOnly
+            ? []
+            : [
+                ...targets.map((targetId, i) => ({
+                  ...key,
+                  rowNo: i + 1,
+                  conflictKind: 'ASSIGNMENT_EXISTS',
+                  targetId,
+                })),
+                { ...key, rowNo: 3 },
+              ]),
           { ...key, rowNo: 4, status: 'failed', errors: [{ column: null, reason: 'REF_NOT_FOUND' }] },
         ]),
     );
@@ -231,6 +240,7 @@ it('V4 修改反复勾选，每次加一，只填未决，旧版本拒绝', asyn
   const first = await x.send('decisions', { revision: 1, decisions: [pick(1), pick(2)] });
   expect(await first.json()).toEqual({ batchId: x.id, status: 'prechecked', revision: 2 });
   for (const op of ops) await error(await x.send(op, op === 'decisions' ? fill() : execute), 409, 'REVISION_CONFLICT');
+  await error(await x.send('decisions', { revision: 1, decisions: [pick(1), pick(1)] }), 400, 'VALIDATION_FAILED');
   const second = await x.send('decisions', { ...fill('overwrite', 2), decisions: [pick(1, 'overwrite')] });
   expect(await second.json()).toEqual({ batchId: x.id, status: 'prechecked', revision: 3 });
   expect((await x.state()).rows.map((row) => row.decision)).toEqual(['overwrite', 'skip', null, null]);
@@ -260,14 +270,10 @@ it('V5 B-04 过期后两种操作均无改动', async () => {
 });
 
 it('V6 未决冲突阻断且不披露行号和条数，只有硬错误可提交', async () => {
-  const x = await setup();
-  const body = await error(await x.send('execute', execute), 409, 'DECISIONS_INCOMPLETE');
+  const pending = await setup();
+  const body = await error(await pending.send('execute', execute), 409, 'DECISIONS_INCOMPLETE');
   expect(body).toEqual({ error: { code: 'DECISIONS_INCOMPLETE', message: '仍有未决冲突行' } });
-  await x.run((tx) =>
-    tx.execute(sql`DELETE FROM import_row_results WHERE tenant_id=${x.tenantId}
-    AND batch_id=${x.id} AND status='pending'`),
-  );
-  await x.batch({ total: 1, conflictCount: 0 });
+  const x = await setup('assignment', true, true);
   expect((await x.send('execute', execute)).status).toBe(202);
   await worker.exitImportIdle(x.db);
   expect((await x.state()).head).toMatchObject({ status: 'completed', errorCount: 1 });
@@ -445,7 +451,8 @@ it('V14 服务入口只建一份登记并交给路由、定时生效入口', () 
 });
 
 it('V14 即时唤醒丢失时，定时生效入口用同一份登记领走批次', async () => {
-  const x = await setup();
+  // 定时器扫描所有租户，单独用 onboard 隔开 V10/V13 刻意不唤醒的 assignment 批次。
+  const x = await setup('onboard');
   wake().mockImplementation(() => {});
   expect((await x.send('decisions', fill())).status).toBe(200);
   expect((await x.send('execute', { revision: 2 })).status).toBe(202);
