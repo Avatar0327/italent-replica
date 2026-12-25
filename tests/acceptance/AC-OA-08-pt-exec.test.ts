@@ -34,7 +34,7 @@ import { employmentTypeId, installProbationSeeds } from './AC-EMP-support.js';
 import { ALL, only, ORG } from './AC-OA-head-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { requestWorld } from './AC-PT-request-support.js';
-import { seedAdjustment, seedItem, tableRows } from './support/org-adjustment-execution.js';
+import { executionAudits, seedAdjustment, seedItem, tableRows } from './support/org-adjustment-execution.js';
 import { settledOrBlocked, withHeldLock } from './support/pg-interleave.js';
 import { uniqueSuffix } from './support/unique.js';
 
@@ -443,6 +443,18 @@ it('AC-OA-08 V7 沿用人员类别已停用，新增失败回滚原期限、在�
   await f.run((tx) => tx.execute(sql`UPDATE employment_types SET enabled=false WHERE id=${employmentType}`));
   const before = await f.mark();
   const pending = f.pending(await f.instance(request.id));
+  const delivery = () =>
+    f.run(async (tx) => ({
+      notices: resultRows(
+        await tx.execute(sql`SELECT * FROM approval_notifications
+        WHERE tenant_id=${f.tenant.id} ORDER BY id`),
+      ),
+      outbox: resultRows(
+        await tx.execute(sql`SELECT * FROM employment_outbox
+        WHERE tenant_id=${f.tenant.id} AND event_type LIKE 'employment.part_time.%' ORDER BY id`),
+      ),
+    }));
+  const sent = await delivery();
   await f.runItems();
   expect(await f.rows()).toMatchObject([
     { ...failed('EMPLOYMENT_TYPE_DISABLED'), executionMessage: '人员类别不存在或已停用' },
@@ -450,6 +462,7 @@ it('AC-OA-08 V7 沿用人员类别已停用，新增失败回滚原期限、在�
   expect(await f.terms(record)).toMatchObject([{ end_date: until }]);
   expect((await f.load(request.id)).state).toBe('in_review');
   expect(f.pending(await f.instance(request.id))).toEqual(pending);
+  expect(await delivery()).toEqual(sent);
   expect(await f.mark()).toEqual(before);
 });
 
@@ -642,4 +655,101 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('AC-OA-08 V11 真 PG 双连接�
       expect(stats[0]!.deadlocks).toBe(0);
     });
   }
+});
+
+it.each(['新增', '转移', '未引用'])('AC-OA-08 R1 职位搬迁核对同单兼职引用：%s', async (scenario) => {
+  const f = await fixture('move-position');
+  const positionId = await f.job('positions', { orgId: f.target, postId: await f.job('posts') });
+  const position = () => f.run((tx) => jobs.loadJobObject(tx, f.tenant.id, 'positions', positionId, E));
+  const base = await position();
+  const referenced = scenario !== '未引用';
+  if (scenario === '转移') await f.move(await f.record(), positionId);
+  else await f.row({ operation: 1, departmentId: f.target, positionId: referenced ? positionId : undefined });
+  await f.run((tx) =>
+    tx.insert(orgAdjustmentPositionItems).values({
+      ...f.keys,
+      seq: 1,
+      adjustType: 2,
+      targetPositionId: positionId,
+      baseVersionId: base!.versionId,
+      orgId: f.staff,
+    }),
+  );
+  await f.schedule();
+  await f.execute({ executors: { ...transferExecutors(allowed), part_time: await f.executor() } });
+  const rows = await f.rows();
+  expect(rows).toMatchObject([success]);
+  expect(await f.read(rows[0]!.createdRecordId!)).toMatchObject({
+    fields: { departmentId: f.target, positionId: referenced ? positionId : null },
+  });
+  const results = await tableRows(f.db, f.tenant.id, 'org_adjustment_position_items', f.id);
+  expect(results).toMatchObject([
+    {
+      execution_result: referenced ? 2 : 1,
+      execution_reason: referenced ? 'ORG_ADJUSTMENT_POSITION_STILL_REFERENCED' : null,
+    },
+  ]);
+  expect((await position())?.orgId).toBe(referenced ? f.target : f.staff);
+});
+
+it.each(['expatriate', 'secondment'] as const)('AC-OA-08 R1 当天执行次日生效的 %s 转移', async (serviceType) => {
+  const tomorrow = addDays(E, 1);
+  const f = await fixture('early', tomorrow);
+  const original = await f.record({ serviceType });
+  await f.move(original);
+  await f.schedule();
+  await f.runItems();
+  const rows = await f.rows();
+  expect(rows).toMatchObject([success]);
+  expect(await f.read(original)).toMatchObject({ serviceType, endDate: E, fields: { departmentId: f.side } });
+  expect(await f.read(rows[0]!.createdRecordId!)).toMatchObject({
+    serviceType,
+    effectiveDate: tomorrow,
+    endDate: until,
+    fields: { departmentId: f.target },
+  });
+});
+
+it.each(['另一条借调', '在审新增借调申请'])('AC-OA-08 R1 提前转移外派仍受%s阻挡', async (conflict) => {
+  const f = await fixture('exclusive', addDays(E, 1));
+  // 先造冲突方，再用可信夹具放入待转移记录，避免普通新增提前拒绝造数。
+  if (conflict === '另一条借调') await f.record({ serviceType: 'secondment' });
+  else {
+    const request = await f.create({ serviceType: 'secondment', startDate: E });
+    await f.send(request.id, 1);
+    expect((await f.load(request.id)).state).toBe('in_review');
+  }
+  const original = await f.seedRecord({ serviceType: 'expatriate', startDate: cutoff, endDate: until });
+  await f.move(original);
+  await f.schedule();
+  const before = await f.mark();
+  await f.runItems();
+  expect(await f.rows()).toMatchObject([failed('PART_TIME_EXCLUSIVE_TYPE_EXISTS')]);
+  expect(await f.terms(original)).toMatchObject([{ end_date: until }]);
+  expect(await f.mark()).toEqual(before);
+});
+
+it.each(['BASELINE_CHANGED', 'SCOPE_CHANGED'])('AC-OA-08 R1 排期后原兼职换部门：%s', async (reason) => {
+  const f = await fixture('scope');
+  const original = await f.record();
+  await f.move(original);
+  await f.schedule();
+  if (reason === 'BASELINE_CHANGED') {
+    await f.run((tx) => editPartTime(tx, f.context(1, f.approvers.pHead.userId), original, { departmentId: f.staff }));
+  } else {
+    // 只追加部门快照，保留业务头 revision，单独验证超出获批范围的分支。
+    await f.moveSnapshot(original, f.staff);
+  }
+  const current = await f.read(original);
+  expect(current).toMatchObject({
+    revision: reason === 'BASELINE_CHANGED' ? 2 : 1,
+    fields: { departmentId: f.staff },
+  });
+  const before = await f.mark();
+  await f.runItems();
+  expect(await f.rows()).toMatchObject([failed(reason)]);
+  const audits = await executionAudits(f.db, f.tenant.id, f.id);
+  expect(audits.find((entry) => entry.action === 'org-adjustment.execution.started')?.after.pausedOrgIds).toEqual([]);
+  expect(await f.read(original)).toEqual(current);
+  expect(await f.mark()).toEqual(before);
 });
