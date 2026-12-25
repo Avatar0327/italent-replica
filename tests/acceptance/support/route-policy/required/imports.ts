@@ -127,7 +127,68 @@ function historyObligations(): Obligation[] {
   ];
 }
 
+function overwriteObligations(): Obligation[] {
+  const path = batches + '/:id/overwrites';
+  const anchor = "await requireImportBatch(tx, ctx, id, 'overwrites')";
+  const route = source + '/import-routes.ts#route:GET ' + path;
+  const unit = source + '/import-overwrites.ts#overwritePage';
+  const call: Evidence = { role: 'call', unit: route, anchor };
+  const facts = ['or:imports.overwriteReader'];
+  const disclosure: Evidence[] = [
+    { role: 'impl', unit: route, anchor: 'const bound = tenantDepsInTransaction(deps, tx)' },
+    { role: 'impl', unit: route, anchor: 'const viewer = await auditViewer(bound, ctx)' },
+    { role: 'scope', unit, anchor: 'eq(links.batchId, id), viewer.dataChanges' },
+    { role: 'scope', unit, anchor: "await auth.scopePredicate({ id: targetId, access: 'read' })" },
+    { role: 'impl', unit, anchor: 'await viewer.redact(tx, [event])' },
+    { role: 'impl', unit, anchor: 'viewer.fieldsOf(row.objectType, row.action, row.linkagePaths, row)' },
+    { role: 'impl', unit, anchor: 'visibleChanges(changes, allowed)' },
+  ];
+  // 与 rows 共用 requireImportBatch 内的类型分支，但不经过整行投影。
+  const checks = readObligations(path, anchor).map((check) => ({
+    ...check,
+    at: check.at.filter((entry) => entry.unit !== projection),
+  }));
+  return [
+    { ...checks[0]!, or: 'reader:submitter', facts, at: [...checks[0]!.at, ...disclosure] },
+    {
+      perm: 'admin:audit_log',
+      or: 'reader:audit',
+      facts: [...facts, 'admin:admin.*'],
+      need: { scope: 'list', predicate: 'audit.visibility' },
+      at: [
+        call,
+        ...disclosure,
+        {
+          role: 'impl',
+          unit: access,
+          anchor: "op === 'overwrites' && (await authorize({ ...ctx, action: 'admin.audit_log' }))",
+        },
+      ],
+    },
+    {
+      perm: 'guard:imports.kind',
+      at: [
+        call,
+        { role: 'scope', unit: route, anchor: "if (kind === 'exit' || !registered(ctx, kind))" },
+        {
+          role: 'scope',
+          unit: access,
+          anchor: 'await kinds.get(kind).canReadTenantResults?.(tx, { ...ctx, authorize })',
+        },
+        {
+          role: 'impl',
+          unit: access,
+          anchor: 'await kinds.get(kind).authorize({ tx, tenantId, submittedBy, batchId })',
+        },
+        { role: 'scope', unit, anchor: "await importAuthority(tx, ctx, object, 'view')" },
+      ],
+    },
+    ...checks.slice(2),
+  ];
+}
+
 export const IMPORTS: RequiredTable = {
+  'GET /api/tenant/imports/batches/:id/overwrites': overwriteObligations(),
   'GET /api/tenant/imports/batches': historyObligations(),
   'GET /api/tenant/imports/batches/:id/rows': readObligations(
     batches + '/:id/rows',

@@ -4961,9 +4961,22 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/import-authority.ts#importAuthority': [
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
   ],
+  'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': [
+    'apps/api/src/audit/query.ts#notBefore',
+    'apps/api/src/audit/query.ts#paginate',
+    'apps/api/src/audit/query.ts#tenantRetention',
+    'apps/api/src/audit/routes.ts#eventColumns',
+    'apps/api/src/audit/visibility.ts#visibleChanges',
+    'apps/api/src/modules/employment/import-authority.ts#importAuthority',
+    'apps/api/src/modules/employment/import-projection.ts#isOverwrite',
+    'packages/domain/src/audit/changes.ts#diffAuditFields',
+    'packages/domain/src/audit/retention.ts#auditQueryWindow',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
   'apps/api/src/modules/employment/import-projection.ts#gateVisible': [
     'apps/api/src/modules/employment/import-reasons.ts#sources',
   ],
+  'apps/api/src/modules/employment/import-projection.ts#isOverwrite': ['#writtenThisBatch'],
   'apps/api/src/modules/employment/import-projection.ts#projectExit': [
     'apps/api/src/modules/analytics/stat-xlsx.ts#clean',
     'apps/api/src/modules/employment/exit-import-file.ts#errorCell',
@@ -4975,9 +4988,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-projection.ts#projectFacts': [
     '#failure',
+    '#isOverwrite',
     '#projectRowResult',
     '#rollback',
-    '#writtenThisBatch',
   ],
   'apps/api/src/modules/employment/import-projection.ts#projectImportResults': [
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
@@ -5016,6 +5029,15 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
   ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': ['#history'],
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/overwrites': [
+    'apps/api/src/audit/query.ts#cursorOf',
+    'apps/api/src/audit/query.ts#pageLimit',
+    'apps/api/src/audit/visibility.ts#auditViewer',
+    'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
+    'apps/api/src/modules/employment/import-overwrites.ts#overwritePage',
+    '#registered',
+    'apps/api/src/modules/permission/module-access.ts#tenantDepsInTransaction',
+  ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': [
     'apps/api/src/modules/employment/exit-import-history.ts#historyPage',
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',

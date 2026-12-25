@@ -9,6 +9,7 @@ import type { ImportKindHandler } from '../../apps/api/src/modules/employment/im
 import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { ImportAuthorities } from '../../apps/api/src/modules/employment/import-authority.js';
 import { purgeExpiredImports } from '../../apps/api/src/modules/employment/exit-import-worker.js';
+import { resolveDataScope } from '../../apps/api/src/modules/permission/scope-resolver.js';
 import { batchWorld, fakeKind } from './AC-IMP-FW-S27-support.js';
 import { importWorld, TODAY } from './AC-DM-30-support.js';
 import {
@@ -563,4 +564,52 @@ it('P2-7 DEC-1479② 同批离职原因逐行等于 XML 1.0 解析的错误文�
     expect(reason).toContain('【' + value + '】');
     expect.soft(result.items[i], 'A' + rowNo).toEqual({ rowNo, reason });
   });
+});
+
+it('AC-IMP-FW V18 离职提交人负责 201 个启用组织，范围超限时单批同形拒绝且列表排除', async () => {
+  const { db } = database();
+  const x = await importWorld(db, 'fw-scope-limit');
+  const { tenantId } = x;
+  const op = await importOperator(x);
+  const { userId } = op;
+  const submitted = await op.submit([x.row(1, 'missing-dept')]);
+  expect(submitted.status).toBe(202);
+  const { batchId } = (await submitted.json()) as { batchId: string };
+  await x.settle();
+  const api = tenantApi(db, { authorize: undefined, clock });
+  const get = (path = '') => api.request('GET', base + path, { user: userId, tenant: tenantId });
+  expect((await get('/' + batchId + '/rows')).status).toBe(200);
+  expect(await ok(await get())).toMatchObject({ total: 1, items: [{ id: batchId }] });
+
+  const person = await x.session.employee('合成负责人');
+  await op.revokeScope(EMPLOYEE_OBJECT_CODE);
+  await x.q(sql`INSERT INTO permission_user_person_links(tenant_id, user_id, employee_id)
+    VALUES (${tenantId}, ${userId}, ${person.id})`);
+  await x.q(sql`WITH orgs AS (
+      INSERT INTO org_objects(id, tenant_id)
+      SELECT gen_random_uuid(), ${tenantId} FROM generate_series(1, 201) RETURNING id)
+    INSERT INTO org_versions(id, tenant_id, org_id, version_no, start_date, enabled, code, name, full_name,
+      person_in_charge_id)
+    SELECT gen_random_uuid(), ${tenantId}, id, 1, ${TODAY}::date, true, 'FW_' || id, '合成组织', '合成组织',
+      ${person.id} FROM orgs`);
+  await x.q(sql`WITH policy AS (
+      INSERT INTO permission_scope_policies(tenant_id, app_code, object_code, target_kind, target_code)
+      VALUES (${tenantId}, 'TenantBase', ${EMPLOYEE_OBJECT_CODE}, 'entity', ${EMPLOYEE_OBJECT_CODE}) RETURNING id)
+    INSERT INTO permission_scope_policy_rules(tenant_id, policy_id, dimension, role_code)
+    SELECT ${tenantId}, id, 'organization', 'head' FROM policy`);
+
+  // 确认实际走到范围根节点上限，防止因提前失去按钮权限而误绿。
+  await expect(
+    withTenant(db, tenantId, (tx) =>
+      resolveDataScope(tx, { tenantId, userId, appCode: 'TenantBase', objectCode: EMPLOYEE_OBJECT_CODE, asOf: TODAY }),
+    ),
+  ).rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE', status: 413 });
+  for (const suffix of ['/overwrites', '/rows']) {
+    const unknown = await get('/' + randomUUID() + suffix);
+    const response = await get('/' + batchId + suffix);
+    expect(unknown.status).toBe(404);
+    expect.soft(response.status, suffix).toBe(404);
+    expect.soft(await response.text(), suffix).toBe(await unknown.text());
+  }
+  expect(await ok(await get())).toMatchObject({ total: 0, items: [], hasNext: false });
 });

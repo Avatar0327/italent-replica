@@ -1,6 +1,10 @@
 import { sql, withTenant, type Tx } from '@italent/db';
 import { EXIT_IMPORT_HISTORY_PAGE_SIZE as size } from '@italent/domain';
 import type { Context } from 'hono';
+import { cursorOf, pageLimit } from '../../audit/query.js';
+import { auditViewer } from '../../audit/visibility.js';
+import { tenantDepsInTransaction } from '../permission/module-access.js';
+import { overwritePage } from './import-overwrites.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantEnv } from '../../tenant-context.js';
@@ -114,5 +118,26 @@ export const registerImportRoutes: TenantRouteModule = (router, deps) => {
       );
       return c.json({ ...summary(result), counts: result.counts, items, page, hasNext: offset + size < result.total });
     });
+  });
+  router.get('/api/tenant/imports/batches/:id/overwrites', async (c) => {
+    const actor = reader(c);
+    const id = c.req.param('id');
+    return withTenant(
+      deps.db,
+      actor.tenantId,
+      async (tx) => {
+        const bound = tenantDepsInTransaction(deps, tx);
+        const ctx = { ...actor, authorize: bound.authorize };
+        const kind = await requireImportBatch(tx, ctx, id, 'overwrites');
+        if (kind === 'exit' || !registered(ctx, kind)) throw new AppError('NOT_FOUND', '导入批次不存在');
+        const cursor = cursorOf(c);
+        const limit = pageLimit(c);
+        const viewer = await auditViewer(bound, ctx);
+        const page = await overwritePage(tx, ctx, ctx.kinds.get(kind), id, viewer, cursor, limit);
+        if (page.nextCursor) c.header('X-Next-Cursor', page.nextCursor);
+        return c.json(page.items.map((item) => item.record));
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
   });
 };
