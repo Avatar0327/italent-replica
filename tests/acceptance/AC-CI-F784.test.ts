@@ -62,6 +62,8 @@ beforeAll(() => {
   later = commit(base);
   mkdirSync(join(dir, 'fail'));
   writeFileSync(join(dir, 'fail/node'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+  mkdirSync(join(dir, 'full'));
+  writeFileSync(join(dir, 'full/node'), '#!/bin/sh\necho mode=full\n', { mode: 0o755 });
   symlinkSync(resolve('scripts'), join(dir, 'scripts'));
   writeFileSync(
     join(dir, 'gh'),
@@ -79,6 +81,32 @@ esac
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+const runShell = '##[group]Run set -euo pipefail';
+const checkoutStep = '##[group]Run actions/checkout@v4';
+const strictNotice = '##[notice]GENERATED_STRICT=1，严格（不一致判红）：PR 头已包含最新 main';
+const endGroup = '##[endgroup]';
+function jobLog(
+  checkedOut: string,
+  classified: string[] = [],
+  generated = [runShell, endGroup, 'strict=1', strictNotice],
+) {
+  return [
+    checkoutStep,
+    endGroup,
+    checkedOut,
+    runShell,
+    endGroup,
+    ...classified,
+    'mode=full',
+    'evidence_check=false',
+    '##[notice]full（完整测试）',
+    ...generated,
+    'Post job cleanup.',
+  ]
+    .map((text, i) => `2020-01-01T00:00:00.${String(i).padStart(7, '0')}Z ${text}`)
+    .join('\n');
+}
+
 function fixture() {
   const run = {
     id: 77,
@@ -93,7 +121,7 @@ function fixture() {
     (name, i) => ({ name, id: 42 + i, conclusion: 'success' }),
   );
   const line = `HEAD is now at abcdef0 Merge ${head} into ${base}`;
-  return { run, jobs, line, log: `2020-01-01T00:00:00Z ${line}\n##[notice]GENERATED_STRICT=1，严格` };
+  return { run, jobs, line, log: jobLog(line) };
 }
 
 function classify(data = fixture(), overrides: Record<string, string> = {}) {
@@ -148,6 +176,74 @@ function reuse(m: string, files = ['完全相同']) {
 }
 
 describe('AC-CI-F784 push 复用', () => {
+  it('P2-1 真实步骤次序和输出与工作流绑定，正常日志可复用', () => {
+    const changes = job('changes');
+    expect(changes).toContain(checkoutStep.replace('##[group]Run ', 'uses: '));
+    for (const id of ['classify', 'generated']) {
+      expect(shell(changes.split('- id: ' + id)[1]!).split('\n')[0]).toBe(runShell.slice('##[group]Run '.length));
+    }
+    const generated = shell(changes.split('- id: generated')[1]!);
+    expect(generated).toContain('echo "strict=$strict"');
+    expect(generated).toContain('::notice title=生成物新鲜度::GENERATED_STRICT=$strict，$mode：$reason');
+    reuse(merge);
+  });
+  it('P2-1 两个标记都只在分类的文件名输出中', () => {
+    const data = fixture();
+    full('c', data, { LOG: jobLog('checkout', [data.line, strictNotice], [runShell, endGroup]) });
+  });
+  it('P2-1 只有分类步骤打印严格标记', () => {
+    const data = fixture();
+    full('e', data, { LOG: jobLog(data.line, [strictNotice], [runShell, endGroup, 'strict=1']) });
+  });
+  it('P2-1 分类输出假冒生成物步骤，真实分界存在或被遮盖都不复用', () => {
+    const data = fixture();
+    const fake = [runShell, endGroup, 'strict=1', strictNotice];
+    for (const boundary of [runShell, '##[group]Run ***']) {
+      const LOG = jobLog(data.line, fake, [boundary, endGroup, '***']);
+      expect(classify(data, { LOG }).mode).toBe('full');
+    }
+  });
+  it('P2-1 checkout 和 shell 分界缺失或重复不得采信', () => {
+    const { log } = fixture();
+    for (const marker of [checkoutStep, runShell]) {
+      full('c', fixture(), { LOG: log.replace(marker, '***') });
+      full('c', fixture(), { LOG: jobLog(fixture().line, [marker]) });
+    }
+  });
+  it('P2-2 推送中间改动 .github 再还原，末次合入与已测树一致也完整', () => {
+    git('read-tree', base);
+    put('.github/workflows/example.yml');
+    const changed = commit(base);
+    git('read-tree', base);
+    const reverted = commit(changed);
+    git('read-tree', head);
+    const m = commit(reverted, head);
+    expect(git('diff', '--name-only', base, m, '--', '.github')).toBe('');
+    full('a', fixture(), { GITHUB_SHA: m });
+  });
+  it('P2-2 被合并结果隐藏的侧支修改仍算，含合并提交自己产生的修改', () => {
+    for (const parents of [[base], [base, later]]) {
+      git('read-tree', base);
+      put('.github/workflows/example.yml');
+      const changed = commit(...parents);
+      git('read-tree', base);
+      const first = commit(base, changed);
+      git('read-tree', head);
+      full('a', fixture(), { GITHUB_SHA: commit(first, head) });
+    }
+  });
+  it('P2-2 分支合入 main 仅带进 before 已有的 .github 内容仍复用', () => {
+    git('read-tree', base);
+    put('.github/workflows/example.yml');
+    const before = commit(base);
+    put('app.ts');
+    const synced = commit(head, before);
+    const m = commit(before, synced);
+    const data = fixture();
+    data.run.head_sha = synced;
+    data.log = data.log.replace(head, synced).replace(base, before);
+    expect(classify(data, { BEFORE: before, GITHUB_SHA: m, HEAD_SHA: synced }).mode).toBe('reuse');
+  });
   it('矩阵的 29 个名字逐一成功且树完全相同', () => {
     expect(new Set(names).size).toBe(29);
     reuse(merge);
@@ -234,6 +330,22 @@ describe('AC-CI-F784 push 复用', () => {
 });
 
 describe('AC-CI-F784 工作流接线', () => {
+  it.each(['历史失败', '脚本异常', '脚本返回 full', '实际脚本写失败'])('P2-3 摘要是目录，%s 仍输出 full', (cause) => {
+    const overrides: Record<string, string> = { GITHUB_STEP_SUMMARY: dir };
+    if (cause === '历史失败') overrides.HISTORY = 'failure';
+    if (cause === '脚本异常' || cause === '脚本返回 full') {
+      overrides.PATH = join(dir, cause === '脚本异常' ? 'fail' : 'full') + ':/usr/bin:/bin';
+    }
+    expect(classify(fixture(), overrides).mode).toBe('full');
+  });
+  it('P2-3 生成物步骤写摘要失败仍成功输出 strict', () => {
+    const output = join(dir, 'generated-output');
+    const env = { EVENT_NAME: 'push', GITHUB_STEP_SUMMARY: dir, GITHUB_OUTPUT: output };
+    const generated = shell(job('changes').split('- id: generated')[1]!);
+    const result = spawnSync('bash', ['-c', generated], { env, encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(output, 'utf8').trim()).toBe('strict=1');
+  });
   it('只在 push 取历史，历史和脚本失败照跑，两个日志标记来自 PR checkout 和 generated', () => {
     const changes = job('changes');
     expect(changes).toMatch(/permissions:\n {6}contents: read\n {6}actions: read/);
