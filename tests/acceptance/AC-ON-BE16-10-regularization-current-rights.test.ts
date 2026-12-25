@@ -1174,14 +1174,21 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
   // （测试库上临时加一条只收紧的限制性读取策略，每次读到标记行睡 80ms），两侧各自的读取各慢各的，不被统一解锁拉齐。
   // 仅靠往返次数差（约 1ms）无法过 50ms 的判据，所以用读取变慢放大“少查一次”
   it('回查耗时不靠标记表锁拉齐：持锁复核、慢复核在预算内结束两种阶段与越范围一侧耗时中位数差 < 50ms', async () => {
-    const keys = { range: 'f617c-slow-range', held: 'f617c-slow-held', slow: 'f617c-slow-slow' };
-    const { w, deny, lookups, expected, phase, waiting, attempts } = await setup('slowread', Object.values(keys));
+    const keys = {
+      range: 'f617c-slow-range',
+      held: [1, 2, 3].map((i) => `f617c-slow-held-${i}`),
+      slow: 'f617c-slow-slow',
+    };
+    const { w, deny, lookups, expected, phase, waiting, attempts } = await setup(
+      'slowread',
+      Object.values(keys).flat(),
+    );
     const rec = watched(database().db);
     const hit = () => apiWith(w, detailPage(usingUser(w.hr.id)), rec.db);
-    /** 三次回查，前后各取阶段（held：持该命令键命令锁的会话数，waits：其中卡在审批实例表锁上的数），每轮后核对这次办理（id）的标记仍是唯一一行。 */
-    const rounds = async (key: string, id: string | Promise<string>, want: Partial<Stage>) => {
+    /** 每轮回查前后各取阶段（held：持该命令键命令锁的会话数，waits：其中卡在审批实例表锁上的数），核对本轮办理（id）的标记仍是唯一一行。 */
+    const rounds = async (key: string, id: string | Promise<string>, want: Partial<Stage>, count: 1 | 3 = 3) => {
       const out = [];
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < count; i++) {
         const before = await phase(key);
         // 回查发起前的阶段取到即核对（F-638）：阶段不对时这一轮采到的耗时证明不了目标阶段，不等到最后统一比
         expect(before, `${key} 第 ${i + 1} 轮回查发起前的阶段`).toMatchObject(want);
@@ -1195,19 +1202,19 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
     // F-744：持锁、办理、两个回查和逐轮标记读已占满被测池的 5 条连接，基线读另用一条。
     const baseline = await anotherPool(1);
     onTestFinished(() => baseline.close());
-    const heldRounds = (key: string) =>
+    const heldRound = (key: string) =>
       withTenant(
         baseline.db,
         w.tenant.id,
         async (tx) => {
-          // withTenant 的 set_config 已在首轮前固定快照。基线的 80ms 慢读与首轮并行，不再串行消耗复核预算。
+          // withTenant 的 set_config 已在本轮回查前固定快照。基线的 80ms 慢读与本轮回查并行，不再串行消耗复核预算。
           const initial = tx
             .execute(
               sql`SELECT to_jsonb(m)->>'attempt_id' AS id FROM command_rejections_in_flight m
               WHERE command_id=${key} ORDER BY started_at`,
             )
             .then((result) => rowsOf<{ id: string }>(result)[0]!.id);
-          const pending = [initial, rounds(key, initial, { held: 1, waits: 1 })] as const;
+          const pending = [initial, rounds(key, initial, { held: 1, waits: 1 }, 1)] as const;
           try {
             const [id, probes] = await Promise.all(pending);
             return { id, probes };
@@ -1219,7 +1226,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
         },
         { isolationLevel: 'repeatable read', accessMode: 'read only' },
       );
-    /** range：越范围，业务事务早已退出。held：先确认办理事务在等审批实例表锁（持命令锁），再回查，回查完才放锁。slow：同样先确认在等锁，
+    /** range：越范围，业务事务早已退出。held：每轮独立办理，确认持命令锁且在等审批实例表锁，回查一次即放锁，等办理结束再开始下一轮。slow：同样先确认在等锁，
      * 自办理请求发出起 150ms 放锁（复核预算 500ms 内：放锁前再确认仍在等、放锁点早于 350ms），确认办理事务退出、命令锁放掉后才回查。 */
     const sample = async (key: string, api: ReturnType<typeof apiWith>, mode: 'range' | 'held' | 'slow') => {
       let pending!: Promise<void>;
@@ -1230,7 +1237,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
         begin();
         const waited = await waiting(key, t0, 350, () => false);
         pid = waited!.pid;
-        if (mode === 'held') return heldRounds(key);
+        if (mode === 'held') return heldRound(key);
         const id = (await attempts(key))[0]!;
         await at(t0, 150);
         // 放锁前仍是同一个会话在等表锁（复核没被取消）
@@ -1258,6 +1265,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
         probes = await rounds(key, id, { held: 0 });
       }
       await pending;
+      if (mode === 'held') await until('放锁后办理事务退出，命令锁已放', async () => (await phase(key)).held === 0);
       // 慢复核一侧在预算内放锁：对它办理会话的取消一条都不该有（F-638，按会话号认）
       if (mode === 'slow')
         expect(
@@ -1271,7 +1279,9 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
       FOR SELECT USING ((SELECT true FROM pg_sleep(0.08)))`);
     try {
       const range = await sample(keys.range, apiWith(w, outOfScope()), 'range');
-      const held = await sample(keys.held, hit(), 'held');
+      const heldSamples: [string, typeof range][] = [];
+      for (const key of keys.held) heldSamples.push([key, await sample(key, hit(), 'held')]);
+      const held = { probes: heldSamples.flatMap(([, side]) => side.probes) };
       const slow = await sample(keys.slow, hit(), 'slow');
       const phases = (side: typeof range) => side.probes.flatMap((p) => [p.before, p.after]);
       const heldBy = (side: typeof range) => phases(side).map((p) => p.held);
@@ -1292,11 +1302,7 @@ describe.skipIf(testDbMode() !== 'pg')('AC-ON-BE16-10 同键回查在拒绝在�
           expect(diff, `${name}一侧与越范围一侧，出口 ${endpoint} 耗时（ms）${a} / ${b}`).toBeLessThan(50);
         }
       }
-      for (const [key, { probes }] of [
-        [keys.range, range],
-        [keys.held, held],
-        [keys.slow, slow],
-      ] as const) {
+      for (const [key, { probes }] of [[keys.range, range], ...heldSamples, [keys.slow, slow]] as const) {
         for (const probe of probes) expect(probe.shape).toEqual(expected(key));
       }
     } finally {
