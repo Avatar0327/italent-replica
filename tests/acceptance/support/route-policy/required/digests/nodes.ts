@@ -3264,7 +3264,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/handled-read.ts#requireExt': ['0e7e44974833', '3811474cd736'],
   'apps/api/src/modules/employment/handled-read.ts#selectHandledRead': ['8a4056c7f6b1', '01704aa908da'],
   'apps/api/src/modules/employment/import-access.ts#authorizeExit': ['a19b95887273', 'd5cf47e226cd'],
-  'apps/api/src/modules/employment/import-access.ts#requireImportBatch': ['26d0a3a4eb43', '087c52a28afc'],
+  'apps/api/src/modules/employment/import-access.ts#requireImportBatch': ['a7055308120a', '087c52a28afc'],
   'apps/api/src/modules/employment/import-audit.ts#MAX_LOOKUP_ROWS': ['fb433f012076', 'e3b0c44298fc'],
   'apps/api/src/modules/employment/import-audit.ts#failedImportAnchors': ['a4596ff4089a', '29b0f0e7ee87'],
   'apps/api/src/modules/employment/import-audit.ts#importedItems': ['6e3bf9f44cb4', 'e3b0c44298fc'],

@@ -49,7 +49,12 @@ export async function requireImportBatch(tx: Tx, ctx: ImportReader, batchId: str
     }
     return kind;
   } catch (error) {
-    if (error instanceof AppError && (error.status === 403 || error.status === 404)) throw missing;
+    // DEC-1485：准入时范围解析超限也无法证明可读，不能据此区分批次是否存在。
+    if (
+      error instanceof AppError &&
+      (error.status === 403 || error.status === 404 || error.code === 'PAYLOAD_TOO_LARGE')
+    )
+      throw missing;
     throw error;
   }
 }
