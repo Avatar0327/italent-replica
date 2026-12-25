@@ -14,6 +14,7 @@ import { ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS, ORG_ADJUSTMENT_OBJECT_CODE as
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
 import { invalid } from '../org/validation.js';
+import { partTimeNotFound } from '../employment/part-time/read.js';
 import { authorizeHead, authorizeOrgFields, HEAD_BUTTONS, orgScopeAuthorizer } from './access.js';
 import {
   assertOneRowPerOrg,
@@ -28,6 +29,8 @@ import {
   validateEstablishment,
   type EstablishmentRow,
 } from './establishment-items.js';
+import { judgePartTimeEdits, parsePartTimeEdits, PART_TIME_PREFIX, type PartTimeEdit } from './approval-part-time.js';
+import { persistPartTime } from './part-time-items.js';
 import { trimmedForViewer } from './envelope.js';
 import { headRowsToReplace, replaceApprovalHeadRows } from './head-change.js';
 import { hiddenAmong, hiddenTransferIds } from './hidden-rows.js';
@@ -77,7 +80,7 @@ type EstablishmentEdit = {
   after: EstablishmentRow;
   basis?: JudgedBasis;
 };
-type EditRecord = ApproverEditRecord | PositionEdit | EstablishmentEdit;
+type EditRecord = ApproverEditRecord | PositionEdit | EstablishmentEdit | PartTimeEdit;
 const TRANSFER_PREFIX = 'transferItems.';
 /** 审批中可改的调动明细列；员工 / 联动区块（合同、职责转交、调薪、试岗）不在审批中改，要改请驳回后由申请人改。 */
 const TRANSFER_COLUMNS = new Set([
@@ -107,6 +110,7 @@ function parseHead(fields: Row): HeadPatch | undefined {
         !code.startsWith(ITEM_PREFIX) &&
         !code.startsWith(TRANSFER_PREFIX) &&
         !code.startsWith(POSITION_PREFIX) &&
+        !code.startsWith(PART_TIME_PREFIX) &&
         !code.startsWith(ESTABLISHMENT_PREFIX),
     ),
   );
@@ -292,7 +296,9 @@ async function judgeEstablishmentEdits(
 async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const view = await loadAdjustment(tx, ctx.tenantId, id, true);
   if (!view) throw new AppError('NOT_FOUND', '组织调整申请不存在');
-  await authorizeApprover(tx, ctx, view, fields);
+  const partTimes = parsePartTimeEdits(fields);
+  // 含兼职时先查完新旧两侧可达性，审批编辑按钮与写字段留到批量预检后。
+  if (!partTimes.size || !ctx.exitEditAuthorize) await authorizeApprover(tx, ctx, view, fields);
   if (view.approvalStatus !== STATUS.reviewing) {
     throw new AppError('CONFLICT', '申请单不在审批中，不能编辑', { reason: 'ORG_ADJUSTMENT_NOT_IN_REVIEW' });
   }
@@ -310,7 +316,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   if (touched.some((item) => !item || hidden.has(item.id))) throw invalid('orgItems', ROW_MISSING);
   const before = touched.map((item) => item!);
   const after = before.map((item) => ({ ...item, ...toRefs(patches.get(item.id)!) }));
-  if (head) await authorizeApprover(tx, ctx, next, fields);
+  if (head && !partTimes.size) await authorizeApprover(tx, ctx, next, fields);
   await assertRowsInScope(tx, ctx, [...before, ...after]);
   await authorizeOrgEdits(tx, ctx, patches, before);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
@@ -339,6 +345,15 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
       ...(await sourceDepartments(tx, ctx.tenantId, generated.created)),
     ]),
   };
+  const partTimeEdits = await asRowMissing(
+    () => judgePartTimeEdits(tx, approverDeps(ctx), ctx, beforeWorld, revised, partTimes),
+    'partTimeItems',
+  );
+  if (partTimes.size) {
+    await authorizeApprover(tx, ctx, view, fields);
+    if (head) await authorizeApprover(tx, ctx, next, fields);
+    revised.partTimes = revisedRows(world.partTimes, partTimeEdits);
+  }
   if (head) await assertHeadPatch(tx, revised, head);
   await assertWhole(tx, revised, ctx.now, approverReadable(tx, ctx), { e3: false });
   if (head) await persistHead(tx, ctx, view, head);
@@ -347,6 +362,10 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   await persistTransferEdits(tx, ctx, next, transferEdits);
   for (const edit of positionEdits) await persistPosition(tx, ctx, next, edit);
   for (const edit of establishmentEdits) await persistEstablishment(tx, ctx, next, edit);
+  for (const edit of partTimeEdits) {
+    await persistPartTime(tx, ctx, next, edit);
+    ctx.editRecords?.push(edit);
+  }
   for (const before of generated.removed) ctx.editRecords?.push({ before, after: null } satisfies ApproverEditRecord);
   for (const after of generated.created) ctx.editRecords?.push({ before: null, after } satisfies ApproverEditRecord);
 }
@@ -517,6 +536,13 @@ export async function replayApproverEdit(
     async () => {
       const view = await loadAdjustment(tx, ctx.tenantId, id);
       if (!view) throw new AppError('NOT_FOUND', '组织调整申请不存在');
+      const partTimes = parsePartTimeEdits(fields);
+      if (partTimes.size && ctx.exitEditAuthorize) {
+        if (!Array.isArray(records) || records.some((r) => !r || typeof r !== 'object')) throw partTimeNotFound();
+        const saved = records.filter((r): r is PartTimeEdit => 'section' in r && r.section === 'partTime');
+        const world = await loadWorld(tx, ctx.tenantId, view);
+        await judgePartTimeEdits(tx, approverDeps(ctx), ctx, world, world, partTimes, saved);
+      }
       await authorizeApprover(tx, ctx, view, fields);
       const patches = parseItems(fields);
       if (patches.size) await authorizeOrgEdits(tx, ctx, patches, await loadItems(tx, ctx.tenantId, id));

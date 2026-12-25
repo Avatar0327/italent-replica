@@ -2,6 +2,7 @@
  * 组织对象范围外的明细行（读接口“隐藏行”的同一判定）：整单校验信封要把这些行的问题折叠掉（F-339 ②）。
  * 判定本身在 disclosure.ts 的 `visibleItems`（目标 / 新上级 / 转移目标逐个在组织范围，引用的行也须可见），这里只取它的补集。
  */
+import type { ItemWorld } from './item-tree.js';
 import { loadAdjustment } from './service.js';
 import { establishmentOrganizations, loadEstablishments } from './establishment-items.js';
 import { establishmentSectionShown, visibleEstablishments } from './establishment-read.js';
@@ -143,9 +144,10 @@ async function hiddenPositions(
   ctx: TenantContext,
   view: { id: string; effectiveDate: string },
   disclosure: Pick<Disclosure, 'fields' | 'orgScope' | 'orgCreators'>,
+  candidate?: ItemWorld,
 ) {
-  const positions = await loadPositions(tx, ctx.tenantId, view.id);
-  const items = await loadItems(tx, ctx.tenantId, view.id);
+  const positions = candidate?.positions ?? (await loadPositions(tx, ctx.tenantId, view.id));
+  const items = candidate?.items ?? (await loadItems(tx, ctx.tenantId, view.id));
   const positionOrgs = Object.fromEntries(
     await Promise.all(
       positions.map(async (row) => [row.id, await positionOrganizations(tx, row, view.effectiveDate, items)] as const),
@@ -218,6 +220,7 @@ export async function assertPartTimesVisible(
   ctx: TenantContext,
   view: { id: string; effectiveDate: string },
   rows: PartTimeItem[],
+  candidate?: ItemWorld,
 ) {
   if (!rows.length) return;
   const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
@@ -225,7 +228,9 @@ export async function assertPartTimesVisible(
   const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
   const employmentScope = await resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT);
   const viewer = { fields, orgScope, orgCreators, employmentScope };
-  const positions = await hiddenPositions(tx, ctx, view, viewer);
+  if (candidate && !orgSectionDisclosed(viewer) && rows.some((row) => row.departmentItemId))
+    throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  const positions = await hiddenPositions(tx, ctx, view, viewer, candidate);
   if ((await hiddenPartTimes(tx, ctx, view, viewer, deps, positions, rows)).length)
     throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
   return employmentScope;
