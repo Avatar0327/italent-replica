@@ -317,7 +317,7 @@ async function dispatchFixture(size: number) {
   return { send, logout, read, page, blockRun, restore: () => spy.mockRestore() };
 }
 
-it('R1 有效运营会话提交任务页并保留生产回执', async () => {
+it('DEC-1521 R1 有效运营会话提交任务页并保留生产回执', async () => {
   const f = await dispatchFixture(1);
   try {
     expect((await f.send()).status).toBe(200);
@@ -327,7 +327,7 @@ it('R1 有效运营会话提交任务页并保留生产回执', async () => {
   }
 });
 
-describe.skipIf(testDbMode() !== 'pg')('R1 提交前另一连接登出', () => {
+describe.skipIf(testDbMode() !== 'pg')('DEC-1521 R1 提交前另一连接登出', () => {
   it.each([1, 201])('任务页内登出仅回滚当前页，冻结 %i 个对象', async (size) => {
     const f = await dispatchFixture(size);
     try {
@@ -482,7 +482,7 @@ describe.skipIf(testDbMode() !== 'pg')('R1 提交前另一连接登出', () => {
   });
 });
 
-it.skipIf(testDbMode() !== 'pg')('R1 停用等待成员行时已锁 users，尚未锁 state 和会话', async () => {
+it.skipIf(testDbMode() !== 'pg')('DEC-1521 R1 停用等待成员行时已锁 users，尚未锁 state 和会话', async () => {
   const { db } = database();
   const { id: tenantId } = await newTenant(db);
   const { id: userId } = await newUser(db);

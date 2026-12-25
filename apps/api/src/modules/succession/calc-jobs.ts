@@ -140,10 +140,10 @@ export async function dispatchCalcJobs(
       let complete = ids.length < 200;
       let succeeded = 0;
       for (const id of ids) {
-        if (input.userId)
-          await withTenant(deps.db, tenant.id, (tx) => recheckPlatform(tx, input.userId!, input.platformSession));
+        const guard = input.userId ? platformGuard(input.userId, input.platformSession) : undefined;
+        if (guard) await withTenant(deps.db, tenant.id, guard.before);
         const progress = round ? { advanced: false } : undefined;
-        const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock(), progress);
+        const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock(), progress, guard?.hold);
         if (status === 'running') complete = false;
         if (!progress?.advanced) continue;
         if (status === 'succeeded') succeeded++;

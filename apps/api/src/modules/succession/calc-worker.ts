@@ -3,6 +3,7 @@
  * runCalcPage 在执行内核（calc-runner）上注入默认登记表 SUCCESSION_CALC_KINDS（F-512 拆分原因见 calc-runner.ts 头注释）。
  */
 import type { Db } from '@italent/db';
+import type { CommandGuard } from '../../commands.js';
 import { SUCCESSION_CALC_KINDS } from './calc-contract.js';
 import type { CalcHandler, CalcRun } from './calc-contract-core.js';
 import { runCalcPageWith } from './calc-runner.js';
@@ -19,6 +20,7 @@ export function runCalcPage(
   handlers: readonly CalcHandler[] = SUCCESSION_CALC_KINDS,
   now = new Date(),
   progress?: { advanced: boolean },
+  hold?: CommandGuard['hold'],
 ): Promise<CalcRun['status']> {
-  return runCalcPageWith(db, tenant, id, handlers, now, progress);
+  return runCalcPageWith(db, tenant, id, handlers, now, progress, hold);
 }

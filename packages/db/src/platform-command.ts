@@ -93,7 +93,7 @@ export async function runPlatformCommand<T>(
     let final: unknown = error;
     let recheckFailed = false;
     try {
-      const replay = await withPlatform(db, (tx) => findReplay<T>(tx, meta, requestHash));
+      const replay = await withPlatform(db, (tx) => findReplay<T>(tx, meta, requestHash, true));
       if (replay) return replay.value;
     } catch (recheck) {
       const status = (recheck as { status?: number } | null)?.status;
@@ -202,12 +202,12 @@ export async function findPlatformCommandResult<T>(
   return withPlatform(db, (tx) => findReplay<T>(tx, meta, requestHash));
 }
 
-async function findReplay<T>(tx: Tx, meta: PlatformCommandMeta, requestHash: string) {
+async function findReplay<T>(tx: Tx, meta: PlatformCommandMeta, requestHash: string, afterFailure = false) {
   const { commandId } = meta;
   if (meta.recheck) await meta.recheck(contextFor(tx, meta));
   const [entry] = await tx.select().from(platformCommandLedger).where(eq(platformCommandLedger.commandId, commandId));
+  if ((entry || afterFailure) && meta.recheck) await meta.recheck(contextFor(tx, meta), []);
   if (!entry) return undefined;
-  if (meta.recheck) await meta.recheck(contextFor(tx, meta), []);
   if (entry.requestHash !== requestHash) throw new IdempotencyConflictError(commandId);
   return { value: reviveEntityTimestamps(entry.response) as T };
 }

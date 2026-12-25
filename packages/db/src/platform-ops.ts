@@ -236,12 +236,13 @@ export async function setUserStatus(
             .for('share'),
         );
       }
+      if (meta.recheck) await meta.recheck(ctx, [change.userId]);
       for (const { id } of tenantsNow) await ctx.inTenant(id, (tx) => assertAdminRemains(tx, change.userId));
       if (membershipRevokeHook) {
         for (const tenant of tenantsNow)
           await runInTenant(ctx, tenant, change.userId, meta, 'user_disabled', membershipRevokeHook);
       }
-    }
+    } else if (meta.recheck) await meta.recheck(ctx, [change.userId]);
     const [row] = await ctx.tx
       .update(users)
       .set({ status: change.status, revision: change.expectedRevision + 1, updatedAt: sql`now()` })
@@ -383,7 +384,7 @@ function accountIds(meta: PlatformCommandMeta, target: string) {
   return [...new Set([target.toLowerCase(), meta.actorUserId.toLowerCase()])].sort();
 }
 
-// users 与运营关系分别排序，目标一次取得所需强度；随后由 auth_hold_platform 合锁 state。
+// users 与运营关系分别排序，目标一次取得所需强度；停用要等成员行锁齐后才合锁 state。
 async function lockPlatformChange(
   ctx: PlatformCommandContext,
   meta: PlatformCommandMeta,
@@ -401,8 +402,8 @@ async function lockPlatformChange(
       const mode = id === target ? 'update' : 'share';
       await ctx.tx.select().from(platformOperators).where(eq(platformOperators.userId, id)).for(mode);
     }
+    await meta.recheck?.(ctx, [target]);
   }
-  await meta.recheck?.(ctx, [target]);
 }
 
 const lockUserShare = (ctx: PlatformCommandContext, userId: string) =>

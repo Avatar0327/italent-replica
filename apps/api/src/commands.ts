@@ -361,7 +361,7 @@ export async function replayAfterFailure(
   error: unknown,
   guard?: CommandGuard,
 ): Promise<CommandResult> {
-  const replay = await withTenant(db, tenantId, (tx) => ledgerExit(tx, key, guard));
+  const replay = await withTenant(db, tenantId, (tx) => ledgerExit(tx, key, guard, true));
   if (!replay) throw error;
   return replay;
 }
@@ -370,12 +370,17 @@ export async function replayAfterFailure(
  * 返回台账结果的唯一出口：先按当前权限复核，再查台账，命中则复核结果可见性后才交出。新增任何回查分支都必须走这里，
  * 不得直接调用 findReplay 返回结果（DEC-385③：同类问题曾两次换出口重现）。
  */
-async function ledgerExit(tx: Tx, key: LedgerKey, guard?: CommandGuard): Promise<CommandResult | undefined> {
+async function ledgerExit(tx: Tx, key: LedgerKey, guard?: CommandGuard, afterFailure = false) {
   if (key.ctx?.session) await recheckTenant(tx, key.ctx);
   await guard?.before(tx);
   const replay = await findReplay(tx, key, guard);
-  if (replay) await guard?.replayed?.(tx, replay);
-  if (replay && guard?.hold) await guard.hold(tx);
+  try {
+    if (replay) await guard?.replayed?.(tx, replay);
+  } catch (error) {
+    if (error instanceof AppError && guard?.hold) await guard.hold(tx);
+    throw error;
+  }
+  if ((replay || afterFailure) && guard?.hold) await guard.hold(tx);
   if (replay && key.ctx?.session) await holdTenant(tx, key.ctx);
   return replay;
 }
