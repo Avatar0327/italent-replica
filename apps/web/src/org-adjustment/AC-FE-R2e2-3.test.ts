@@ -494,7 +494,7 @@ it('返工 1a 冲突落在预览时不读列表，再切回不显示上次的旧
   expect(row('draft').textContent).toContain('D2');
 });
 
-it('返工 1b 列表与预览先完成，等待申请单重读完成才显示冲突提示及核对入口', async () => {
+it('返工 1b 先重读申请单，列表与预览更新后才显示冲突提示及核对入口', async () => {
   await open();
   const gate = deferResponse();
   beforeHead = gate.wait;
@@ -503,9 +503,11 @@ it('返工 1b 列表与预览先完成，等待申请单重读完成才显示冲
   const during = document.body.textContent;
   const canReload = !!button('重读最新版本');
   expect(countReads('')).toBe(2);
+  expect(countReads('/preview')).toBe(1);
+  expect(row('draft').textContent).toContain('D1');
+  await gate.finish();
   expect(countReads('/preview')).toBe(2);
   expect(row('draft').textContent).toContain('D2');
-  await gate.finish();
   expect(document.body.textContent).toContain('明细拒绝409');
   await click('已核对差异，继续编辑');
   expect(during).not.toContain('明细拒绝409');

@@ -824,7 +824,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': [
     'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationDenied',
     'apps/api/src/modules/onboarding/integration-commands-access.ts#requireIntegrationAction',
-    '#filterIntegrationBatch',
     '#keyOf',
     '#startBatchTarget',
     'apps/api/src/modules/onboarding/integration-commands.ts#integrationCommandTarget',
@@ -836,8 +835,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/onboarding/integration-commands.ts#notifyIntegrationStartFailure',
   ],
   'apps/api/src/modules/onboarding/integration-commands-batch.ts#startIntegrationBatch': [
+    'apps/api/src/audit/failures.ts#exemptProjectionDenial',
     'apps/api/src/audit/failures.ts#failureResponse',
     'apps/api/src/audit/failures.ts#recordCommandFailure',
+    '#filterIntegrationBatch',
     '#runIntegrationBatch',
   ],
   'apps/api/src/modules/onboarding/integration-commands-result.ts#INTEGRATION_COMMAND_RESULTS': [
@@ -2295,14 +2296,15 @@ export const GRAPH: Graph = {
     '#batchGuard',
     '#derivedKey',
     '#failureReceipt',
-    '#visibleBatchReceipt',
     'apps/api/src/modules/onboarding/preparation-work-access.ts#requirePreparationReceiptVisible',
   ],
   'apps/api/src/modules/onboarding/preparation-batch.ts#submitPreparationBatch': [
     'apps/api/src/audit/failures.ts#CommandFailureError',
+    'apps/api/src/audit/failures.ts#exemptProjectionDenial',
     'apps/api/src/audit/failures.ts#failureResponse',
     'apps/api/src/audit/failures.ts#recordCommandFailure',
     '#runPreparationBatch',
+    '#visibleBatchReceipt',
   ],
   'apps/api/src/modules/onboarding/preparation-batch.ts#visibleBatchReceipt': [
     'apps/api/src/modules/onboarding/preparation-work-access.ts#isPreparationReceiptVisible',

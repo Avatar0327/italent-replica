@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
-import { insertCommandFailure, RevisionConflictError, withTenant, type Tx } from '@italent/db';
+import { insertCommandFailure, RevisionConflictError, type Tx } from '@italent/db';
 import {
   classifyCommandFailure,
+  exemptProjectionDenial,
   commandFailureEntry,
   failureResponse,
   recordCommandFailure,
 } from '../../audit/failures.js';
-import { commandHash, replayAfterFailure, runCommand } from '../../commands.js';
+import { commandHash, projectBatchReceipt, replayAfterFailure, runCommand } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { BusinessContext } from '../job/context.js';
@@ -55,9 +56,15 @@ export async function startIntegrationBatch(
 ) {
   if (!key) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
   if (!/^[A-Za-z0-9:_-]{1,100}$/.test(key)) throw new AppError('VALIDATION_FAILED', 'Idempotency-Key 格式不合法');
+  let completed = false;
   try {
-    return await runIntegrationBatch(deps, ctx, key, targets, commandType);
+    const items = await runIntegrationBatch(deps, ctx, key, targets, commandType);
+    completed = true;
+    return await projectBatchReceipt(deps.db, ctx, async (tx) => ({
+      items: await filterIntegrationBatch(tx, deps, ctx, items),
+    }));
   } catch (error) {
+    if (completed && exemptProjectionDenial(error)) throw error;
     if (error instanceof AppError && error.status < 500) throw error;
     const failure = classifyCommandFailure(error, 'commit');
     await recordCommandFailure(deps.db, ctx, key, failure);
@@ -127,9 +134,7 @@ async function runIntegrationBatch(
       guard,
       execute: async () => ({ status: 200, body: { items } }),
     }));
-  return withTenant(deps.db, ctx.tenantId, async (tx) => ({
-    items: await filterIntegrationBatch(tx, deps, ctx, (result.body as { items: Item[] }).items),
-  }));
+  return (result.body as { items: Item[] }).items;
 }
 
 async function startBatchTarget(
