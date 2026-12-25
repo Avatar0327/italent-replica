@@ -5,6 +5,7 @@ import {
   pgErrorCode,
   revokePlatformOperator,
   grantPlatformOperator,
+  setTenantStatus,
   setUserStatus,
   sql,
   withPlatform,
@@ -14,7 +15,7 @@ import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import * as platform from '../../apps/api/src/modules/platform/context.js';
 import { provisionTenant } from '../../apps/api/src/modules/platform/provisioning.js';
-import { makeOperator, newUser, rowsOf } from './support/auth-s1a.js';
+import { makeOperator, newUser, rowsOf, stateOf } from './support/auth-s1a.js';
 import { hashOf, HOUR, plantSession } from './support/auth-session.js';
 import { settledOrBlocked } from './support/pg-interleave.js';
 import { cmd } from './support/tenant-api.js';
@@ -257,6 +258,37 @@ describe.skipIf(testDbMode() !== 'pg')('平台命令双连接', () => {
     await expect(revokePlatformOperator(db, a.change, a.meta)).rejects.toMatchObject(forbidden);
     const disable = (meta: Actor['meta']) => setUserStatus(db, { ...target.change, status: 'disabled' }, meta);
     expect(await compete(db, a, disable, () => disable(b.meta))).toEqual(['ok', 'REVISION_CONFLICT']);
+  });
+
+  it('B8 独立操作者排在两位管理员之前，开通从 users 第一步就一起排序', async () => {
+    const { db } = database();
+    const actors = [await operator(db), await operator(db), await operator(db)];
+    actors.sort((a, b) => a.session.userId.localeCompare(b.session.userId));
+    const actor = actors[0]!;
+    const first = actors[1]!.session.userId;
+    const second = actors[2]!.session.userId;
+    const input = {
+      code: uniqueSuffix(),
+      name: '三人开通',
+      firstAdminUserId: second,
+      exceptionAdminUserId: first,
+    };
+    let pending!: ReturnType<typeof provisionTenant>;
+    const free = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM users WHERE id=${actor.session.userId} FOR NO KEY UPDATE`);
+      pending = provisionTenant(db, input, actor.meta, new Date());
+      expect(await settledOrBlocked(db, pending, 1)).toBe('blocked');
+      return rowsOf(
+        await tx.execute(sql`SELECT id FROM users
+        WHERE id IN (${first},${second}) FOR NO KEY UPDATE SKIP LOCKED`),
+      );
+    });
+    const { tenant } = await pending;
+    expect(free).toHaveLength(2);
+    const change = { tenantId: tenant.id, status: 'suspended' as const, expectedRevision: tenant.revision };
+    const meta = { ...actor.meta, commandId: cmd().commandId };
+    expect((await setTenantStatus(db, change, meta)).status).toBe('suspended');
+    for (const id of [first, second]) expect((await stateOf(db, id))?.usable).toBe(0);
   });
 
   it.each([true, false])('B8 B6 两位管理员之一是操作者，开通先行 %s', async (provisionFirst) => {

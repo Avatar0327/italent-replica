@@ -129,6 +129,28 @@ describe.skipIf(testDbMode() !== 'pg')('平台会话与租户会话入口', () =
     expect(await read()).toEqual({ status: 'active', revision: m.revision + 2 });
   });
 
+  it('B7 操作者排在目标之前，等待目标 state 时尚未锁会话', async () => {
+    const { db } = database();
+    const api = await sessionApp(db);
+    const tenant = await newTenant(db);
+    const ids = [(await newUser(db)).id, (await newUser(db)).id].sort();
+    const actor = ids[0]!;
+    const target = ids[1]!;
+    await member(db, tenant.id, actor);
+    await bootstrapTenantAdmin(db, { tenantId: tenant.id, userId: actor }, cmd());
+    await member(db, tenant.id, target);
+    const login = await plantSession(db, actor);
+    let pending!: Promise<Response>;
+    const session = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT user_id FROM auth_account_state WHERE user_id=${target} FOR UPDATE`);
+      pending = post(api, login.token, '/api/tenant/permission/users/' + target + '/remove', {}, tenant.id);
+      expect(await settledOrBlocked(db, pending, 1)).toBe('blocked');
+      return rowsOf(await tx.execute(sql`SELECT id FROM auth_sessions WHERE id=${login.id} FOR UPDATE SKIP LOCKED`));
+    });
+    expect((await pending).status).toBe(200);
+    expect(session).toHaveLength(1);
+  });
+
   for (const self of [true, false]) {
     it.each([true, false])(
       'B8a ' + (self ? '本人' : '运营以成员身份') + '办理同一会签，停用先行 %s',
