@@ -147,7 +147,7 @@ jobs:
             fi
             if [ -n "$fallback" ]; then
               echo "::notice title=main push::$fallback"
-              echo "$fallback" >> "$GITHUB_STEP_SUMMARY"
+              echo "$fallback" >> "${GITHUB_STEP_SUMMARY:-}" || true
             fi
           else
             result=mode=full
@@ -165,7 +165,7 @@ jobs:
             full) note="完整测试" ;;
           esac
           echo "::notice title=CI 模式::$mode（$note）"
-          echo "CI 模式（DEC-454①）：$mode，$note" >> "$GITHUB_STEP_SUMMARY"
+          echo "CI 模式（DEC-454①）：$mode，$note" >> "${GITHUB_STEP_SUMMARY:-}" || [ "$EVENT_NAME" = push ]
       # DEC-430①：生成物（F-039 冻结基准 / 发现探测 / 证据登记、端点计数）的新鲜度只在 main、定时 / 手动运行
       # 和“PR 头已包含最新 main”时判红（GENERATED_STRICT=1），其余 PR 只警告。
       # P4 例外：完整模式下即使 GENERATED_STRICT=0，F-039 证据登记差异仍因 ROUTE_POLICY_EVIDENCE_STRICT=1 判红。
@@ -193,7 +193,8 @@ jobs:
           mode=$([ "$strict" = 1 ] && echo "严格（不一致判红）" || echo "仅警告")
           echo "strict=$strict" | tee -a "$GITHUB_OUTPUT"
           echo "::notice title=生成物新鲜度::GENERATED_STRICT=$strict，$mode：$reason"
-          echo "生成物新鲜度（DEC-430①）：GENERATED_STRICT=$strict，$mode；$reason" >> "$GITHUB_STEP_SUMMARY"
+          echo "生成物新鲜度（DEC-430①）：GENERATED_STRICT=$strict，$mode；$reason" >> "${GITHUB_STEP_SUMMARY:-}" ||
+            [ "$EVENT_NAME" = push ]
   audit-prod:
     name: >-
       ${{ format('{0}pnpm audit --prod', github.event_name == 'pull_request' && github.event.action == 'labeled'
