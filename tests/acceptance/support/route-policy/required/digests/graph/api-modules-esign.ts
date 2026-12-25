@@ -142,6 +142,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/esign/records.ts#actOnRecords': [
     'apps/api/src/modules/esign/record-access.ts#loadVisibleSignTask',
+    'apps/api/src/modules/esign/record-access.ts#recordScope',
     '#remindTask',
     'apps/api/src/modules/esign/sign-events.ts#applySignEvent',
   ],

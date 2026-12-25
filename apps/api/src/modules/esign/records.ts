@@ -102,15 +102,20 @@ export async function actOnRecords(
 ) {
   const results = new Map<string, Receipt>();
   const ids = items.map(({ id }) => id);
-  // 通知外键会锁收件人成员行，须在首个保存点前锁齐本租户的任务，避免与 Offer 换人同步互等。
-  // 这里只取锁。可见性与逐项回执仍由下方的业务读取判定。
-  await tx
+  // 通知外键会锁收件人成员行，须在首个保存点前锁齐可见任务，避免与 Offer 换人同步互等。
+  const locked = await tx
     .select({ id: esignTasks.id })
     .from(esignTasks)
-    .where(and(eq(esignTasks.tenantId, ctx.tenantId), inArray(esignTasks.id, ids)))
+    .where(and(eq(esignTasks.tenantId, ctx.tenantId), inArray(esignTasks.id, ids), recordScope(scope)))
     .orderBy(esignTasks.id)
-    .for('update');
+    .for('update', { of: esignTasks });
+  const lockedIds = new Set(locked.map(({ id }) => id));
   for (const item of [...items].sort((a, b) => a.id.localeCompare(b.id))) {
+    // DEC-1506：预锁后才进入范围的任务不能在写通知后补锁。已锁任务仍须逐项复核。
+    if (!lockedIds.has(item.id)) {
+      results.set(item.id, { id: item.id, ok: false, code: 'NOT_FOUND' });
+      continue;
+    }
     try {
       await tx.transaction(async (savepoint) => {
         const task = await loadVisibleSignTask(savepoint, ctx, item.id, scope, true);
