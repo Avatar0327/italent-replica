@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AuthorizationRequest } from '../../apps/api/src/authorization.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
+import * as context from '../../apps/api/src/modules/employment/context.js';
 import * as worker from '../../apps/api/src/modules/employment/exit-import-worker.js';
 import { ImportAuthorities } from '../../apps/api/src/modules/employment/import-authority.js';
 import { ImportKindRegistry, type ImportKind } from '../../apps/api/src/modules/employment/import-kind.js';
@@ -709,3 +710,24 @@ it.each(ops)('AC-IMP-FW R1 P2-2 %s 本人仅失败审计、无台账时回查 40
   expect(evidence).toEqual([{ audited: true, ledger: false }]);
   expect(await absent(x, id)).toBe(ref);
 });
+
+for (const stage of ['正常规范化', '已规范化'] as const) {
+  it.each(ops)(`AC-IMP-FW R2 %s ${stage}的深层 revision 按权限拒绝且不占用命令键`, async (op) => {
+    const x = await setup();
+    const submitting = op === 'execute';
+    if (submitting) expect((await x.send('decisions', fill())).status).toBe(200);
+    const valid = submitting ? { revision: 2 } : fill();
+    const ref = await missing(await x.send(op, valid, {}, randomUUID()));
+    const idempotencyKey = randomUUID();
+    const nested = '['.repeat(8000) + '1' + ']'.repeat(8000);
+    const raw = submitting ? `{"revision":${nested}}` : `{"decisions":[],"revision":${nested}}`;
+    // 各层键序已规范，第二组直接返回原值，独立覆盖后续指纹序列化，不依赖引擎的栈深边界。
+    const spy = stage === '已规范化' ? vi.spyOn(context, 'canonicalReceipt').mockImplementation((v) => v) : undefined;
+    x.rights.allowed = false;
+    expect(await missing(await x.sendRaw(op, raw, idempotencyKey))).toBe(ref);
+    x.rights.allowed = true;
+    await error(await x.sendRaw(op, raw, idempotencyKey), 400, 'VALIDATION_FAILED');
+    spy?.mockRestore();
+    expect((await x.send(op, valid, { idempotencyKey })).status).toBe(submitting ? 202 : 200);
+  });
+}
