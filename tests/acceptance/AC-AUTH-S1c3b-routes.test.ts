@@ -1,3 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { tenantLocalDate } from '@italent/domain';
+import { runCommand } from '../../apps/api/src/commands.js';
+import { AppError } from '../../apps/api/src/errors.js';
+import * as jobs from '../../apps/api/src/modules/succession/calc-jobs.js';
+import { enqueueCalcRun } from '../../apps/api/src/modules/succession/calc-enqueue.js';
+import * as populations from '../../apps/api/src/modules/succession/config-store.js';
+import { platformGuard } from '../../apps/api/src/modules/succession/platform-routes.js';
+import { configWorld } from './AC-SC-config-support.js';
 import { bootstrapTenantAdmin } from '@italent/api';
 import { getUser, setUserStatus, sql, withTenant, type PlatformCommandContext } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
@@ -242,4 +251,262 @@ describe.skipIf(testDbMode() !== 'pg')('平台会话与租户会话入口', () =
       },
     );
   }
+});
+
+async function dispatchFixture(size: number) {
+  const { db } = database();
+  const api = await sessionApp(db);
+  const { id: userId } = await newUser(db);
+  const { id: tenantId } = await newTenant(db);
+  await member(db, tenantId, userId);
+  await makeOperator(db, userId);
+  const { token } = await plantSession(db, userId);
+  const key = cmd().commandId;
+  const kind = 'org_stats';
+  const page = vi.fn(async () => userId);
+  const dispatch = jobs.dispatchCalcJobs;
+  const producer: jobs.CalcProducer = {
+    kind,
+    async runTenant(tx, tenant, now) {
+      await enqueueCalcRun(
+        tx,
+        {
+          tenantId,
+          kind,
+          trigger: 'manual',
+          requestedBy: userId,
+          businessDate: tenantLocalDate(now, tenant.timezone),
+          commandId: key,
+          objects: Array.from({ length: size }, () => ({ objectId: randomUUID(), objectType: 'org' })),
+        },
+        now,
+      );
+    },
+  };
+  const spy = vi
+    .spyOn(jobs, 'dispatchCalcJobs')
+    .mockImplementation((deps, input) =>
+      dispatch(
+        deps,
+        input,
+        [producer],
+        [{ kind, objectType: 'org', authorizePage: page, execute: async () => 'written' }],
+      ),
+    );
+  const read = () =>
+    withTenant(db, tenantId, async (tx) =>
+      rowsOf(
+        await tx.execute(sql`SELECT status,revision,
+      (SELECT count(*)::int FROM command_ledger WHERE command_id=${key}) receipts,
+      (SELECT count(*)::int FROM succession_calc_run_objects WHERE outcome='written') written
+      FROM succession_calc_runs WHERE command_id=${key}`),
+      ),
+    );
+  const send = () => post(api, token, '/api/platform/succession/jobs/run', { tenantId, kind }, '', 0, key);
+  const logout = async () => {
+    expect((await api.logout(token)).status).toBe(204);
+    return userId;
+  };
+  const blockRun = (start?: () => void) =>
+    withTenant(db, tenantId, async (tx) => {
+      await tx.execute(sql`SELECT id FROM succession_calc_runs WHERE command_id=${key} FOR UPDATE`);
+      start?.();
+      await waitForBlocked(db, 1);
+      await logout();
+    });
+  return { send, logout, read, page, blockRun, restore: () => spy.mockRestore() };
+}
+
+it('R1 有效运营会话提交任务页并保留生产回执', async () => {
+  const f = await dispatchFixture(1);
+  try {
+    expect((await f.send()).status).toBe(200);
+    expect(await f.read()).toEqual([{ status: 'succeeded', revision: 2, receipts: 1, written: 1 }]);
+  } finally {
+    f.restore();
+  }
+});
+
+describe.skipIf(testDbMode() !== 'pg')('R1 提交前另一连接登出', () => {
+  it.each([1, 201])('任务页内登出仅回滚当前页，冻结 %i 个对象', async (size) => {
+    const f = await dispatchFixture(size);
+    try {
+      if (size > 200) expect((await f.send()).status).toBe(200);
+      f.page.mockImplementationOnce(f.logout);
+      const result = await f.send();
+      expect.soft(result.status).toBe(401);
+      expect(await result.text()).not.toContain('runIds');
+      const previous =
+        size > 200 ? { status: 'running', revision: 2, written: 200 } : { status: 'pending', revision: 1, written: 0 };
+      expect(await f.read()).toEqual([{ ...previous, receipts: 1 }]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it('已结束任务同键重放在页事务等 run 锁时登出', async () => {
+    const f = await dispatchFixture(1);
+    try {
+      expect((await f.send()).status).toBe(200);
+      let response!: Promise<Response>;
+      await f.blockRun(() => {
+        response = f.send();
+      });
+      expect((await response).status).toBe(401);
+      expect(f.page).toHaveBeenCalledTimes(1);
+      expect(await f.read()).toEqual([{ status: 'succeeded', revision: 2, receipts: 1, written: 1 }]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it('失败收尾事务等 run 锁时登出，不落 blocked', async () => {
+    const f = await dispatchFixture(1);
+    let blocker!: Promise<void>;
+    try {
+      f.page.mockImplementationOnce(async () => {
+        // 先排在本页的 run 锁后面，页回滚后由阻塞者接手，等收尾事务也进入等待。
+        blocker = f.blockRun();
+        await waitForBlocked(database().db, 1);
+        throw new Error('合成页故障');
+      });
+      const response = await f.send();
+      await blocker;
+      expect.soft(response.status).toBe(401);
+      expect(await f.read()).toEqual([{ status: 'pending', revision: 1, receipts: 1, written: 0 }]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it('建号邮箱冲突，回查未命中时不能向已登出的操作者披露 EMAIL_TAKEN', async () => {
+    const { db } = database();
+    const api = await sessionApp(db);
+    const actor = await newUser(db);
+    await makeOperator(db, actor.id);
+    const { token } = await plantSession(db, actor.id);
+    const send = () => post(api, token, '/api/platform/users', { email: actor.email, displayName: '重名' });
+    const conflict = await send();
+    expect(conflict.status).toBe(409);
+    expect(await conflict.text()).toContain('EMAIL_TAKEN');
+    const original = platform.platformMeta;
+    let checks = 0;
+    const spy = vi.spyOn(platform, 'platformMeta').mockImplementation((operator, key) => {
+      const meta = original(operator, key);
+      return {
+        ...meta,
+        recheck: async (ctx, targets) => {
+          await meta.recheck!(ctx, targets);
+          if (!targets && ++checks === 2) expect((await api.logout(token)).status).toBe(204);
+        },
+      };
+    });
+    try {
+      const result = await send();
+      expect(checks).toBe(2);
+      expect(result.status).toBe(401);
+      expect(await result.text()).not.toContain('EMAIL_TAKEN');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('租户台账的平台命令失败后查无回执，首次未命中不持锁，回查准入后登出', async () => {
+    const { db } = database();
+    const api = await sessionApp(db);
+    const { id: userId } = await newUser(db);
+    await makeOperator(db, userId);
+    const tenant = await newTenant(db);
+    const { id: sessionId, token } = await plantSession(db, userId);
+    const guard = platformGuard(userId, {
+      userId,
+      sessionId,
+      epoch: '0',
+      lockNow: () => new Date(api.clock.now).toISOString(),
+    });
+    const hold = vi.fn(guard.hold!);
+    let checks = 0;
+    const run = runCommand(
+      db,
+      { tenantId: tenant.id, timezone: tenant.timezone, userId },
+      {
+        id: cmd().commandId,
+        fingerprint: {},
+        guard: {
+          hold,
+          before: async (tx) => {
+            await guard.before(tx);
+            if (++checks === 2) expect((await api.logout(token)).status).toBe(204);
+          },
+        },
+        execute: async () => {
+          expect(hold).not.toHaveBeenCalled();
+          throw new AppError('NOT_FOUND', '合成业务错误');
+        },
+      },
+    );
+    await expect(run).rejects.toMatchObject({ status: 401 });
+    expect(hold).toHaveBeenCalledTimes(1);
+  });
+
+  it('规则删除后同键重编译正常报 404，失败回查读完规则后登出改报 401', async () => {
+    const { db } = database();
+    const world = await configWorld(db);
+    const saved = await world.create();
+    await makeOperator(db, world.admin.id);
+    const api = await sessionApp(db);
+    const { token } = await plantSession(db, world.admin.id);
+    const key = cmd().commandId;
+    const send = () =>
+      post(api, token, '/api/platform/succession/rules/recompile', { tenantId: world.tenant.id }, '', 0, key);
+    expect((await send()).status).toBe(200);
+    expect((await world.request('DELETE', '/populations/' + saved.id, { ifMatch: saved.revision + 1 })).status).toBe(
+      200,
+    );
+    expect((await send()).status).toBe(404);
+    const load = populations.populationViews;
+    let reads = 0;
+    const spy = vi.spyOn(populations, 'populationViews').mockImplementation(async (...args) => {
+      const views = await load(...args);
+      if (++reads === 2) expect((await api.logout(token)).status).toBe(204);
+      return views;
+    });
+    try {
+      const result = await send();
+      expect(reads).toBe(2);
+      expect(result.status).toBe(401);
+      expect(await result.text()).not.toContain('NOT_FOUND');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+it.skipIf(testDbMode() !== 'pg')('R1 停用等待成员行时已锁 users，尚未锁 state 和会话', async () => {
+  const { db } = database();
+  const { id: tenantId } = await newTenant(db);
+  const { id: userId } = await newUser(db);
+  const target = await newUser(db);
+  await makeOperator(db, userId);
+  await member(db, tenantId, target.id);
+  const { id: sessionId } = await plantSession(db, userId, { createdAt: Date.now() });
+  const platformSession = { userId, sessionId, epoch: '0', lockNow: () => null };
+  const meta = platform.platformMeta({ userId, platformSession }, cmd().commandId);
+  let pending!: ReturnType<typeof setUserStatus>;
+  const free = await withTenant(db, tenantId, async (tx) => {
+    await tx.execute(sql`SELECT id FROM tenant_memberships WHERE user_id=${target.id} FOR NO KEY UPDATE`);
+    pending = setUserStatus(db, { userId: target.id, expectedRevision: target.revision, status: 'disabled' }, meta);
+    expect(await settledOrBlocked(db, pending, 1)).toBe('blocked');
+    return db.transaction(async (probe) => {
+      const users = await probe.execute(sql`SELECT id FROM users WHERE id=${target.id} FOR SHARE SKIP LOCKED`);
+      const state = await probe.execute(sql`SELECT user_id FROM auth_account_state
+        WHERE user_id IN (${userId}, ${target.id}) FOR UPDATE SKIP LOCKED`);
+      const session = await probe.execute(
+        sql`SELECT id FROM auth_sessions WHERE id=${sessionId} FOR UPDATE SKIP LOCKED`,
+      );
+      return [users, state, session].map((query) => rowsOf(query).length);
+    });
+  });
+  expect((await pending).status).toBe('disabled');
+  expect(free).toEqual([0, 2, 1]);
 });
