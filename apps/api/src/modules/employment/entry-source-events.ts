@@ -4,6 +4,7 @@
  * - 多个订阅方按名称顺序调用，与登记先后无关；订阅方抛错使整笔写入回滚（只应在存储不可用等无法继续时抛出）；
  * - 本片只发事件，没有业务订阅方（S3 的撤销服务才登记）。事件不带个人信息，只带来源 ID、变化种类与 revision。
  */
+import type { EmploymentContext } from './types.js';
 import type { Tx } from '@italent/db';
 import type { ESignSourceEvent, ESignSourceEventContext } from '@italent/domain';
 
@@ -35,7 +36,12 @@ const publicContext = (ctx: ESignSourceEventContext): ESignSourceEventContext =>
 });
 
 export const entrySourceEvents = {
-  async emit(tx: Tx, ctx: ESignSourceEventContext, event: ESignSourceEvent): Promise<void> {
+  async emit(
+    tx: Tx,
+    ctx: ESignSourceEventContext & Pick<EmploymentContext, 'lockLinkedSignatures'>,
+    event: ESignSourceEvent,
+  ): Promise<void> {
+    await ctx.lockLinkedSignatures?.(tx);
     for (const handler of subscribers()) await handler(tx, publicContext(ctx), event);
   },
 };
