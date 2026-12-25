@@ -3,6 +3,7 @@ import { getUser, sql, type Db } from '@italent/db';
 import { addDays } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
+import { entrySourceEvents } from '../../apps/api/src/modules/employment/entry-source-events.js';
 import * as binding from '../../apps/api/src/modules/permission/user-provisioning.js';
 import * as worker from '../../apps/api/src/modules/employment/exit-account-worker.js';
 import { downstreamWorld } from './AC-EXIT-downstream-support.js';
@@ -35,10 +36,12 @@ async function pending(db: Db, today: string, occupied = false, cancelled = fals
   if (cancelled)
     entry = await ok<Entry>(await x.session.request('POST', path + '/cancel', { ifMatch: entry.revision, body: {} }));
   const email = occupied ? (await getUser(db, x.session.user.id))!.email : `changed-${uniqueSuffix()}@example.com`;
-  await x.sqlRows(sql`INSERT INTO personnel_employee_versions(tenant_id, employee_id, revision, command_id, created_by, name, email)
+  await x.sqlRows(sql`
+    INSERT INTO personnel_employee_versions(tenant_id, employee_id, revision, command_id, created_by, name, email)
     SELECT e.tenant_id,e.id,coalesce(max(v.revision),0)+1,'contact',${x.session.user.id}::uuid,e.name,${email}
     FROM employment_employees e LEFT JOIN personnel_employee_versions v
-    ON v.tenant_id=e.tenant_id AND v.employee_id=e.id WHERE e.id=${employee.id}::uuid GROUP BY e.tenant_id,e.id,e.name`);
+    ON v.tenant_id=e.tenant_id AND v.employee_id=e.id WHERE e.id=${employee.id}::uuid
+    GROUP BY e.tenant_id,e.id,e.name`);
   const snapshot = async () => ({
     user: await getUser(db, userId),
     tasks: await x.sqlRows(sql`SELECT * FROM exit_account_tasks WHERE employee_id=${employee.id}::uuid`),
@@ -92,6 +95,7 @@ it.each(['提交失败', '登录名占用'])('改期整单回滚：%s', async (r
 
 it.each(['只改日期', '只改雇佣关系', '已取消只改日期', '改期到当天'])('换单账号只处理一次：%s', async (mode) => {
   const f = await pending(database().db, today, false, mode === '已取消只改日期');
+  const deleted = vi.spyOn(entrySourceEvents, 'emit');
   const rename = vi.spyOn(binding, 'changeRehireLoginEmail');
   const drain = vi.spyOn(worker, 'drainExitAccounts');
   const hire = mode === '改期到当天';
@@ -109,6 +113,8 @@ it.each(['只改日期', '只改雇佣关系', '已取消只改日期', '改期�
     expect(after.user).toEqual(f.before.user);
     expect(after.tasks).toEqual(f.before.tasks);
   } else {
+    expect(deleted).toHaveBeenCalledOnce();
+    expect(deleted).toHaveBeenCalledBefore(rename);
     expect(rename).toHaveBeenCalledOnce();
     expect(drain).toHaveBeenCalledOnce();
     expect(after.user).toMatchObject({ email: f.email.toLowerCase(), status: hire ? 'active' : 'disabled' });
