@@ -156,8 +156,10 @@ it('AC-OA-39 V3 禁改列与整批纯载荷错误先于行查找', async () => {
     [end, [{ itemId: add.id }]],
     [end, [cell(add.id, '坏日期')]],
     [dept, [cell(add.id, null)]],
+    [pos, [cell(add.id, { itemRef: null })]],
   ] as const) {
-    const res = await send({ [pos]: [cell(randomUUID(), null)], [key]: values });
+    const stranger = key === pos ? end : pos;
+    const res = await send({ [stranger]: [cell(randomUUID(), null)], [key]: values });
     await status(res, 400);
     expect(((await res.json()) as { error: { message: string } }).error.message).toMatch(
       /明细字段须按行给值|兼职明细字段格式不正确/,
@@ -228,7 +230,7 @@ it('AC-OA-39 V6 节点与审批人现权取交集', async () => {
 });
 
 it('AC-OA-08 V7 新生效日决定转移和结束的边界，缩范围整次回滚', async () => {
-  const { w, move, stop, date, send, state } = await setup();
+  const { w, add, move, stop, date, send, state } = await setup();
   const before = await state();
   const effectiveDate = addDays(date, -3);
   const cutoff = addDays(effectiveDate, -1);
@@ -236,7 +238,7 @@ it('AC-OA-08 V7 新生效日决定转移和结束的边界，缩范围整次回�
   const bad = await edit(addDays(date, -1));
   await status(bad, 400);
   expect(await bad.text()).toContain('结束日期须在');
-  const outside = await send({ adjustmentRange: [w.a], [dept]: [cell(move.id, w.b)] });
+  const outside = await send({ adjustmentRange: [w.a], [dept]: [cell(add.id, w.a), cell(move.id, w.b)] });
   await expectError(outside, 400, 'VALIDATION_FAILED', 'ORG_ADJUSTMENT_OUT_OF_RANGE');
   expect(await state()).toEqual(before);
   await status(await edit(cutoff));
@@ -451,4 +453,26 @@ it('AC-OA-08 V7 原兼职变更不刷新基线，仍由整单校验拒绝', asyn
   const before = await state();
   await expectError(await send({ [pos]: [cell(move.id, null)] }), 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
   expect(await state()).toEqual(before);
+});
+
+it('AC-OA-39 V9 原兼职换到可见部门后仍复核首次原部门的组织与任职范围', async () => {
+  const { w, move, employeeId, send } = await setup();
+  const key = randomUUID();
+  const replay = () => send({ [pos]: [cell(move.id, null)] }, key);
+  await status(await replay());
+  await w.inTenant(async (tx) => {
+    await tx.execute(sql`INSERT INTO employment_payload_versions
+ (tenant_id,employee_id,business_id,version_no,previous_version_id,command_id,trigger_business_id,
+ kind,mode,effective_date,form_id,selected_staff_id,is_record_snapshot,department_id)
+ SELECT tenant_id,employee_id,business_id,version_no+1,id,${randomUUID()},business_id,
+ kind,mode,effective_date,form_id,selected_staff_id,true,${w.a}
+ FROM employment_payload_versions WHERE business_id=${move.partTimeRecordId} AND version_no=1`);
+    await tx.execute(sql`UPDATE employment_business_objects SET revision=revision+1 WHERE id=${move.partTimeRecordId}`);
+  });
+  await status(await replay());
+  w.access.org = only(w.a, w.b, w.subject);
+  await replayMissing(await replay());
+  w.access.org = ALL;
+  w.access.employment = onlyPeople(w.a, employeeId);
+  await replayMissing(await replay());
 });
