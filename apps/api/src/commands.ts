@@ -370,7 +370,7 @@ export async function replayAfterFailure(
 async function ledgerExit(tx: Tx, key: LedgerKey, guard?: CommandGuard): Promise<CommandResult | undefined> {
   if (key.ctx?.session) await recheckTenant(tx, key.ctx);
   await guard?.before(tx);
-  const replay = await findReplay(tx, key.commandId, key.requestHash, guard);
+  const replay = await findReplay(tx, key, guard);
   if (replay) await guard?.replayed?.(tx, replay);
   if (replay && key.ctx?.session) await holdTenant(tx, key.ctx);
   return replay;
@@ -380,10 +380,19 @@ export function commandHash(userId: string, fingerprint: unknown): string {
   return createHash('sha256').update(JSON.stringify({ userId, fingerprint })).digest('hex');
 }
 
+/** 总回执已提交，独立投影也要在披露前持锁复核同一会话（正式登录 §5.5.1）。 */
+export function projectBatchReceipt<T>(db: Db, ctx: TenantContext, project: (tx: Tx) => Promise<T>): Promise<T> {
+  return withTenant(db, ctx.tenantId, async (tx) => {
+    if (ctx.session) await recheckTenant(tx, ctx);
+    const receipt = await project(tx);
+    if (ctx.session) await holdTenant(tx, ctx);
+    return receipt;
+  });
+}
+
 async function findReplay(
   tx: Tx,
-  commandId: string,
-  requestHash: string,
+  { commandId, requestHash, ctx }: LedgerKey,
   guard?: CommandGuard,
 ): Promise<CommandResult | undefined> {
   const [entry] = await tx.select().from(commandLedger).where(eq(commandLedger.commandId, commandId));
@@ -391,7 +400,10 @@ async function findReplay(
   const original = { status: entry.responseStatus as ContentfulStatusCode, body: entry.responseBody };
   const conflict = entry.requestHash !== requestHash;
   const voided = voidedCommandHttpStatus(entry) !== undefined;
-  if (conflict || voided) await guard?.conflicted?.(tx, original, voided);
+  if (conflict || voided) {
+    await guard?.conflicted?.(tx, original, voided);
+    if (ctx?.session) await holdTenant(tx, ctx);
+  }
   if (conflict) throw new AppError('IDEMPOTENCY_CONFLICT', '同一命令 ID 已用于不同内容的请求');
   if (voided) throw new AppError('COMMAND_VOIDED', '原命令已作废，请核对后重新提交');
   return original;
