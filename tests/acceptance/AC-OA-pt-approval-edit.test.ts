@@ -675,7 +675,8 @@ it.each(['effectiveDate', 'approvalSubjectOrgId'])('DEC-1510 P3 第二条回执 
   const value = field === 'effectiveDate' ? addDays(date, 1) : w.b;
   await w.inTenant((tx) =>
     tx.execute(sql`INSERT INTO command_ledger (tenant_id,command_id,request_hash,response_status,response_body)
- SELECT tenant_id,${bad},request_hash,response_status,jsonb_set(response_body,${'{editRecords,1,' + field + '}'}::text[],to_jsonb(${value}::text))
+ SELECT tenant_id,${bad},request_hash,response_status,
+   jsonb_set(response_body,${'{editRecords,1,' + field + '}'}::text[],to_jsonb(${value}::text))
  FROM command_ledger WHERE command_id=${key}`),
   );
   await replayMissing(await send(fields, bad));
