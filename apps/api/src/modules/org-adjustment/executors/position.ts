@@ -78,6 +78,7 @@ async function assertMoveHeld(tx: Tx, input: GroupInput, row: PositionRowData, b
         eq(partTimes.tenantId, tenantId),
         eq(partTimes.adjustmentId, adjustment.id),
         eq(partTimes.positionId, row.targetPositionId!),
+        eq(partTimes.executionResult, 1),
       ),
     )
     .limit(1);
