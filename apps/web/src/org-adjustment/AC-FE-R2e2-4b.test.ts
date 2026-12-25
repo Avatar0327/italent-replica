@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { App as AntApp } from 'antd';
-import { act, createElement as h } from 'react';
+import { act, createElement as h, Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, useNavigate } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -779,4 +779,224 @@ it('R2 预览和职位引用日期只在核对后切换', async () => {
   expect(heading()).toContain(changedDate);
   await click(view);
   expect(reads.some((url) => url.includes('/positions/a?asOf=' + changedDate))).toBe(true);
+});
+
+const previewPath = detail + '/preview';
+const orgList = detail + '/items/org';
+const reload = '重读最新版本';
+const heading = () => document.querySelector('[aria-label="调整预览"] h3')?.textContent;
+const treeText = () => document.querySelector('.ant-tree')?.textContent;
+const draggable = () => document.querySelector<HTMLElement>('.ant-tree-title [draggable="true"]');
+function holdRead() {
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => (resolve = done));
+  return { pending, release: () => act(async () => resolve()) };
+}
+
+// 在实际页面的请求边界控制两个读取的完成顺序，不依赖定时器。
+function observeReads() {
+  const request = fetch;
+  const steps: string[] = [];
+  const waits = new Map<string, Promise<void>>();
+  const failures = new Set<string>();
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method !== 'GET' || ![detail, previewPath, orgList, list].includes(url)) return request(url, init);
+    steps.push(url);
+    await waits.get(url);
+    if (failures.has(url)) throw new TypeError('offline');
+    const result = await request(url, init);
+    if (url === detail) steps.push('版本返回');
+    return result;
+  });
+  return { steps, waits, failures };
+}
+
+function expectReadOrder(steps: string[], items?: string) {
+  expect(steps.slice(0, 2)).toEqual([detail, '版本返回']);
+  expect(steps.slice(2)).toContain(previewPath);
+  if (items) expect(steps.slice(2)).toContain(items);
+}
+
+async function startDrag() {
+  const handle = draggable()!;
+  const target = document.querySelectorAll('.ant-tree-title')[1]!.firstElementChild!;
+  await act(async () => {
+    handle.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    target.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
+    target.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    handle.dispatchEvent(new Event('dragend', { bubbles: true }));
+  });
+  const employment = document.querySelector<HTMLInputElement>('[aria-label="是否新增任职"] input')!;
+  await act(async () => employment.click());
+}
+
+it.each(['组织编辑', '组织删除', '职位删除', '预览拖拽'])('R3 竞态 %s 不能拿旧明细配第三版写入', async (action) => {
+  const drag = action === '预览拖拽';
+  const edit = action === '组织编辑';
+  const position = action === '职位删除';
+  const id = position ? 'change' : 'ref';
+  await open(drag ? 'preview' : position ? 'position' : 'org');
+  if (edit) {
+    await click('编辑明细', row(id));
+    await change('简称', '我的简称');
+  }
+  if (drag) await startDrag();
+  const gate = holdRead();
+  const { steps, waits } = observeReads();
+  waits.set(detail, gate.pending);
+  conflict = true;
+  if (edit || drag) await click('保存');
+  else await removeItem(id);
+  conflict = false;
+  expect(writes[0]?.[2]).toBe('1');
+  // 甲的 409 对应第二版，乙在甲收到申请单前保存第三版。
+  advance();
+  await gate.release();
+  await click(checked);
+  const display = drag ? treeText() : row(id).textContent;
+  const order = steps.slice();
+  if (edit) expect(document.querySelector<HTMLInputElement>('[aria-label="组织名称"]')?.value).toBe('他人组织3');
+  if (edit || drag) await click('保存');
+  else await removeItem(id);
+  expect(writes.map((w) => w[2])).toEqual(['1', '3']);
+  expect.soft(display).toContain(position ? '他人职位3' : '他人组织3');
+  expectReadOrder(order, drag ? undefined : position ? list : orgList);
+});
+
+function expectLocked() {
+  expect(button(checked)?.disabled).not.toBe(false);
+  for (const label of [
+    '新建组织',
+    '变更组织',
+    '停用组织',
+    '编辑明细',
+    '新建职位',
+    '变更职位',
+    '停用职位',
+    '复制职位',
+    '删除',
+  ]) {
+    expect(button(label)?.disabled, label).not.toBe(false);
+  }
+  expect(draggable()).toBeNull();
+  expect(writes).toHaveLength(1);
+}
+
+it.each(['org', 'position'])('R3 %s 版本在途、明细在途及中间每次提交到界面时均不可确认', async (section) => {
+  const position = section === 'position';
+  const id = position ? 'change' : 'ref';
+  const items = position ? list : orgList;
+  const exposed: string[] = [];
+  const onRender = () => {
+    if (button(checked)?.disabled === false) exposed.push(row(id)?.textContent ?? '无列表');
+  };
+  const initialEntries = [path + '?id=positions&action=editor&view=' + section];
+  const page = h(Profiler, { id: 'editor', onRender }, h(AdjustmentPage));
+  const children = h(MemoryRouter, { initialEntries }, page);
+  await act(async () => root.render(h(AntApp, null, h(SessionProvider, { session, children }))));
+  const version = holdRead();
+  const rows = holdRead();
+  const { steps, waits } = observeReads();
+  waits.set(detail, version.pending);
+  waits.set(items, rows.pending);
+  conflict = true;
+  await removeItem(id);
+  expectLocked();
+  expect(itemSlot()?.reading).toBe(true);
+  expect.soft(steps).toEqual([detail]);
+  await version.release();
+  expect(itemSlot()?.latest?.revision).toBe(2);
+  expect(steps).toContain(items);
+  expectLocked();
+  expect(exposed).toEqual([]);
+  await rows.release();
+  expect(button(checked).disabled).toBe(false);
+  expect(exposed.length).toBeGreaterThan(0);
+  expect(exposed.every((s) => s.includes(position ? '他人职位2' : '他人组织2'))).toBe(true);
+  expectReadOrder(steps, items);
+});
+
+it.each([detail, previewPath])('R3 保护 拖拽在 %s 未读完前禁用，完成后仍须确认', async (waiting) => {
+  await open('preview');
+  expect(draggable()).toBeTruthy();
+  const gate = holdRead();
+  const { waits } = observeReads();
+  waits.set(waiting, gate.pending);
+  conflict = true;
+  await click('整单刷新基线');
+  expectLocked();
+  await gate.release();
+  expect(draggable()).toBeNull();
+  await click(checked);
+  expect(draggable()).toBeTruthy();
+  expect(writes).toHaveLength(1);
+});
+
+it.each([
+  ['申请单', detail],
+  ['组织列表', orgList],
+  ['职位列表', list],
+  ['预览树', previewPath],
+])('R3 %s 失败不可确认，手动重读按版本在先恢复', async (_, failed) => {
+  const position = failed === list;
+  const id = position ? 'change' : 'ref';
+  await open(position ? 'position' : 'org');
+  const { steps, failures } = observeReads();
+  failures.add(failed);
+  conflict = true;
+  await removeItem(id);
+  conflict = false;
+  expectLocked();
+  expect(button(reload).disabled).toBe(false);
+  failures.clear();
+  steps.length = 0;
+  advance();
+  await click(reload);
+  expectReadOrder(steps, position ? list : orgList);
+  expect(writes).toHaveLength(1);
+  await click(checked);
+  expect(row(id).textContent).toContain(position ? '他人职位3' : '他人组织3');
+  await removeItem(id);
+  expect(writes[1]?.[2]).toBe('3');
+});
+
+it('R3 冲突后预览失败，点重新加载也必须先读版本再读列表和树', async () => {
+  await open('org');
+  const { steps, failures } = observeReads();
+  failures.add(previewPath);
+  conflict = true;
+  await removeItem('ref');
+  expectLocked();
+  failures.clear();
+  steps.length = 0;
+  advance();
+  await click('重新加载');
+  expectReadOrder(steps, orgList);
+  expect(row('ref').textContent).toContain('他人组织3');
+  await click(checked);
+  expect(writes).toHaveLength(1);
+  expect(itemSlot()?.revision).toBe(3);
+});
+
+it.each([false, true])('R3 独立重新加载预览，标题使用本次树的日期，裁剪=%s', async (masked) => {
+  const request = fetch;
+  let fail = true;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url !== previewPath) return request(url, init);
+    if (fail) throw new TypeError('offline');
+    const result = await request(url, init);
+    if (!masked) return result;
+    const tree = await result.json();
+    delete tree.effectiveDate;
+    return Response.json(tree);
+  });
+  await open('org');
+  advance();
+  fail = false;
+  await click('重新加载');
+  await click('预览');
+  expect(treeText()).toContain('他人组织2');
+  expect(detailReads()).toBe(1);
+  expect(writes).toEqual([]);
+  expect(heading()?.trim()).toBe(masked ? '调整预览' : '调整预览 生效日期 ' + changedDate);
 });
