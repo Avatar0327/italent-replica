@@ -1,5 +1,5 @@
 /** F-481 §4.3/6.3：逐条回执，只捕获明确业务拒绝；存储/通知失败整条事务回滚。 */
-import { and, desc, eq, esignTasks, sql, type Tx } from '@italent/db';
+import { and, desc, eq, esignTasks, inArray, sql, type Tx } from '@italent/db';
 import { ESIGN_REMIND_TEMPLATE, ESIGN_NOTICE_BUSINESS_TYPE } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ScopeBusinessContext } from '../permission/module-contracts.js';
@@ -101,7 +101,15 @@ export async function actOnRecords(
   action: 'remind' | 'revoke',
 ) {
   const results = new Map<string, Receipt>();
-  // 锁顺序稳定，交叠批次不会因客户端条目顺序相反而死锁；回执仍保持输入顺序。
+  const ids = items.map(({ id }) => id);
+  // 通知外键会锁收件人成员行，须在首个保存点前锁齐本租户的任务，避免与 Offer 换人同步互等。
+  // 这里只取锁。可见性与逐项回执仍由下方的业务读取判定。
+  await tx
+    .select({ id: esignTasks.id })
+    .from(esignTasks)
+    .where(and(eq(esignTasks.tenantId, ctx.tenantId), inArray(esignTasks.id, ids)))
+    .orderBy(esignTasks.id)
+    .for('update');
   for (const item of [...items].sort((a, b) => a.id.localeCompare(b.id))) {
     try {
       await tx.transaction(async (savepoint) => {

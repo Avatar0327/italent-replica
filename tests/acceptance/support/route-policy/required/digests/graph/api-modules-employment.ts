@@ -3097,16 +3097,17 @@ export const GRAPH: Graph = {
     '#batchGuard',
     '#derivedKey',
     '#failureReceipt',
-    '#visibleBatchReceipt',
     'apps/api/src/modules/employment/exit-handover-launch.ts#handoverSubmitGuard',
     'apps/api/src/modules/employment/exit-handover-launch.ts#submitExitHandover',
   ],
   'apps/api/src/modules/employment/exit-handover-batch.ts#submitHandoverBatch': [
     'apps/api/src/audit/failures.ts#CommandFailureError',
     'apps/api/src/audit/failures.ts#auditedFailure',
+    'apps/api/src/audit/failures.ts#exemptProjectionDenial',
     'apps/api/src/audit/failures.ts#failureResponse',
     'apps/api/src/audit/failures.ts#recordCommandFailure',
     '#runHandoverBatch',
+    '#visibleBatchReceipt',
   ],
   'apps/api/src/modules/employment/exit-handover-batch.ts#visibleBatchReceipt': [
     'apps/api/src/modules/employment/context.ts#commandContext',

@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { insertCommandFailure, RevisionConflictError, type Tx } from '@italent/db';
 import {
   classifyCommandFailure,
+  exemptProjectionDenial,
   CommandFailureError,
   commandFailureEntry,
   failureResponse,
@@ -84,9 +85,12 @@ export async function submitPreparationBatch(
 ): Promise<CommandResult> {
   if (key === undefined) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
   if (!/^[A-Za-z0-9:_-]{1,100}$/.test(key)) throw new AppError('VALIDATION_FAILED', 'Idempotency-Key 格式不合法');
+  let completed: CommandResult | undefined;
   try {
-    return await runPreparationBatch(deps, ctx, key, fingerprint, input, hooks);
+    completed = await runPreparationBatch(deps, ctx, key, fingerprint, input, hooks);
+    return { status: completed.status, body: await visibleBatchReceipt(deps, ctx, completed.body) };
   } catch (error) {
+    if (completed && exemptProjectionDenial(error)) throw error;
     // 子命令可能已独立提交；裸回查 / 裁剪连接错误不能视为整批确定失败，并给出原批次恢复键。
     const failure = classifyCommandFailure(error, 'commit');
     await recordCommandFailure(deps.db, ctx, key, failure);
@@ -172,7 +176,7 @@ async function runPreparationBatch(
       execute: async () => ({ status: 202, body: { items: receipts } }),
     });
   }
-  return { status: completed.status, body: await visibleBatchReceipt(deps, ctx, completed.body) };
+  return completed;
 }
 
 /** 不返回旧受托关系下缓存的回执：当前不再是本人有效受托的项丢弃，不回显任务 ID 与失败原因。 */

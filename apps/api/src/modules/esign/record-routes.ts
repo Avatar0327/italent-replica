@@ -2,6 +2,7 @@
 import { pgErrorCode, withTenant } from '@italent/db';
 import { z } from 'zod';
 import type { Context, Hono } from 'hono';
+import { exemptProjectionDenial } from '../../audit/failures.js';
 import { mapErrors } from '../../audit/request-context.js';
 import { runCommand } from '../../commands.js';
 import { AppError } from '../../errors.js';
@@ -78,7 +79,7 @@ async function batch(c: Context<TenantEnv>, deps: TenantRouteDeps, action: 'remi
       },
     });
     // 初次结果、台账命中与失败回查共享此出口；成功和失败回执都按当前范围复核。
-    const body = await withTenant(deps.db, ctx.tenantId, async (tx) => {
+    const projection = withTenant(deps.db, ctx.tenantId, async (tx) => {
       await button(
         { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) },
         ctx,
@@ -88,6 +89,10 @@ async function batch(c: Context<TenantEnv>, deps: TenantRouteDeps, action: 'remi
       );
       const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, RECORD_OBJECT);
       return trimReceipts(tx, ctx, scope, result.body as { items: Receipt[] });
+    });
+    const body = await projection.catch((error: unknown) => {
+      exemptProjectionDenial(lockConflict(error));
+      throw error;
     });
     return c.json(body, result.status);
   });

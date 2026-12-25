@@ -49,6 +49,9 @@ export const GRAPH: Graph = {
     'apps/api/src/audit/request-context.ts#currentAuditRequest',
     'apps/api/src/system-actor.ts#auditActor',
   ],
+  'apps/api/src/audit/failures.ts#exemptProjectionDenial': [
+    'apps/api/src/audit/request-context.ts#exemptFromFailureAudit',
+  ],
   'apps/api/src/audit/failures.ts#failureResponse': ['#CommandFailureError'],
   'apps/api/src/audit/failures.ts#isDefiniteFailure': ['#CommandFailureError'],
   'apps/api/src/audit/failures.ts#recordCommandFailure': [
