@@ -335,13 +335,17 @@ pg(
   async () => {
     const pool = await singleConnection();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
       expect(pool.poolMax).toBe(1);
       const x = await fixture('tenant', pool.db);
       const response = await Promise.race([
         x.get(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('单连接请求超过 5 秒，检查是否另开连接')), 5000);
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error('单连接请求超过 5 秒，检查是否另开连接'));
+          }, 5000);
         }),
       ]);
       expect(response.status).toBe(200);
@@ -357,7 +361,12 @@ pg(
       expect(x.settings()).toEqual({ level: 'repeatable read', readonly: 'on' });
     } finally {
       clearTimeout(timer);
-      await pool.close();
+      // DbHandle.close 没有时限。直接让 postgres.js 在一秒后收回仍被占用的连接。
+      const db = pool.db as Db & { $client: { end(options: { timeout: number }): Promise<void> } };
+      const closing = db.$client.end({ timeout: 1 });
+      // 保留请求超时的原始诊断，正常路径仍报告清理失败。
+      if (timedOut) await Promise.allSettled([closing]);
+      else await closing;
     }
   },
   15000,

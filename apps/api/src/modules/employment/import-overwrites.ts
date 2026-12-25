@@ -7,8 +7,8 @@ import {
   sql,
   type Tx,
 } from '@italent/db';
-import { diffAuditFields } from '@italent/domain';
-import { paginate } from '../../audit/query.js';
+import { auditQueryWindow, diffAuditFields, tenantLocalDate } from '@italent/domain';
+import { notBefore, paginate, tenantRetention } from '../../audit/query.js';
 import { eventColumns } from '../../audit/routes.js';
 import { visibleChanges, type AuditViewer } from '../../audit/visibility.js';
 import { importAuthority, type ImportViewer } from './import-authority.js';
@@ -24,7 +24,10 @@ export async function overwritePage(
   cursor: string | undefined,
   limit: number,
 ) {
-  const { tenantId } = ctx;
+  const { tenantId, timezone } = ctx;
+  // DEC-198：清理前也要限制事件日期，覆盖记录不接受审计列表的查询区间。
+  const retention = await tenantRetention(tx, tenantId);
+  const { earliest } = auditQueryWindow(tenantLocalDate(ctx.clock(), timezone), retention);
   // §6.3 游标只定位本批中的顺序，不要求上一页末项仍可见。
   const after = cursor
     ? sql`(${links.sheet}, ${links.rowNo}, ${links.seq}) > (
@@ -44,7 +47,15 @@ export async function overwritePage(
         eq(results.rowNo, links.rowNo),
       ),
     )
-    .where(and(eq(links.tenantId, tenantId), eq(links.batchId, id), viewer.dataChanges, after))
+    .where(
+      and(
+        eq(links.tenantId, tenantId),
+        eq(links.batchId, id),
+        viewer.dataChanges,
+        notBefore(sql`${auditEvents.occurredAt}`, earliest, timezone),
+        after,
+      ),
+    )
     .orderBy(links.sheet, links.rowNo, links.seq);
 
   const items = [];

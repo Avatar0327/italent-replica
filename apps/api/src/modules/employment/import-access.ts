@@ -49,7 +49,7 @@ export async function requireImportBatch(tx: Tx, ctx: ImportReader, batchId: str
     }
     return kind;
   } catch (error) {
-    if (error instanceof AppError && error.status < 500) throw missing;
+    if (error instanceof AppError && (error.status === 403 || error.status === 404)) throw missing;
     throw error;
   }
 }

@@ -4957,12 +4957,16 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
   ],
   'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': [
+    'apps/api/src/audit/query.ts#notBefore',
     'apps/api/src/audit/query.ts#paginate',
+    'apps/api/src/audit/query.ts#tenantRetention',
     'apps/api/src/audit/routes.ts#eventColumns',
     'apps/api/src/audit/visibility.ts#visibleChanges',
     'apps/api/src/modules/employment/import-authority.ts#importAuthority',
     'apps/api/src/modules/employment/import-projection.ts#isOverwrite',
     'packages/domain/src/audit/changes.ts#diffAuditFields',
+    'packages/domain/src/audit/retention.ts#auditQueryWindow',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/employment/import-projection.ts#gateVisible': [
     'apps/api/src/modules/employment/import-reasons.ts#sources',
