@@ -1000,3 +1000,36 @@ it.each([false, true])('R3 独立重新加载预览，标题使用本次树的�
   expect(writes).toEqual([]);
   expect(heading()?.trim()).toBe(masked ? '调整预览' : '调整预览 生效日期 ' + changedDate);
 });
+
+it.each([detail, previewPath])('R3 保护 拖拽在 %s 失败后保持上锁，重读并核对才允许操作', async (failed) => {
+  await open('preview');
+  const { failures } = observeReads();
+  failures.add(failed);
+  conflict = true;
+  await click('整单刷新基线');
+  expectLocked();
+  expect(button(reload).disabled).toBe(false);
+  failures.clear();
+  await click(reload);
+  expect(draggable()).toBeNull();
+  await click(checked);
+  expect(draggable()).toBeTruthy();
+  expect(writes).toHaveLength(1);
+});
+
+it('R3 保护 版本已读、树还未返回，组织列表入口不能提前写入', async () => {
+  await open('org');
+  const gate = holdRead();
+  const { waits } = observeReads();
+  waits.set(previewPath, gate.pending);
+  conflict = true;
+  await removeItem('ref');
+  expect(itemSlot()?.latest?.revision).toBe(2);
+  expectLocked();
+  await gate.release();
+  expect(button(checked).disabled).toBe(false);
+  expect(button('删除', row('ref')).disabled).toBe(true);
+  await click(checked);
+  expect(button('删除', row('ref')).disabled).toBe(false);
+  expect(writes).toHaveLength(1);
+});
