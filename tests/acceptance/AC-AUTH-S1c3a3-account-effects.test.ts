@@ -49,7 +49,7 @@ async function start(db: Db, tenant: string, user: string, clock: () => Date, pa
     const initiator = { template: 'esign_revoked_initiator', recipient: user };
     const signer = { template: 'esign_revoked_employee', recipient: employee };
     expect(notices.map(({ template, recipient }) => ({ template, recipient }))).toEqual(
-      expected === 'both' ? [signer, initiator] : expected === 'initiator' ? [initiator] : [],
+      { both: [signer, initiator], initiator: [initiator], neither: [] }[expected],
     );
   };
 }
@@ -87,7 +87,7 @@ async function acceptedToday(db: Db) {
   return { w, tenant, userId, offer, entry, status, move, sync };
 }
 
-it.each([true, false])('Offer 来源撤销在重聘账号处理后判断收件人，当天=%s', async (sameDay) => {
+it.each([true, false])('DEC-1498 Offer 来源撤销在重聘账号处理后判断收件人，当天=%s', async (sameDay) => {
   const db = database().db;
   const { w, tenant, userId, offer, status, move, sync } = await acceptedToday(db);
   const check = await start(db, tenant, w.user.id, () => OF_NOW, 'offers/' + offer.id, offer.revision);
@@ -97,7 +97,7 @@ it.each([true, false])('Offer 来源撤销在重聘账号处理后判断收件�
   await check(userId, sameDay ? 'both' : 'initiator');
 });
 
-it('Offer 同步保存点遇登录名冲突，保留编辑，入职签署的两份撤销通知均不落库', async () => {
+it('DEC-1498 Offer 同步保存点遇登录名冲突，保留编辑，入职签署的两份撤销通知均不落库', async () => {
   const db = database().db;
   const { w, tenant, userId, entry, offer } = await acceptedToday(db);
   const check = await start(
@@ -116,62 +116,68 @@ it('Offer 同步保存点遇登录名冲突，保留编辑，入职签署的两�
   await check(userId, 'neither');
 });
 
-it.each(['改期', '行内编辑', '仍在未来'])('异常管理员交接后重试停用，入职来源换单的撤销通知，%s', async (mode) => {
-  const db = database().db;
-  const w = await approvalWorld(db, uniqueSuffix());
-  const tenant = w.tenant.id;
-  const user = w.hr.id;
-  const employee = await w.employee('合成离职异常管理员');
-  const departmentId = await w.org('合成部门');
-  const userId = w.exceptionAdmin;
-  await installExitSeeds(db, tenant);
-  await bootstrapTenantAdmin(db, { tenantId: tenant, userId: user }, cmd());
-  await withTenant(db, tenant, (tx) =>
-    tx.insert(permissionUserPersonLinks).values({ tenantId: tenant, userId, employeeId: employee.id }),
-  );
-  await w.hire(employee.id, { departmentId });
-  await w.publishedProcess({ nodes: [TRANSFER_NODES[0]!, TRANSFER_NODES[1]!], exceptionAdminUserId: userId });
-  const path = '/api/tenant/employment/employees/' + employee.id;
-  const create = async (body: object) => {
-    const current = await ok<Business>(await w.request(user, 'GET', path));
-    return ok<Business>(await w.request(user, 'POST', path + '/businesses', { ifMatch: current.revision, body }), 201);
-  };
-  const leave = await create({ kind: 'leave', mode: 'direct', lastWorkDate: addDays(APV_TODAY, -1), fields: {} });
-  const retry = '/api/tenant/employment/exit-account/tasks/' + leave.id;
-  const task = () => w.request(user, 'GET', retry).then((r) => ok<Business>(r));
-  expect(await task()).toMatchObject({ status: 'blocked', reason: 'APPROVAL_EXCEPTION_ADMIN_HANDOVER_REQUIRED' });
-  const entry = await create({
-    kind: 'rehire',
-    mode: 'direct',
-    effectiveDate: addDays(APV_TODAY, 2),
-    pendingEntry: true,
-    fields: { departmentId },
-  });
-  const entryPath = 'employment/pending-entries/' + entry.id;
-  const check = await start(db, tenant, user, w.clock, entryPath, entry.revision);
-  await ok(
-    await w.request(user, 'POST', '/api/tenant/approval/exception-admins/handover', {
-      ifMatch: 0,
-      body: { fromUserId: userId, toUserId: await w.member('合成接替人') },
-    }),
-  );
-  await ok(await w.request(user, 'POST', retry + '/retry', { ifMatch: (await task()).revision, body: {} }));
-  expect((await getUser(db, userId))!.status).toBe('disabled');
-  const edit = mode === '行内编辑';
-  const sameDay = mode !== '仍在未来';
-  const effectiveDate = sameDay ? APV_TODAY : addDays(APV_TODAY, 3);
-  await ok(
-    await w.request(user, edit ? 'PATCH' : 'POST', '/api/tenant/' + entryPath + (edit ? '' : '/postpone'), {
-      ifMatch: entry.revision,
-      body: edit ? { effectiveDate, probation: false } : { effectiveDate },
-    }),
-  );
-  expect((await getUser(db, userId))!.status).toBe(sameDay ? 'active' : 'disabled');
-  await check(userId, sameDay ? 'both' : 'initiator');
-});
+it.each(['改期', '行内编辑', '仍在未来'])(
+  'DEC-1498 异常管理员交接后重试停用，入职来源换单的撤销通知，%s',
+  async (mode) => {
+    const db = database().db;
+    const w = await approvalWorld(db, uniqueSuffix());
+    const tenant = w.tenant.id;
+    const user = w.hr.id;
+    const employee = await w.employee('合成离职异常管理员');
+    const departmentId = await w.org('合成部门');
+    const userId = w.exceptionAdmin;
+    await installExitSeeds(db, tenant);
+    await bootstrapTenantAdmin(db, { tenantId: tenant, userId: user }, cmd());
+    await withTenant(db, tenant, (tx) =>
+      tx.insert(permissionUserPersonLinks).values({ tenantId: tenant, userId, employeeId: employee.id }),
+    );
+    await w.hire(employee.id, { departmentId });
+    await w.publishedProcess({ nodes: [TRANSFER_NODES[0]!, TRANSFER_NODES[1]!], exceptionAdminUserId: userId });
+    const path = '/api/tenant/employment/employees/' + employee.id;
+    const create = async (body: object) => {
+      const current = await ok<Business>(await w.request(user, 'GET', path));
+      return ok<Business>(
+        await w.request(user, 'POST', path + '/businesses', { ifMatch: current.revision, body }),
+        201,
+      );
+    };
+    const leave = await create({ kind: 'leave', mode: 'direct', lastWorkDate: addDays(APV_TODAY, -1), fields: {} });
+    const retry = '/api/tenant/employment/exit-account/tasks/' + leave.id;
+    const task = () => w.request(user, 'GET', retry).then((r) => ok<Business>(r));
+    expect(await task()).toMatchObject({ status: 'blocked', reason: 'APPROVAL_EXCEPTION_ADMIN_HANDOVER_REQUIRED' });
+    const entry = await create({
+      kind: 'rehire',
+      mode: 'direct',
+      effectiveDate: addDays(APV_TODAY, 2),
+      pendingEntry: true,
+      fields: { departmentId },
+    });
+    const entryPath = 'employment/pending-entries/' + entry.id;
+    const check = await start(db, tenant, user, w.clock, entryPath, entry.revision);
+    await ok(
+      await w.request(user, 'POST', '/api/tenant/approval/exception-admins/handover', {
+        ifMatch: 0,
+        body: { fromUserId: userId, toUserId: await w.member('合成接替人') },
+      }),
+    );
+    await ok(await w.request(user, 'POST', retry + '/retry', { ifMatch: (await task()).revision, body: {} }));
+    expect((await getUser(db, userId))!.status).toBe('disabled');
+    const edit = mode === '行内编辑';
+    const sameDay = mode !== '仍在未来';
+    const effectiveDate = sameDay ? APV_TODAY : addDays(APV_TODAY, 3);
+    await ok(
+      await w.request(user, edit ? 'PATCH' : 'POST', '/api/tenant/' + entryPath + (edit ? '' : '/postpone'), {
+        ifMatch: entry.revision,
+        body: edit ? { effectiveDate, probation: false } : { effectiveDate },
+      }),
+    );
+    expect((await getUser(db, userId))!.status).toBe(sameDay ? 'active' : 'disabled');
+    await check(userId, sameDay ? 'both' : 'initiator');
+  },
+);
 
 it.each(['改期', '行内编辑', 'Offer 同步', '仍在未来'])(
-  '已打开的准备待办按重聘后的真实账号重算并审计，%s',
+  'DEC-1498 已打开的准备待办按重聘后的真实账号重算并审计，%s',
   async (mode) => {
     const db = database().db;
     const { w, tenant, userId, entry, move, status, sync } = await acceptedToday(db);

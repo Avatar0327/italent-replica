@@ -75,7 +75,7 @@ async function setup(db: Db) {
 
 for (const action of ['单独取消', '编辑同步', '拒绝', '失效'] as const) {
   it.runIf(testDbMode() === 'pg').each([false, true])(
-    action + '与批量撤销不得互等，批量先到=%s',
+    'DEC-1501/1503 ' + action + '与批量撤销不得互等，批量先到=%s',
     async (batchFirst) => {
       const { db } = database();
       const codes: string[] = [];
@@ -127,7 +127,7 @@ for (const action of ['单独取消', '编辑同步', '拒绝', '失效'] as con
   );
 }
 
-it('取消联动关闭时只撤销入职签署，已预锁的 Offer 签署保持原样', async () => {
+it('DEC-1503 取消联动关闭时只撤销入职签署，已预锁的 Offer 签署保持原样', async () => {
   const { w, change, offerId, entryId, tasks } = await setup(database().db);
   await ok(await overrideSetting(w, 'offer.linkage', { entryCancelRejects: false, reapprovalAllowed: true }));
   await ok(await change.单独取消());
