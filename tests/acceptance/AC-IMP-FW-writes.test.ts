@@ -187,7 +187,7 @@ it('V1 勾选后提交，唤醒只写覆盖和新增行，跳过行落终态，�
 it.each(ops)('V2 %s 准入先于坏体、旧版和过期检查（S-11/S-13/T-01）', async (op) => {
   const x = await setup();
   const exit = await setup('exit');
-  const ref = await missing(await x.send(op, execute, {}, randomUUID()));
+  const ref = await missing(await x.send(op, op === 'decisions' ? fill() : execute, {}, randomUUID()));
   await x.batch({ revision: 2, precheckExpiresAt: clock() });
   for (const body of [{ revision: '坏' }, op === 'decisions' ? fill() : execute]) {
     for (const id of ['非UUID', randomUUID()]) expect(await missing(await x.send(op, body, {}, id))).toBe(ref);
@@ -363,7 +363,7 @@ it('V12 回执入库失败，行、批次、审计回滚且不唤醒', async () 
   expect((await x.send('decisions', fill())).status).toBe(200);
   const before = await x.state();
   const spy = wake();
-  await x.run(async (tx) => {
+  await x.db.transaction(async (tx) => {
     await tx.execute(sql`CREATE FUNCTION fw_reject_queue() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'reject queued receipt'; END $$`);
     await tx.execute(sql`CREATE TRIGGER fw_reject_queue BEFORE INSERT ON command_ledger FOR EACH ROW
@@ -376,7 +376,7 @@ it('V12 回执入库失败，行、批次、审计回滚且不唤醒', async () 
     expect(spy).not.toHaveBeenCalled();
     expect(await x.state()).toEqual(before);
   } finally {
-    await x.run(async (tx) => {
+    await x.db.transaction(async (tx) => {
       await tx.execute(sql`DROP TRIGGER fw_reject_queue ON command_ledger`);
       await tx.execute(sql`DROP FUNCTION fw_reject_queue()`);
     });
@@ -402,9 +402,9 @@ it.skipIf(!process.env.TEST_DATABASE_URL).each([
     const requests = Promise.all([submit(a, 0), submit(b, 1)]);
     await vi.waitFor(
       async () => {
-        await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+        // app_owner 可读 pg_stat_activity，租户角色只能看到自己的等待事件。
         const blocked = rowsOf(
-          await tx.execute(sql`SELECT pid FROM pg_stat_activity
+          await x.db.execute(sql`SELECT pid FROM pg_stat_activity
         WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid()`),
         );
         expect(blocked).toHaveLength(2);
