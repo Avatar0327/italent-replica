@@ -232,6 +232,21 @@ describe('AC-CI-F784 push 复用', () => {
       full('a', fixture(), { GITHUB_SHA: commit(first, head) });
     }
   });
+  it('P2-2 侧支合并时退回 before 已替换的旧版本再还原，不是同步现有内容', () => {
+    git('read-tree', base);
+    put('.github/workflows/example.yml', 'current');
+    const before = commit(base);
+    put('app.ts');
+    const feature = commit(before);
+    git('read-tree', head);
+    const rolledBack = commit(feature, base);
+    git('read-tree', feature);
+    const restored = commit(rolledBack, before);
+    const data = fixture();
+    data.run.head_sha = restored;
+    data.log = data.log.replace(head, restored).replace(base, before);
+    full('a', data, { BEFORE: before, GITHUB_SHA: commit(before, restored), HEAD_SHA: restored });
+  });
   it('P2-2 分支合入 main 仅带进 before 已有的 .github 内容仍复用', () => {
     git('read-tree', base);
     put('.github/workflows/example.yml');
