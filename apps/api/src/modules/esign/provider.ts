@@ -53,6 +53,7 @@ export interface ESignProvider {
   ): Promise<readonly { name: string; bytes: Uint8Array }[]>;
 }
 
+// DEC-1488③a：接入真实服务商时，必须在事务提交后再调用外部撤销接口。
 /** 模拟服务商：发起、撤销与提醒为空操作；文件由已授权快照渲染，不产生服务商编号。 */
 export const simulatedProvider: ESignProvider = {
   name: 'simulated',
