@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input, Space, Table, type TableColumnsType } from 
 import { useState } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
+import { changedFields, isBlank } from '../foundation/forms/values.js';
 import { ReferenceSelect } from '../job/JobEditor.js';
 import { ReferenceName } from '../job/ReferenceName.js';
 import { pageText } from '../job/messages.js';
@@ -10,16 +11,22 @@ import { RemoteContent, type RemoteState } from '../org/page-support.js';
 import { choices, dateField, refField, useCreateAccess, type Props } from './CreateActions.js';
 import { EditorActions } from './EditorActions.js';
 import { text } from './messages.js';
-import { display, missing, positionBody, type OrgItem } from './model.js';
+import { display, itemValues, missing, noParent, positionBody, type OrgItem } from './model.js';
 import { useOrgCreate } from './org-create.js';
 
 const tableLayout = { rowKey: 'id', size: 'small', pagination: false, scroll: { x: 'max-content' } } as const;
 const labels = text.positionFields;
 const references: Record<string, string> = { orgId: 'org', postId: 'posts' };
 export type Items = { items: OrgItem[] };
-type TableProps = { date?: string; remote: RemoteState<Items>; orgs?: Items; editor?: Props };
+type TableProps = {
+  date?: string;
+  remote: RemoteState<Items>;
+  orgs?: Items;
+  editor?: Props;
+  editButton?(item: OrgItem): React.ReactNode;
+};
 
-export function PositionTable({ date, remote, orgs, editor }: TableProps) {
+export function PositionTable({ date, remote, orgs, editor, editButton }: TableProps) {
   const { field, dateVisible, positionAllowed } = useCreateAccess(true);
   function render(key: string, value?: string | number | { itemRef: string } | null) {
     if (key === 'executionResult')
@@ -36,16 +43,22 @@ export function PositionTable({ date, remote, orgs, editor }: TableProps) {
   const column = ([dataIndex, title]: [string, string]) => ({ title, dataIndex, render: render.bind(null, dataIndex) });
   const columns: TableColumnsType<OrgItem> = Object.entries(headers).map(column);
   columns.push({ title: text.reason, render: (_, item) => display(item.executionMessage ?? item.executionReason) });
-  function remove(item: OrgItem) {
+  function actions(item: OrgItem) {
     if (!editor || !positionAllowed(item.adjustType)) return null;
+    let canRemove = true;
     for (const [key, value] of Object.entries(item)) {
       if (value === null || value === undefined || !(key in labels || key === 'adjustType')) continue;
-      if (field(key).visible && !field(key).editable) return null;
+      if (field(key).visible && !field(key).editable) canRemove = false;
     }
     const name = field('name').visible ? item.name : null;
-    return <EditorActions {...editor} section="position" item={{ id: item.id, name }} />;
+    return (
+      <Space wrap>
+        {editButton?.(item)}
+        <EditorActions {...editor} section="position" item={{ ...item, name }} canRemove={canRemove} />
+      </Space>
+    );
   }
-  if (editor) columns.push({ title: text.action, render: (_, item) => remove(item) });
+  if (editor) columns.push({ title: text.action, render: (_, item) => actions(item) });
   return (
     <section aria-label={editor ? undefined : text.positionItems}>
       {!editor && <h2>{text.positionItems}</h2>}
@@ -65,40 +78,98 @@ function Target(props: React.ComponentProps<typeof ReferenceSelect>) {
   return <ReferenceSelect {...props} onChange={change} />;
 }
 
-export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
-  const { row, roots, remote, preview, refresh } = props;
-  const { field, positionAllowed, dateVisible, peopleDate } = useCreateAccess(true);
-  const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
-  const [kind, setKind] = useState(0);
-  const nodes = choices(roots);
-  const orgs = nodes.flatMap((n) => (n.itemId && !n.orgId ? [{ id: n.itemId, name: n.name }] : []));
-  const date = peopleDate(row, form);
+// 读回 null 不能推断是否指定过上级。清除下拉选择只撤销改动，显式选择无上级才生成 null。
+function Parent({
+  initial,
+  value,
+  onChange,
+  ...props
+}: React.ComponentProps<typeof ReferenceSelect> & {
+  initial: string | null;
+}) {
+  const clear = value === noParent;
+  return (
+    <Space>
+      <ReferenceSelect {...props} value={clear ? null : value} onChange={(next) => onChange?.(next ?? initial)} />
+      <Button
+        aria-pressed={clear}
+        type={clear ? 'primary' : 'default'}
+        onClick={() => onChange?.(clear ? initial : noParent)}
+      >
+        {text.clearParent}
+      </Button>
+    </Space>
+  );
+}
+
+function positionFields(
+  kind: number,
+  field: ReturnType<typeof useCreateAccess>['field'],
+  date: string,
+  nodes: ReturnType<typeof choices>,
+  base?: Record<string, unknown>,
+) {
   const fields: FormField[] = [];
   const add = (name: keyof typeof labels, required: boolean, control: FormField['control']) => {
     const rules = [{ required, whitespace: true }];
     fields.push({ name, label: labels[name], access: field(name), control, rules, requiredMark: required });
   };
-  if (kind !== 1) {
+  if (!base && kind !== 1) {
     const key = kind === 4 ? 'sourcePositionId' : 'targetPositionId';
     add(key, true, date && <Target kind="positions" date={date} placeholder={labels[key]} />);
   }
   if (kind !== 3) {
-    const required = kind === 1 || kind === 4;
-    const org = refField('orgId', labels.orgId, nodes, field('orgId'), required);
+    const required = kind === 1 || kind === 4 || !isBlank(base?.orgId);
+    const org = refField('orgId', labels.orgId, nodes, field('orgId'), required, base?.orgId);
     fields.push({ ...org, requiredMark: required });
-    add('name', kind === 1, <Input aria-label={labels.name} maxLength={200} />);
-    add('postId', kind === 1, date && <ReferenceSelect kind="posts" date={date} placeholder={labels.postId} />);
-    const parent = date && <ReferenceSelect kind="positions" date={date} placeholder={labels.parentPositionId} />;
-    add('parentPositionId', false, parent);
+    add('name', kind === 1 || !isBlank(base?.name), <Input aria-label={labels.name} maxLength={200} />);
+    add(
+      'postId',
+      kind === 1 || !isBlank(base?.postId),
+      date && <ReferenceSelect kind="posts" date={date} placeholder={labels.postId} />,
+    );
+    const parent = { kind: 'positions', date, placeholder: labels.parentPositionId };
+    const initial = typeof base?.parentPositionId === 'string' ? base.parentPositionId : null;
+    add(
+      'parentPositionId',
+      false,
+      date && (base ? <Parent {...parent} initial={initial} /> : <ReferenceSelect {...parent} />),
+    );
   }
+  return fields;
+}
+
+export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
+  const { row, roots, remote, preview, refresh } = props;
+  const { field, positionAllowed, dateVisible, peopleDate } = useCreateAccess(true);
+  const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
+  const [kind, setKind] = useState(0);
+  const [item, setItem] = useState<OrgItem>();
+  const base = item && (form.state?.baseline ?? itemValues(item, 'position'));
+  const nodes = choices(roots);
+  const orgs = nodes.flatMap((n) => (n.itemId && !n.orgId ? [{ id: n.itemId, name: n.name }] : []));
+  const date = peopleDate(row, form);
+  const fields = positionFields(kind, field, date, nodes, base);
   const dates = dateField(form, dateVisible);
   const denied =
-    !positionAllowed(kind) || !field('adjustType').editable || fields.some((f) => f.requiredMark && !f.access.editable);
+    !positionAllowed(kind) ||
+    (!item && !field('adjustType').editable) ||
+    fields.some((f) => f.requiredMark && !f.access.editable && isBlank(base?.[f.name]));
   const warning = denied ? text.positionDenied : notice;
-  const open = (type: number) => {
+  const open = (type: number, next?: OrgItem) => {
     form.clear();
+    setItem(next);
     setKind(type);
   };
+  function editButton(target: OrgItem) {
+    const type = target.adjustType;
+    if (type !== 1 && type !== 2 && type !== 4) return null;
+    return (
+      <Button disabled={form.locked || preview.loading} onClick={() => open(type, target)}>
+        {text.editItem}
+      </Button>
+    );
+  }
   return (
     <section aria-label={text.positionView}>
       <Space wrap className="oa-preview-controls">
@@ -113,21 +184,24 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
       <FormOverlay
         open={!!kind}
         mode="modal"
-        recordKey={row.id + '/' + kind}
-        title={text.positionActions[kind - 1] ?? ''}
+        recordKey={row.id + '/' + (item?.id ?? kind)}
+        initialValues={base}
+        title={item ? text.editItem : (text.positionActions[kind - 1] ?? '')}
         groups={[{ title: '', fields: [...fields, ...dates] }]}
         notice={date ? warning : text.unverifiableDate}
         submission={{ ...form, locked: form.locked || !date || denied }}
         onClose={() => open(0)}
-        onSubmit={(values) => {
-          const body = (sent: typeof values) => positionBody(sent, nodes, kind);
-          const editable = fields.filter((f) => f.access.editable).map((f) => f.name);
-          return save({ section: 'position', entry: 'position', body }, values, editable);
+        onSubmit={async (values) => {
+          const body = (sent: typeof values) => positionBody(sent, nodes, item ? undefined : kind);
+          const editable = fields.filter((f) => f.access.visible && f.access.editable).map((f) => f.name);
+          if (base && !changedFields(values, base, editable).length) return;
+          const entry = item ? 'edit' : 'position';
+          await save({ section: 'position', entry, itemId: item?.id, baseline: base, body }, values, editable);
         }}
       />
       {!kind && <CommandStatus submission={form} labels={Object.fromEntries(dates.map((f) => [f.name, f.label]))} />}
       {!kind && notice && <Alert type="error" message={notice} />}
-      <PositionTable date={date} remote={remote} orgs={{ items: orgs }} editor={props} />
+      <PositionTable date={date} remote={remote} orgs={{ items: orgs }} editor={props} editButton={editButton} />
     </section>
   );
 }

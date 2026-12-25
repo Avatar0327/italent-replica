@@ -81,8 +81,8 @@ export function useDrag({ row, roots, refresh, preview }: Props) {
   return { drag, modal };
 }
 
-type ActionProps = Props & { item?: OrgItem; section?: 'position' };
-export function EditorActions({ row, roots, selected, refresh, preview, item, section }: ActionProps) {
+type ActionProps = Props & { item?: OrgItem; section?: 'position'; canRemove?: boolean };
+export function EditorActions({ row, roots, selected, refresh, preview, item, section, canRemove }: ActionProps) {
   const { edit, field } = useAdjustmentAccess();
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
   const { form, save, notice } = useOrgCreate(row, refresh, preview, field('effectiveDate').visible);
@@ -92,15 +92,19 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
   const disabled = form.locked || preview.loading;
   function run(action: 'delete' | 'rebase' | 'rebaseAll', itemId?: string) {
     const previous = form.peek()?.context;
-    if (previous?.entry !== action || previous.itemId !== itemId) form.clear();
+    if (previous?.entry !== action || previous.itemId !== itemId || previous.section !== (section ?? 'org'))
+      form.clear();
     // 与新建共用页面上的 CommandStatus，拒绝和未知结果留给内核展示、恢复。
     void save({ section, entry: action, itemId, body: () => ({}) }, {}, []).catch(() => undefined);
   }
   if (!edit) return null;
+  const rebase = section
+    ? item?.baseVersionId && [2, 3, 4].includes(item.adjustType ?? 0)
+    : detail.can('EditOrgApprovalDetail', 'list_row');
   return (
     <>
       <Space wrap>
-        {id && (section || detail.can('DelteOrgApprovalDetail', 'list_row')) && (
+        {id && (section ? canRemove : detail.can('DelteOrgApprovalDetail', 'list_row')) && (
           <>
             <Button danger disabled={disabled} onClick={() => remove(id)}>
               {text.remove}
@@ -120,7 +124,7 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
             </Modal>
           </>
         )}
-        {id && !section && detail.can('EditOrgApprovalDetail', 'list_row') && (
+        {id && rebase && (
           <Button disabled={disabled} onClick={() => run('rebase', id)}>
             {text.rebase}
           </Button>

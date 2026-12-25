@@ -2,6 +2,7 @@ import { ORG_ADJUSTMENT_DETAIL_OBJECT_CODE } from '@italent/domain';
 import { App, Button, Form, Input, InputNumber, Radio, Space, type RadioChangeEvent } from 'antd';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
+import { isLocked } from '../foundation/forms/store.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { rejectionMessage } from '../foundation/client.js';
 import { choices, dateField, refField, useCreateAccess, type Props as CreateProps } from './CreateActions.js';
@@ -101,6 +102,7 @@ function useTarget({ roots, selected, list }: Props, item: OrgItem | undefined, 
 function useItemReader(
   node: PreviewNode | undefined,
   readItem: ReturnType<typeof useOrgCreate>['readItem'],
+  peek: ReturnType<typeof useOrgCreate>['form']['peek'],
   open: (mode: Mode) => void,
 ) {
   const { message } = App.useApp();
@@ -115,7 +117,8 @@ function useItemReader(
     try {
       const item = await readItem(itemId);
       // 读取期间已改选别的节点时丢弃过期响应（成功与失败都丢弃），弹窗标题与提交目标始终是同一节点。
-      if (latest.current?.itemId === itemId) open({ entry: 'edit', item });
+      // DEC-1507：取消冲突弹窗后槽仍锁定，迟到的读取不能重新挂载已取消的草稿。
+      if (latest.current?.itemId === itemId && !isLocked(peek())) open({ entry: 'edit', item });
     } catch (error) {
       if (latest.current?.itemId === itemId) void message.error(rejectionMessage(error));
     }
@@ -149,7 +152,7 @@ export function useChangeActions(props: Props) {
     setMode(next);
     onOpen(!!next);
   };
-  const edit = useItemReader(node, readItem, open);
+  const edit = useItemReader(node, readItem, form.peek, open);
   async function submit(values: Record<string, unknown>) {
     if (!mode || !permitted || (!mode.item && (!node || (list && values.targetOrgId !== node.key))))
       throw new Error(text.orgError);

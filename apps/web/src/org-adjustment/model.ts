@@ -44,6 +44,8 @@ export interface Detail extends Head {
 }
 export interface OrgItem {
   id: string;
+  baseVersionId?: string | null;
+  orgId?: string | { itemRef: string } | null;
   adjustType?: number;
   isStaged?: boolean;
   targetOrgId?: string | null;
@@ -167,13 +169,19 @@ export function itemBody(
   }
   return body;
 }
-export function positionBody(values: Values, nodes: PreviewNode[], adjustType: number): Values {
+export const noParent = 'none';
+export function positionBody(values: Values, nodes: PreviewNode[], adjustType?: number): Values {
   const { orgId, ...body } = itemBody(values, nodes, false);
+  if (body.parentPositionId === noParent) body.parentPositionId = null;
   const org = nodes.find((node) => node.key === orgId);
   const reference = org && !org.orgId ? { orgItemId: org.itemId } : orgId !== undefined && { orgId };
-  return { ...body, ...reference, adjustType };
+  return { ...body, ...reference, ...(adjustType !== undefined && { adjustType }) };
 }
-export function itemValues(item: OrgItem): Values {
+export function itemValues(item: OrgItem, section: 'org' | 'position' = 'org'): Values {
+  if (section === 'position') {
+    const org = item.orgId;
+    return org && typeof org === 'object' ? { ...item, orgId: org.itemRef } : { ...item };
+  }
   const { parentOrgId, parentItemId, transferToOrgId, transferToItemId, ...rest } = item;
   return { ...rest, parentKey: parentOrgId ?? parentItemId, transferKey: transferToOrgId ?? transferToItemId };
 }
