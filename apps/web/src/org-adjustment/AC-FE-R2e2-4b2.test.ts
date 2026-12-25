@@ -454,3 +454,208 @@ it.each(['编辑明细', '单行刷新基线'])('A4 %s 结果未知时换分区�
   expect(button('新建组织').disabled).toBe(false);
   expect(writes).toHaveLength(1);
 });
+
+async function pendingOrgEdit() {
+  await open('preview');
+  const node = [...document.querySelectorAll<HTMLElement>('.ant-tree-title')].find((el) =>
+    el.textContent?.includes('本单组织'),
+  );
+  await act(async () => node!.click());
+  const release = delayNext(orgList);
+  await click('编辑明细');
+  expect(modal()).toBeNull();
+  return release;
+}
+
+it('R1 P2-1 迟到读取不叠在新建弹窗上，已取消的简称不进入新建命令', async () => {
+  const release = await pendingOrgEdit();
+  await click('新建下级组织');
+  await release();
+  const dialogs = [...document.querySelectorAll('.ant-modal')];
+  const overlay = dialogs.find((el) => el.querySelector('.ant-modal-title')?.textContent?.includes('编辑明细'));
+  // 旧实现出现双窗时走完审查中的误写路径，保留实际 POST 证据。
+  if (overlay) {
+    const input = overlay.querySelector<HTMLInputElement>('[aria-label="简称"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '已取消的简称');
+    await act(async () => {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    status = 409;
+    await click('保存', overlay);
+    status = 200;
+    await click('取消', overlay);
+    await click(checked);
+  }
+  await change('组织名称', '本次新建');
+  await click('保存');
+  expect(writes.at(-1)).toEqual([
+    orgEndpoint,
+    'POST',
+    '1',
+    { entry: 'editor.sub', adjustType: 1, parent: { itemId: 'ref' }, name: '本次新建' },
+  ]);
+  expect(dialogs).toHaveLength(1);
+  expect(writes).toHaveLength(1);
+});
+
+it('R1 P2-1 核对后重开同一行，最早的响应不能替换提交基线', async () => {
+  const release = await pendingOrgEdit();
+  await click('编辑明细');
+  await change('简称', '取消的值');
+  status = 409;
+  await click('保存');
+  status = 200;
+  await click('取消');
+  await click(checked);
+  await click('编辑明细');
+  expect(field('组织名称')!.querySelector('input')!.value).toBe('他人组织2');
+  await release();
+  await change('简称', '只改简称');
+  await click('保存');
+  expect(writes[1]).toEqual([orgEndpoint + '/ref', 'PATCH', '2', { shortName: '只改简称' }]);
+});
+
+it.each(['新建下级组织', '删除'])('R1 P2-1 %s 弹窗开过又关闭，旧响应不再开窗', async (action) => {
+  const release = await pendingOrgEdit();
+  await click(action);
+  await click('取消', modal()!);
+  await release();
+  expect(modal()).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it('R1 P2-1 较早的失败在下一次读取发起后静默丢弃', async () => {
+  const send = fetch;
+  let first = true;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === orgList && first) {
+      first = false;
+      return Response.json({ items: [] });
+    }
+    return send(url, init);
+  });
+  const release = await pendingOrgEdit();
+  const second = delayNext(orgList);
+  await click('编辑明细');
+  await release();
+  const stale = document.body.textContent?.includes('该明细已不存在或无权查看');
+  await second();
+  expect(stale).toBe(false);
+  expect(field('组织名称')!.querySelector('input')!.value).toBe('本单组织');
+});
+
+const oldPost = '11111111-1111-4111-8111-111111111111';
+const oldParent = '22222222-2222-4222-8222-222222222222';
+const oldOrg = '33333333-3333-4333-8333-333333333333';
+const newPost = '44444444-4444-4444-8444-444444444444';
+const ownPost = '55555555-5555-4555-8555-555555555555';
+const hiddenLabel = '（不在可见范围）';
+
+function referenceFixture() {
+  const send = fetch;
+  const names: Record<string, string> = { [oldPost]: '原职务', [newPost]: '最新职务', [ownPost]: '本人职务' };
+  const replace = (value: unknown) =>
+    JSON.parse(JSON.stringify(value, (_, v) => ({ old: oldOrg, post: oldPost, b: oldParent })[String(v)] ?? v));
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === list || url === detail + '/preview')
+      return Response.json(replace(await (await send(url, init)).json()));
+    if (url.startsWith('/api/tenant/job/')) {
+      if (url.includes('pageSize=')) return Response.json({ items: [{ id: ownPost, name: names[ownPost] }] });
+      const id = url.split('?')[0]!.split('/').at(-1)!;
+      return Response.json({ name: names[id] });
+    }
+    return send(url, init);
+  });
+}
+function noIds(node: Element) {
+  for (const id of [oldOrg, oldPost, oldParent, newPost, ownPost]) expect(node.textContent).not.toContain(id);
+}
+
+it('R1 P2-2 只读组织、职务、上级职位显示名称或范围提示', async () => {
+  referenceFixture();
+  for (const key of ['orgId', 'postId', 'parentPositionId']) readonly.add('positionItems.' + key);
+  await open();
+  await edit();
+  noIds(modal()!);
+  expect(field('所属组织')?.textContent).toContain('原组织');
+  expect(field('职务')?.textContent).toContain('原职务');
+  expect(field('上级职位')?.textContent).toContain(hiddenLabel);
+  await change('职位名称', '只改名称');
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', '1', { name: '只改名称' }]]);
+});
+it('R1 P2-2 当前值不在候选也显示名称或提示，改名时不清空或补发引用', async () => {
+  referenceFixture();
+  await open();
+  await edit();
+  noIds(modal()!);
+  expect(field('职务')?.textContent).toContain('原职务');
+  expect(field('上级职位')?.textContent).toContain(hiddenLabel);
+  await change('职位名称', '仅名称');
+  await click('保存');
+  expect(writes).toEqual([[endpoint + '/change', 'PATCH', '1', { name: '仅名称' }]]);
+});
+it('R1 P2-2 409 核对区显示原值、最新、我的引用名称，裁剪后不显示旧 ID', async () => {
+  referenceFixture();
+  await open();
+  await edit();
+  revised = { orgId: { itemRef: 'ref' }, postId: newPost, parentPositionId: undefined };
+  const selector = field('职务')!.querySelector('.ant-select-selector')!;
+  await act(async () => {
+    selector.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  });
+  await act(async () => document.querySelector<HTMLElement>('.ant-select-item-option')!.click());
+  status = 409;
+  await click('保存');
+  const table = modal()!.querySelector('table')!;
+  noIds(table);
+  const cells = (key: string) =>
+    [...table.querySelectorAll('tr[data-row-key="' + key + '"] td')].map((cell) => cell.textContent);
+  expect(cells('orgId')).toEqual([
+    '所属组织',
+    expect.stringContaining('原组织'),
+    expect.stringContaining('本单组织'),
+    expect.stringContaining('原组织'),
+  ]);
+  expect(cells('postId')).toEqual([
+    '职务',
+    expect.stringContaining('原职务'),
+    expect.stringContaining('最新职务'),
+    expect.stringContaining('本人职务'),
+  ]);
+  expect(cells('parentPositionId')[1]).toContain(hiddenLabel);
+  status = 200;
+  await click(checked);
+  await click('保存');
+  expect(writes[1]).toEqual([endpoint + '/change', 'PATCH', '2', { postId: ownPost }]);
+});
+
+it('R1 P2-3 保存成功重挂前不能操作，第三版内容和写版本一起更新', async () => {
+  await open();
+  await edit();
+  await change('职位名称', '本人保存');
+  const send = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await send(url, init);
+    if (init.method === 'PATCH' && revision === 2) {
+      expect((await response.clone().json()).revision).toBe(2);
+      revised = { name: '第三版职位', postId: 'other', orgId: { itemRef: 'ref' } };
+      revision = 3;
+    }
+    return response;
+  });
+  const release = delayNext(detail);
+  await click('保存');
+  expect(writes[0]).toEqual([endpoint + '/change', 'PATCH', '1', { name: '本人保存' }]);
+  expect(document.querySelector('[aria-label="组织调整编辑器"]')).toBeNull();
+  expect(button('编辑明细')).toBeUndefined();
+  await release();
+  expect(row('change').textContent).toContain('第三版职位');
+  await edit();
+  expect(nameInput().value).toBe('第三版职位');
+  expect(organization().value).toBe('ref');
+  expect(field('职务')?.textContent).toContain('新职务');
+  await change('职位名称', '再次改名');
+  await click('保存');
+  expect(writes[1]).toEqual([endpoint + '/change', 'PATCH', '3', { name: '再次改名' }]);
+});
