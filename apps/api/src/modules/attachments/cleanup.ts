@@ -7,6 +7,7 @@
  * 每条一个小事务（行锁 SKIP LOCKED + 复核状态），失败回滚后另开事务记 attachment_cleanup_attempts，不影响其他条；
  * 状态推进后文件不再是候选，所以重复执行无额外变化（AGENTS §10 定时任务：可重复执行，失败记次数与原因）。
  */
+import { logJobStepFailure } from '../../runtime-log.js';
 import type { JobRound } from '../../job-round.js';
 import {
   attachmentCleanupAttempts as A,
@@ -251,6 +252,7 @@ async function processFile(
     return done ? ({ fileId, kind, state: 'succeeded' } as const) : null;
   } catch (error) {
     const recorded = await recordFailure(db, tenant, fileId, kind, now, error);
+    if (!recorded) logJobStepFailure('attachments.cleanup', tenant.id, error);
     return recorded ? ({ fileId, kind, state: 'failed', error: cleanupFailureReason(error) } as const) : null;
   }
 }

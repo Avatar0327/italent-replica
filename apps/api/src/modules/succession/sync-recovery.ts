@@ -1,4 +1,5 @@
 /** §4.6：有界恢复扫描；自动重试至多三次，接管失败不消耗次数。 */
+import { logJobStepFailure } from '../../runtime-log.js';
 import type { JobRound } from '../../job-round.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -51,8 +52,10 @@ export async function recoverSyncBatches(deps: SyncDeps, tenantId: string, round
             terminalBatch(current!) ||
             current!.autoRetryCount >= 3 ||
             (current!.nextRetryAt && current!.nextRetryAt > deps.clock())
-          )
+          ) {
+            logJobStepFailure('succession.sync_recovery', tenantId, error);
             return;
+          }
           const count = current!.autoRetryCount + (current!.status === 'blocked' ? 1 : 0);
           await save(
             tx,

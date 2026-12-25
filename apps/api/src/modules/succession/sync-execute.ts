@@ -1,4 +1,5 @@
 /** D2 / SP-09～14：页外续租；页内只取消费记录共享锁；终结另开互斥 → 消费记录事务。 */
+import { logJobStepFailure } from '../../runtime-log.js';
 import {
   and,
   eq,
@@ -105,6 +106,7 @@ class Execution {
           if (local!.nextPageNo > pageNo) throw new PlanFailure('STORAGE_UNAVAILABLE');
           return undefined;
         });
+        if (confirmed || !attempt) logJobStepFailure('succession.sync_recovery', this.key.tenantId, error);
         if (confirmed) return confirmed;
         if (attempt) throw new PlanFailure('STORAGE_UNAVAILABLE');
       }
