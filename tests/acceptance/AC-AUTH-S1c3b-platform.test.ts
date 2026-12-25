@@ -34,7 +34,11 @@ async function operator(db: Db) {
     commandId: cmd().commandId,
     actorUserId: userId,
     recheck: (ctx: PlatformCommandContext, targets?: string[]) =>
-      platform.checkPlatformSession(ctx.tx, session, targets),
+      platform.checkPlatformSession(ctx.tx, session, targets).catch((error: unknown) => {
+        // 并发败者回查可能改报 401/403，保留首次复核的数据库错误作反向对照。
+        expect.soft(pgErrorCode(error)).not.toBe('40P01');
+        throw error;
+      }),
   };
   const change = { userId, expectedRevision: 1 };
   const invalidate = {
