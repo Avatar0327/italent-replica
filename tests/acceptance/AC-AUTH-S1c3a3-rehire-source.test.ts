@@ -100,6 +100,14 @@ async function fixture(db: Db, offerSource: boolean, restore = false) {
   return { revoke, replace, sign, tenantId, entry, userId, taskId, w, offer, hr, offerPath, effectiveDate };
 }
 
+function signal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((ready) => {
+    resolve = ready;
+  });
+  return { promise, resolve };
+}
+
 function observe(db: Db) {
   const codes: string[] = [];
   const observed: Db = Object.create(db);
@@ -118,8 +126,8 @@ it.runIf(testDbMode() === 'pg').each([false, true])(
     const { db } = database();
     const { observed, codes } = observe(db);
     const { revoke, replace, tenantId, entry, userId, taskId } = await fixture(observed, offerSource);
-    const held = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
+    const held = signal();
+    const resume = signal();
     const load = records.loadVisibleSignTask;
     vi.spyOn(records, 'loadVisibleSignTask').mockImplementation(async (...args) => {
       const result = await load(...args);
@@ -178,8 +186,8 @@ it.runIf(testDbMode() === 'pg').each([
     const { observed, codes } = observe(db);
     const { replace, sign, revoke, taskId } = await fixture(observed, offerSource);
     const other = selfSign ? sign : revoke;
-    const held = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
+    const held = signal();
+    const resume = signal();
     const apply = events.applySignEvent;
     vi.spyOn(events, 'applySignEvent').mockImplementation(async (...args) => {
       if (args[2].id === taskId && args[3].type === (replaceFirst ? 'revoked' : 'node_signed')) {
@@ -211,8 +219,8 @@ it.runIf(testDbMode() === 'pg')('DEC-1498 保留已接受 Offer，取消后改�
   const { db } = database();
   const { observed, codes } = observe(db);
   const { replace, revoke, taskId } = await fixture(observed, true, true);
-  const held = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
+  const held = signal();
+  const resume = signal();
   const load = records.loadVisibleSignTask;
   vi.spyOn(records, 'loadVisibleSignTask').mockImplementation(async (...args) => {
     const row = await load(...args);

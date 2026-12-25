@@ -36,6 +36,7 @@ async function pending(db: Db, today: string, occupied = false, cancelled = fals
   if (cancelled)
     entry = await ok<Entry>(await x.session.request('POST', path + '/cancel', { ifMatch: entry.revision, body: {} }));
   const email = occupied ? (await getUser(db, x.session.user.id))!.email : `changed-${uniqueSuffix()}@example.com`;
+  if (!email) throw new Error('占用登录名的夹具账号缺少邮箱');
   await x.sqlRows(sql`
     INSERT INTO personnel_employee_versions(tenant_id, employee_id, revision, command_id, created_by, name, email)
     SELECT e.tenant_id,e.id,coalesce(max(v.revision),0)+1,'contact',${x.session.user.id}::uuid,e.name,${email}
