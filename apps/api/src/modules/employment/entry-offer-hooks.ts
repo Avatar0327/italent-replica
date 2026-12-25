@@ -48,9 +48,13 @@ export interface EntryOfferHooks {
   /**
    * 取消 / 改期动作开始时、取任何员工 / 业务 / 组织锁之前调用（可选）：Offer 侧在这里先锁住关联的 Offer 行，使全系统的锁序
    * 统一为“Offer → 员工 → 业务 → 组织”（Offer 重发等先持 Offer 锁的路径不会与恢复路径成环，F-201 / BE-14b2 第 2 轮审查）。
-   * 没有关联 Offer 时什么也不做。
+   * 有关联时返回签署预锁步骤，仅单独取消在入职来源事件前执行。
    */
-  beforeEntryAction?(tx: Tx, ctx: EmployeeStatusHookContext, event: EntryActionStartEvent): Promise<void>;
+  beforeEntryAction?(
+    tx: Tx,
+    ctx: EmployeeStatusHookContext,
+    event: EntryActionStartEvent,
+  ): Promise<void | ((tx: Tx) => Promise<void>)>;
   onEntryCancelled(tx: Tx, ctx: EmployeeStatusHookContext, event: EntryCancelledEvent): Promise<void>;
   onEntryRestored(tx: Tx, ctx: EmployeeStatusHookContext, event: EntryRestoredEvent): Promise<void>;
   /** 办理入职之后调用（可选，F-192a 的桩不受影响）；`beforeEntryAction` 已在办理入职开始时先锁 Offer。 */

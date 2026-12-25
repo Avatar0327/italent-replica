@@ -126,8 +126,9 @@ export async function cancelPendingEntry(
   recordId: string,
   input: CancelInput,
 ): Promise<EmploymentBusiness> {
-  await entryOfferHooks.beforeAction(tx, ctx, { businessId: recordId });
-  const { record } = await cancelEntryCore(tx, ctx, recordId, input, { rejectUnchanged: true });
+  const lockLinkedSignatures = await entryOfferHooks.beforeAction(tx, ctx, { businessId: recordId });
+  const cancellation = lockLinkedSignatures ? { ...ctx, lockLinkedSignatures } : ctx;
+  const { record } = await cancelEntryCore(tx, cancellation, recordId, input, { rejectUnchanged: true });
   await entryOfferHooks.entryCancelled(tx, ctx, { employeeId: record.employeeId, businessId: recordId });
   return requireSavedBusiness(tx, ctx, recordId);
 }

@@ -2198,6 +2198,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/errors.ts#EmploymentError': ['#EMPLOYMENT_STATUS'],
   'apps/api/src/modules/employment/establishment-confirmation.ts#deleteConfirmed': ['#splitConfirmed'],
+  'apps/api/src/modules/employment/exit-account-hooks.ts#afterReplacementAccount': ['#replacements'],
   'apps/api/src/modules/employment/exit-account-hooks.ts#withReplacementAccountLast': ['#replacements'],
   'apps/api/src/modules/employment/exit-account-routes.ts#accountTaskInTenant': [
     'apps/api/src/modules/employment/exit-account-store.ts#taskKey',

@@ -13,6 +13,7 @@ import { addDays, evaluateCondition, tenantLocalDate } from '@italent/domain';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { recordAudit } from '../../audit/record.js';
 import { adminAncestors } from '../approval/resolver.js';
+import { afterReplacementAccount } from '../employment/exit-account-hooks.js';
 import { isPendingEntryRecord } from '../employment/employee-status.js';
 import { loadPendingContract } from '../employment/entry-pending-contract.js';
 import { loadEmploymentRecord } from '../employment/read-model.js';
@@ -174,27 +175,45 @@ export async function rebaseEntryPreparations(tx: Tx, ctx: EntryLifecycleContext
     stage.state === 'pending' ? await loadEmploymentRecord(tx, ctx.tenantId, stage.currentBusinessId, day) : null;
   const facts = record && isPendingEntryRecord(record) ? await preparationFacts(tx, ctx, record) : null;
   for (const task of current) {
-    let users: string[] = [];
-    // 查询只取 scheduled / open（completed 不在改期范围）。
-    let status = task.status as 'scheduled' | 'open' | 'closed';
-    if (!record || !facts || !matchesPreparationRule(task.ruleSnapshot, facts)) status = 'closed';
-    else if (status === 'open') {
-      const resolved = await resolvePreparationAssignees(tx, record, day, task.ruleSnapshot.assignees);
-      if (resolved.users) users = resolved.users;
-      else status = 'closed';
-    }
-    // 已打开的待办改期或关闭时，原办理人要收到消息；尚未打开的不通知（EN-03：通知改按新日期）。
+    const matched = record && facts && matchesPreparationRule(task.ruleSnapshot, facts);
     const notified = task.status === 'open' ? await openAssignees(tx, ctx.tenantId, task.id) : [];
-    const closing = status === 'closed';
-    const next = await updatePreparationTask(tx, ctx, stage, task, status, users, closing ? 'close' : 'rebase');
-    for (const userId of notified)
-      await notifyPreparation(tx, ctx, {
-        taskId: task.id,
-        userId,
-        kind: 'message',
-        period: `r${next.revision}`,
-        templateCode: closing ? 'onboarding_preparation_closed' : 'onboarding_preparation_rescheduled',
-        payload: { name: task.formSnapshot.name },
-      });
+    const update = (status: 'scheduled' | 'open' | 'closed', users: string[]) =>
+      updatePreparationTask(tx, ctx, stage, task, status, users, status === 'closed' ? 'close' : 'rebase');
+
+    // 不依赖账号的状态在业务步骤内落定。已打开且仍匹配的待办须等重聘完成后才能确定是否还有办理人。
+    let saved: PreparationTask | null = null;
+    if (!matched) saved = await update('closed', []);
+    else if (task.status === 'scheduled') saved = await update('scheduled', []);
+    if (saved && !notified.length) continue;
+    await afterReplacementAccount(
+      tx,
+      async () => {
+        let next = saved;
+        if (!next) {
+          const { users } = await resolvePreparationAssignees(tx, record!, day, task.ruleSnapshot.assignees);
+          next = users ? await update('open', users) : await update('closed', []);
+        }
+        for (const userId of notified)
+          await notifyPreparation(tx, ctx, {
+            taskId: task.id,
+            userId,
+            kind: 'message',
+            period: `r${next.revision}`,
+            templateCode:
+              next.status === 'closed' ? 'onboarding_preparation_closed' : 'onboarding_preparation_rescheduled',
+            payload: { name: task.formSnapshot.name },
+          });
+      },
+      async () => {
+        // UPSERT 也会重新打开已收回的办理人，不能只锁 open 行。
+        if (!saved)
+          await tx
+            .select({ id: assignees.userId })
+            .from(assignees)
+            .where(and(eq(assignees.tenantId, ctx.tenantId), eq(assignees.taskId, task.id)))
+            .orderBy(assignees.userId)
+            .for('update');
+      },
+    );
   }
 }
