@@ -248,7 +248,8 @@ it('AC-OA-08 V7 新生效日决定转移和结束的边界，缩范围整次回�
   expect((await state()).rows.slice(1).map((r) => r.endDate)).toEqual([cutoff, cutoff]);
 });
 
-async function mixed(extraFields: string[] = []) {
+type Reference = 'unrelated' | 'org' | 'position';
+async function mixed(extraFields: string[] = [], reference?: Reference) {
   const editableFields = [
     ...extraFields,
     ...columns,
@@ -261,6 +262,7 @@ async function mixed(extraFields: string[] = []) {
   const { id, effectiveDate } = w.view;
   const org = (await w.item(id, newOrg(w.a))).items[0]!.id;
   const existing = (await w.item(id, rename(w.b))).items[0]!.id;
+  const other = reference && (await w.item(id, newOrg(w.sub))).items[0]!.id;
   const res = await w.call('POST', `${BASE}/${id}/position-items`, {
     ifMatch: await w.revisionOf(id),
     body: { adjustType: 1, name: '合成职位', postId: w.post.id, orgId: w.src },
@@ -284,14 +286,19 @@ async function mixed(extraFields: string[] = []) {
       id,
       operation: 'add',
       itemId: null,
-      input: { operation: 1, employeeId, departmentId: w.a },
+      input: {
+        operation: 1,
+        employeeId,
+        ...(reference === 'org' ? { departmentItemId: org } : { departmentId: w.a }),
+        ...(reference === 'position' && { positionItemId: position }),
+      },
     }),
   );
   const pt = (applied.body as { change: { after: { id: string } } }).change.after.id;
   await w.submitted(id);
   const snapshot = () => w.inTenant((tx) => orgAdjustmentSnapshot(tx, w.tenant.id, id));
   const edit = (fields: Record<string, unknown>) => w.act(id, w.hrbp, 'edit', { fields });
-  return { w, org, existing, position, est, transfer, pt, edit, effectiveDate, snapshot };
+  return { w, org, existing, position, est, transfer, pt, edit, effectiveDate, snapshot, other, employeeId };
 }
 
 it('AC-OA-08 V2 引用本单新增组织与职位，拒绝失效、隐藏和非新增引用', async () => {
@@ -711,4 +718,83 @@ it.each(['effectiveDate', 'approvalSubjectOrgId'])('DEC-1510 P3 第二条回执 
  FROM command_ledger WHERE command_id=${key}`),
   );
   await replayMissing(await send(fields, bad));
+});
+
+const positionOrg = 'positionItems.orgId';
+
+async function previewBatch(reference: Reference, revoked = false) {
+  const batch = await mixed([parentColumn, positionOrg], reference);
+  const { w, pt, effectiveDate, snapshot, edit, other } = batch;
+  const state = async () => ({
+    head: await w.stored(w.view.id),
+    details: await snapshot(),
+    audits: await w.itemAudits(w.view.id),
+  });
+  const before = await state();
+  w.access.org = only(w.a, w.b, w.src, w.view.approvalSubjectOrgId);
+  if (revoked) w.access.deniedButtons.add(editButton);
+  const change = { [end]: [cell(pt, addDays(effectiveDate, 2))] };
+  const reply = async (fields: Record<string, unknown>) => {
+    const res = await edit({ ...change, ...fields });
+    expect(await state()).toEqual(before);
+    return [res.status, await res.text()] as const;
+  };
+  return { ...batch, x: other!, change, reply };
+}
+
+for (const revoked of [false, true]) {
+  const button = revoked ? '已撤按钮' : '保留按钮';
+  it.each(['unrelated', 'org', 'position'] as const)(
+    `DEC-1520 ${button}，兼职混批 %s 引用隐藏组织与不存在逐字相同`,
+    async (reference) => {
+      const { w, position, org, x, reply } = await previewBatch(reference, revoked);
+      const send = (id: string) => {
+        const ref = { itemRef: id };
+        const move = cell(id, w.a);
+        if (reference === 'org') return reply({ [parentColumn]: [cell(org, ref), move] });
+        const assign = { [positionOrg]: [cell(position, ref)] };
+        return reply(reference === 'position' ? { ...assign, [parentColumn]: [move] } : assign);
+      };
+      const hidden = await send(x);
+      const absent = await send(randomUUID());
+      expect([hidden, absent]).toEqual([
+        [400, notFound],
+        [400, notFound],
+      ]);
+    },
+  );
+
+  it(`DEC-1520 ${button}，四个分区被编辑目标隐藏与不存在逐字相同`, async () => {
+    const { w, position, x, est, transfer, employeeId, reply } = await previewBatch('unrelated', revoked);
+    w.access.org = only(w.a, w.b, w.view.approvalSubjectOrgId);
+    w.access.establishment = EMPTY_SCOPE;
+    w.access.employment = onlyPeople(w.a, employeeId);
+    for (const [field, id, value] of [
+      ['orgItems.name', x, '合成组织改名'],
+      ['positionItems.name', position, '合成职位改名'],
+      ['establishmentItems.delta', est, 2],
+      ['transferItems.departmentId', transfer, w.a],
+    ] as const) {
+      const send = (key: string) => reply({ [field]: [cell(key, value)] });
+      const absent = await send(randomUUID());
+      expect(await send(id), field).toEqual(absent);
+      expect(absent[0], field).toBe(revoked ? 403 : 400);
+      if (!revoked) expect(absent[1]).toBe(notFound.replace('partTimeItems', field.split('.')[0]!));
+    }
+  });
+}
+
+it('DEC-1520 无关职位指向可见的非新增组织行，解析失败不抢在审批按钮之前', async () => {
+  const { position, existing, reply } = await previewBatch('unrelated', true);
+  const [code] = await reply({ [positionOrg]: [cell(position, { itemRef: existing })] });
+  expect(code).toBe(403);
+});
+
+it('DEC-1520 组织上级和职位所属组织都可改为可见的本单新增行', async () => {
+  const { w, org, position, x, change, edit, snapshot } = await previewBatch('position');
+  w.access.org = only(w.a, w.b, w.src, w.sub, w.view.approvalSubjectOrgId);
+  const parent = cell(org, { itemRef: x });
+  const fields = { ...change, [parentColumn]: [parent], [positionOrg]: [cell(position, { itemRef: x })] };
+  await status(await edit(fields));
+  expect((await snapshot()).values).toMatchObject({ ...fields, [parentColumn]: expect.arrayContaining([parent]) });
 });
