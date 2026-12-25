@@ -269,6 +269,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/part-time/validation.ts#requirePartTimeRecordScope',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     '#assertTargets',
+    '#forPreview',
     '#parentOf',
     '#plan',
     '#visibleSide',

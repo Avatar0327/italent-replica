@@ -135,6 +135,13 @@ async function assertTargets(tx: Tx, world: ItemWorld, targets: PartTimeItem[]) 
   if (positions.length !== ids.size) throw partTimeNotFound();
 }
 
+// 预检只解析这一侧兼职引用的职位，避免无关职位的无效锚点中断整批判权。
+function forPreview(world: ItemWorld, rows: PartTimeItem[], preview: boolean) {
+  if (!preview) return world;
+  const ids = new Set(rows.map((row) => row.positionItemId));
+  return { ...world, positions: world.positions.filter((row) => ids.has(row.id)) };
+}
+
 export async function judgePartTimeEdits(
   tx: Tx,
   ctx: ApprovalContext,
@@ -151,14 +158,14 @@ export async function judgePartTimeEdits(
     const view = { id: world.view.id, effectiveDate, approvalSubjectOrgId };
     const rows = changes.map((c) => visibleSide(c.before, c.prior?.beforeParent));
     const oldView = saved ? view : beforeWorld.view;
-    const scope = await assertPartTimesVisible(tx, deps, ctx, oldView, rows, beforeWorld);
+    const scope = await assertPartTimesVisible(tx, deps, ctx, oldView, rows, forPreview(beforeWorld, rows, preview));
     const targets = changes.map((c) => visibleSide(c.after, c.prior?.afterParent));
     // DEC-1152：新引用在改挂前也须可达，生效日仍取新侧。
     if (preview) {
       const refs = targets.filter(({ id }) => patches.get(id)?.departmentItemId || patches.get(id)?.positionItemId);
-      await assertPartTimesVisible(tx, deps, ctx, view, refs, beforeWorld);
+      await assertPartTimesVisible(tx, deps, ctx, view, refs, forPreview(beforeWorld, refs, preview));
     }
-    await assertPartTimesVisible(tx, deps, ctx, view, targets, world);
+    await assertPartTimesVisible(tx, deps, ctx, view, targets, forPreview(world, targets, preview));
     if (!saved) await assertTargets(tx, world, targets);
     if (!scope) throw partTimeNotFound();
     const emp = { ...ctx, scope };
