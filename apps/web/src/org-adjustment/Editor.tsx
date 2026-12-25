@@ -3,7 +3,7 @@ import { useAdjustmentAccess } from './commands.js';
 import { useOrgCreate } from './org-create.js';
 import { PositionEditor, type Items } from './PositionItems.js';
 import { Button, Col, Row, Space, Table, Tree, type TreeDataNode } from 'antd';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { allColumns, outcomes, useRoleColumns } from './DetailSections.js';
 import { ChangeActions, useChangeActions } from './ChangeActions.js';
@@ -129,7 +129,9 @@ function useViews(id: string) {
     else next.delete('view');
     setParams(next, { replace: true });
   };
+  const editRead = useRef(0);
   const preview = {
+    editRead,
     // 列表返回前无法排除暂存明细的目标。
     data: (list || position) && !remote.data ? undefined : tree.data,
     loading: remote.loading || tree.loading,

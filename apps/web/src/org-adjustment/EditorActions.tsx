@@ -44,6 +44,7 @@ export function useDrag({ row, roots, refresh, preview }: Props) {
         source.current = undefined;
         if (!x || !x.orgId) return;
         if (cycle(x, node)) return void message.error(text.cycle);
+        preview.editRead.current++;
         form.clear();
         setMove({ from: x.key, to: node.key });
       },
@@ -67,6 +68,7 @@ export function useDrag({ row, roots, refresh, preview }: Props) {
       notice={notice ?? (!preview.loading && !valid && text.refGone)}
       submission={{ ...form, locked: form.locked || !valid }}
       onClose={() => {
+        preview.editRead.current++;
         form.clear();
         setMove(undefined);
       }}
@@ -86,7 +88,11 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
   const { edit, field } = useAdjustmentAccess();
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
   const { form, save, notice } = useOrgCreate(row, refresh, preview, field('effectiveDate').visible);
-  const [removing, remove] = useState<string>();
+  const [removing, setRemoving] = useState<string>();
+  function remove(id?: string) {
+    preview.editRead.current++;
+    setRemoving(id);
+  }
   const node = item ? undefined : flat(roots).find((n) => n.key === selected);
   const id = item?.id ?? node?.itemId;
   const disabled = form.locked || preview.loading;

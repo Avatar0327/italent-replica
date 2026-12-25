@@ -102,6 +102,8 @@ function useTarget({ roots, selected, list }: Props, item: OrgItem | undefined, 
 function useItemReader(
   node: PreviewNode | undefined,
   readItem: ReturnType<typeof useOrgCreate>['readItem'],
+  epoch: Props['preview']['editRead'],
+  mode: Mode | undefined,
   peek: ReturnType<typeof useOrgCreate>['form']['peek'],
   open: (mode: Mode) => void,
 ) {
@@ -110,17 +112,20 @@ function useItemReader(
   useLayoutEffect(() => {
     latest.current = node;
     return () => {
+      epoch.current++;
       latest.current = undefined;
     };
-  }, [node]);
+  }, [node?.itemId, epoch, mode]);
   return async function edit(itemId: string) {
+    const request = ++epoch.current;
+    const current = () => request === epoch.current && latest.current?.itemId === itemId && !isLocked(peek());
     try {
       const item = await readItem(itemId);
       // 读取期间已改选别的节点时丢弃过期响应（成功与失败都丢弃），弹窗标题与提交目标始终是同一节点。
       // DEC-1507：取消冲突弹窗后槽仍锁定，迟到的读取不能重新挂载已取消的草稿。
-      if (latest.current?.itemId === itemId && !isLocked(peek())) open({ entry: 'edit', item });
+      if (current()) open({ entry: 'edit', item });
     } catch (error) {
-      if (latest.current?.itemId === itemId) void message.error(rejectionMessage(error));
+      if (current()) void message.error(rejectionMessage(error));
     }
   };
 }
@@ -152,7 +157,7 @@ export function useChangeActions(props: Props) {
     setMode(next);
     onOpen(!!next);
   };
-  const edit = useItemReader(node, readItem, form.peek, open);
+  const edit = useItemReader(node, readItem, preview.editRead, mode, form.peek, open);
   async function submit(values: Record<string, unknown>) {
     if (!mode || !permitted || (!mode.item && (!node || (list && values.targetOrgId !== node.key))))
       throw new Error(text.orgError);

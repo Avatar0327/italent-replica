@@ -7,7 +7,9 @@ import { changedFields, isBlank } from '../foundation/forms/values.js';
 import { ReferenceSelect } from '../job/JobEditor.js';
 import { ReferenceName } from '../job/ReferenceName.js';
 import { pageText } from '../job/messages.js';
-import { RemoteContent, type RemoteState } from '../org/page-support.js';
+import { referencePath, type JobRow } from '../job/page-model.js';
+import type { Submission } from '../foundation/forms/store.js';
+import { RemoteContent, useRemote, type RemoteState } from '../org/page-support.js';
 import { choices, dateField, refField, useCreateAccess, type Props } from './CreateActions.js';
 import { EditorActions } from './EditorActions.js';
 import { text } from './messages.js';
@@ -102,12 +104,13 @@ function Parent({
   );
 }
 
-function positionFields(
+function usePositionFields(
   kind: number,
   field: ReturnType<typeof useCreateAccess>['field'],
   date: string,
   nodes: ReturnType<typeof choices>,
   base?: Record<string, unknown>,
+  state?: Submission,
 ) {
   const fields: FormField[] = [];
   const add = (name: keyof typeof labels, required: boolean, control: FormField['control']) => {
@@ -120,15 +123,17 @@ function positionFields(
   }
   if (kind !== 3) {
     const required = kind === 1 || kind === 4 || !isBlank(base?.orgId);
-    const org = refField('orgId', labels.orgId, nodes, field('orgId'), required, base?.orgId);
+    const fallback = base ? pageText.hiddenReference : undefined;
+    const options = nodes.map((node) => ({ ...node, name: node.name ?? fallback ?? null }));
+    const org = refField('orgId', labels.orgId, options, field('orgId'), required, base?.orgId, undefined, fallback);
     fields.push({ ...org, requiredMark: required });
     add('name', kind === 1 || !isBlank(base?.name), <Input aria-label={labels.name} maxLength={200} />);
     add(
       'postId',
       kind === 1 || !isBlank(base?.postId),
-      date && <ReferenceSelect kind="posts" date={date} placeholder={labels.postId} />,
+      date && <ReferenceSelect resolveName={!!base} kind="posts" date={date} placeholder={labels.postId} />,
     );
-    const parent = { kind: 'positions', date, placeholder: labels.parentPositionId };
+    const parent = { kind: 'positions', date, placeholder: labels.parentPositionId, resolveName: !!base };
     const initial = typeof base?.parentPositionId === 'string' ? base.parentPositionId : null;
     add(
       'parentPositionId',
@@ -136,7 +141,32 @@ function positionFields(
       date && (base ? <Parent {...parent} initial={initial} /> : <ReferenceSelect {...parent} />),
     );
   }
-  return fields;
+  // 仅投影只读值和差异表，命令槽、回填和 PATCH 对比始终保留原始引用。
+  const changes = base && state?.status === 'conflict' ? state.differences : undefined;
+  function useReference(key: string, kind: string) {
+    const input = fields.find((f) => f.name === key && f.access.visible);
+    const diff = changes?.find((d) => d.field === key);
+    function useName(value: unknown) {
+      const id = input && typeof value === 'string' && value;
+      const lookup = id && date && kind !== 'org' && id !== noParent;
+      const { data } = useRemote<JobRow>(lookup ? `${referencePath(kind)}/${id}?asOf=${date}` : null);
+      if (!id) return missing;
+      if (id === noParent) return text.clearParent;
+      const name = kind === 'org' ? nodes.find((n) => n.key === id)?.name : data?.name;
+      return name ?? pageText.hiddenReference;
+    }
+    const current = state?.latest?.values ?? base;
+    const label = useName(input?.access.editable ? undefined : current?.[key]);
+    if (input && base) input.display = label;
+    return { field: key, before: useName(diff?.before), latest: useName(diff?.latest), mine: useName(diff?.mine) };
+  }
+  const refs = [
+    useReference('orgId', 'org'),
+    useReference('postId', 'posts'),
+    useReference('parentPositionId', 'positions'),
+  ];
+  const differences = changes?.map((d) => refs.find((ref) => ref.field === d.field) ?? d);
+  return { fields, state: state && differences ? { ...state, differences } : state };
 }
 
 export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
@@ -149,7 +179,7 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
   const nodes = choices(roots);
   const orgs = nodes.flatMap((n) => (n.itemId && !n.orgId ? [{ id: n.itemId, name: n.name }] : []));
   const date = peopleDate(row, form);
-  const fields = positionFields(kind, field, date, nodes, base);
+  const { fields, state } = usePositionFields(kind, field, date, nodes, base, form.state);
   const dates = dateField(form, dateVisible);
   const denied =
     !positionAllowed(kind) ||
@@ -189,7 +219,7 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
         title={item ? text.editItem : (text.positionActions[kind - 1] ?? '')}
         groups={[{ title: '', fields: [...fields, ...dates] }]}
         notice={date ? warning : text.unverifiableDate}
-        submission={{ ...form, locked: form.locked || !date || denied }}
+        submission={{ ...form, state, locked: form.locked || !date || denied }}
         onClose={() => open(0)}
         onSubmit={async (values) => {
           const body = (sent: typeof values) => positionBody(sent, nodes, item ? undefined : kind);
