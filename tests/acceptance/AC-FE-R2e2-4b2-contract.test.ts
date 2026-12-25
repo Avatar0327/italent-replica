@@ -6,7 +6,7 @@ import { reader } from './AC-OA-read-support.js';
 
 const db = useTestDb();
 
-it('A8 职位 PATCH 改名称、明确清上级和单行刷新均返回本行、下一版本与 ETag', async () => {
+it('A8 AC-FE-R2e2-4b2 职位 PATCH 改名称、明确清上级和单行刷新均返回本行、下一版本与 ETag', async () => {
   const w = await deactivationWorld(db().db, 'fe4b2');
   const { id } = w.view;
   const target = await w.position(w.a, '合成目标');
@@ -35,6 +35,13 @@ it('A8 职位 PATCH 改名称、明确清上级和单行刷新均返回本行、
   expect(clear).toEqual({ parentPositionId: null });
   expect(await send('PATCH', endpoint + '/' + itemId, clear, itemId)).toMatchObject({ parentPositionId: null });
   await send('POST', path + '/items/position/' + itemId + '/rebase', {}, itemId);
+  w.access.deniedFields.add('name');
+  const denied = await w.call('PATCH', endpoint + '/' + itemId, {
+    body: positionBody({ name: '无权修改' }, []),
+    ifMatch: revision,
+  });
+  expect(denied.status).toBe(403);
+  w.access.deniedFields.clear();
   const rows = await reader(w).itemsRes(id, 'position');
   expect(await rows.json()).toMatchObject({ items: [{ id: itemId, name: '合成新名', parentPositionId: null }] });
 });

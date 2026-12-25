@@ -72,6 +72,7 @@ const checked = '已核对差异，继续编辑';
 const itemSlot = () => store.get(JSON.stringify([session.tenantId, session.identityKey, orgEndpoint]));
 let revision: number;
 let status: number | 'generated';
+let resultType: string;
 let revised: Record<string, unknown>;
 let added: Record<string, unknown>;
 beforeEach(() => {
@@ -83,6 +84,7 @@ beforeEach(() => {
   writes = [];
   status = 200;
   revision = 1;
+  resultType = '';
   revised = {};
   added = {};
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -90,6 +92,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (init.method !== 'GET') {
       writes.push([url, init.method, new Headers(init.headers).get('if-match'), JSON.parse(String(init.body))]);
+      if (!status) throw new TypeError('offline');
       if (status === 409) {
         revision++;
         return Response.json({ error: { code: 'REVISION_CONFLICT', message: '合成版本冲突' } }, { status });
@@ -106,6 +109,15 @@ beforeEach(() => {
       return Response.json({ adjustmentId: 'positions', revision: ++revision, items: [{ id }] });
     }
     reads.push(url);
+    if (url.includes('/commands/'))
+      return Response.json({
+        commandId: url.split('/').at(-2),
+        commandType: resultType,
+        status: 'succeeded',
+        businessId: null,
+        revision: (revision = 2),
+        httpStatus: 200,
+      });
     const effectiveDate = date;
     if (url === detail)
       return Response.json({
@@ -416,5 +428,29 @@ it.each([400, 403, 404, 409, 413])('A7 原样显示 %i 拒绝，保留输入', a
     code === 409 ? '系统生成的职位明细随来源行，不能单独修改或删除' : '合成拒绝' + code,
   );
   expect(nameInput().value).toBe('拒绝后保留');
+  expect(writes).toHaveLength(1);
+});
+
+it.each(['编辑明细', '单行刷新基线'])('A4 %s 结果未知时换分区仍锁定，只接受职位路径回查', async (action) => {
+  await open();
+  status = 0;
+  await click(action, row('change'));
+  const patch = action === '编辑明细';
+  if (patch) {
+    await change('职位名称', '未确认');
+    await click('保存');
+    await click('取消');
+  }
+  await click(org);
+  const type = (section: string) =>
+    patch
+      ? 'PATCH ' + collection + '/:id/' + section + '-items/:id'
+      : 'POST ' + collection + '/:id/items/' + section + '/:id/rebase';
+  resultType = type('org');
+  await click('查询结果');
+  expect(button('新建组织').disabled).toBe(true);
+  resultType = type('position');
+  await click('查询结果');
+  expect(button('新建组织').disabled).toBe(false);
   expect(writes).toHaveLength(1);
 });
