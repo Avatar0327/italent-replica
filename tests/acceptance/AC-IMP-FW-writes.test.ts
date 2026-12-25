@@ -4,6 +4,7 @@ import { eq, exitImportBatches, importRowResults, sql, withTenant, type Tx } fro
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AuthorizationRequest } from '../../apps/api/src/authorization.js';
+import * as commands from '../../apps/api/src/commands.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
 import * as context from '../../apps/api/src/modules/employment/context.js';
@@ -723,10 +724,14 @@ for (const stage of ['正常规范化', '已规范化'] as const) {
     const raw = submitting ? `{"revision":${nested}}` : `{"decisions":[],"revision":${nested}}`;
     // 各层键序已规范，第二组直接返回原值，独立覆盖后续指纹序列化，不依赖引擎的栈深边界。
     const spy = stage === '已规范化' ? vi.spyOn(context, 'canonicalReceipt').mockImplementation((v) => v) : undefined;
+    const run = vi.spyOn(commands, 'runCommand');
     x.rights.allowed = false;
     expect(await missing(await x.sendRaw(op, raw, idempotencyKey))).toBe(ref);
     x.rights.allowed = true;
     await error(await x.sendRaw(op, raw, idempotencyKey), 400, 'VALIDATION_FAILED');
+    for (const [, , command] of run.mock.calls) {
+      expect(JSON.stringify(command.fingerprint).includes(nested)).toBe(false);
+    }
     spy?.mockRestore();
     expect((await x.send(op, valid, { idempotencyKey })).status).toBe(submitting ? 202 : 200);
   });
