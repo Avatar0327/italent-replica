@@ -147,7 +147,6 @@ export const GRAPH: Graph = {
     '#parseItems',
     '#parseTransfers',
     '#planPositionEdits',
-    '#reparented',
     '#revisedRows',
     '#toRefs',
     'apps/api/src/modules/org-adjustment/approval-part-time.ts#judgePartTimeEdits',

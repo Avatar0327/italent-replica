@@ -315,19 +315,17 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
     await judge({ ...world, items, positions }, true);
     await authorizeApprover(tx, ctx, view, fields);
   }
-  const moved = reparented(world, patches, new Set([...partTimes.values()].map((row) => row.departmentItemId)));
   const touched = [...patches.keys()].map((itemId) =>
     world.items.find((item) => item.id === itemId && !item.cascadedFromItemId),
   );
   // 审批人组织范围外的隐藏行与不存在的行同一 400，不经“组织不存在”暴露行存在（F-343 BE-10c 补充）
   const touchesRows = patches.size > 0 || transferPatches.size > 0;
   const hidden = touchesRows ? await hiddenAmong(tx, approverDeps(ctx), ctx, world.items) : new Set<string>();
-  const inaccessible = (id: string) => hidden.has(id) && !moved.has(id);
-  if (touched.some((item) => !item || inaccessible(item.id))) throw invalid('orgItems', ROW_MISSING);
+  if (touched.some((item) => !item || hidden.has(item.id))) throw invalid('orgItems', ROW_MISSING);
   const before = touched.map((item) => item!);
   const after = before.map((item) => ({ ...item, ...toRefs(patches.get(item.id)!) }));
   if (head) await authorizeApprover(tx, ctx, next, fields);
-  await assertRowsInScope(tx, ctx, [...before.filter((row) => !moved.has(row.id)), ...after]);
+  await assertRowsInScope(tx, ctx, [...before, ...after]);
   await authorizeOrgEdits(tx, ctx, patches, before);
   const planned = patches.size ? await planRevisions(tx, ctx.now, world, patches) : { items: world.items, changes: [] };
   const { edits: positionEdits, missing: positionRowsMissing } = planPositionEdits(world, fields);
@@ -344,7 +342,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const edited = new Map(transferEdits.map(([row, changed]) => [row.id, changed]));
   const afterEdits = { ...candidate, transfers: world.transfers.map((row) => edited.get(row.id) ?? row) };
   const affected = headRowsToReplace(world, afterEdits);
-  if ([...affected.keys()].some(inaccessible)) throw invalid('orgItems', ROW_MISSING);
+  if ([...affected.keys()].some((itemId) => hidden.has(itemId))) throw invalid('orgItems', ROW_MISSING);
   const generated = await replaceApprovalHeadRows(tx, ctx, beforeWorld, afterEdits, gate, affected);
   const removed = new Set(generated.removed.map((row) => row.id));
   const revised = {
@@ -371,16 +369,6 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   }
   for (const before of generated.removed) ctx.editRecords?.push({ before, after: null } satisfies ApproverEditRecord);
   for (const after of generated.created) ctx.editRecords?.push({ before: null, after } satisfies ApproverEditRecord);
-}
-
-// DEC-1510：仅新引用的新增组织只改挂上级时，按已验过的候选上级判。
-function reparented(world: ItemWorld, patches: Map<string, ItemPatch>, refs: Set<string | undefined>) {
-  const moved = new Set<string>();
-  for (const row of world.items) {
-    const patch = patches.get(row.id);
-    if (row.adjustType === 1 && refs.has(row.id) && patch?.parent && Object.keys(patch).length === 1) moved.add(row.id);
-  }
-  return moved;
 }
 
 /** 职位 / 编制明细的按行载荷：`<前缀>.<列>` 的每个 `{ itemId, value }` 归并到该行；`orgId` 给 `{ itemRef }` 时改写成 `orgItemId`。 */

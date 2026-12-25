@@ -153,6 +153,11 @@ export async function judgePartTimeEdits(
     const oldView = saved ? view : beforeWorld.view;
     const scope = await assertPartTimesVisible(tx, deps, ctx, oldView, rows, beforeWorld);
     const targets = changes.map((c) => visibleSide(c.after, c.prior?.afterParent));
+    // DEC-1152：新引用在改挂前也须可达，生效日仍取新侧。
+    if (preview) {
+      const refs = targets.filter(({ id }) => patches.get(id)?.departmentItemId || patches.get(id)?.positionItemId);
+      await assertPartTimesVisible(tx, deps, ctx, view, refs, beforeWorld);
+    }
     await assertPartTimesVisible(tx, deps, ctx, view, targets, world);
     if (!saved) await assertTargets(tx, world, targets);
     if (!scope) throw partTimeNotFound();
