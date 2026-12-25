@@ -1044,11 +1044,10 @@ async function r4View(action: string) {
   if (action === '预览拖拽') await click('预览');
   else await click(action === '职位删除' ? view : org);
 }
-async function r4Write(action: string, continuing = false) {
+async function r4Write(action: string) {
   if (action === '组织编辑') {
     await click('编辑明细', row('ref'));
-    if (continuing) expect(document.querySelector<HTMLInputElement>('[aria-label="简称"]')?.value).toBe('甲的简称');
-    else await change('简称', '甲的简称');
+    await change('简称', '甲的简称');
     await click('保存');
   } else if (action === '预览拖拽') {
     await startDrag();
@@ -1101,7 +1100,7 @@ async function recoverCurrent(action: string, steps: string[]) {
   if (action === '预览拖拽') expect(itemSlot()?.values.addEmployment).toBe(true);
   expect(writes).toHaveLength(1);
   await click(checked);
-  await r4Write(action, true);
+  await r4Write(action);
   expect(writes.map((write) => write[2])).toEqual(['1', '3']);
   expect(writes[1]?.[3]).toEqual(writes[0]?.[3]);
 }
@@ -1232,4 +1231,31 @@ it('R4 编辑器已确认后退出，重建详情期间不复用原来的列表'
   expect(row('add').textContent).not.toContain('本单组织');
   await organizations.release();
   expect(writes).toHaveLength(1);
+});
+
+it.each(['组织列表', '预览树'])('R5 %s 取消过的修改不会被写出', async (entry) => {
+  const listView = entry === '组织列表';
+  await open(listView ? 'org' : 'preview');
+  if (!listView) {
+    const node = [...document.querySelectorAll<HTMLElement>('.ant-tree-title')].find((el) =>
+      el.textContent?.includes('本单组织'),
+    );
+    await act(async () => node!.click());
+  }
+  const edit = () => click('编辑明细', listView ? row('ref') : document);
+  await edit();
+  await change('简称', '已取消的简称');
+  conflict = true;
+  await click('保存');
+  conflict = false;
+  expect(writes[0]).toEqual([orgEndpoint + '/ref', 'PATCH', '1', { shortName: '已取消的简称' }]);
+  expect(button(checked).disabled).toBe(false);
+  await click('取消');
+  await click(checked);
+  await edit();
+  await change('组织名称', '仅修改名称');
+  await click('保存');
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual([orgEndpoint + '/ref', 'PATCH', '2', { name: '仅修改名称' }]);
+  expect(writes[1]?.[3]).not.toHaveProperty('shortName');
 });
