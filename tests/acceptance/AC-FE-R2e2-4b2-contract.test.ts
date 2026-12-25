@@ -2,6 +2,7 @@ import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { detailPath, orgReceipt, positionBody } from '../../apps/web/src/org-adjustment/model.js';
 import { deactivationWorld } from './AC-OA-33-support.js';
+import { only } from './AC-OA-head-support.js';
 import { reader } from './AC-OA-read-support.js';
 
 const db = useTestDb();
@@ -44,4 +45,11 @@ it('A8 AC-FE-R2e2-4b2 职位 PATCH 改名称、明确清上级和单行刷新均
   w.access.deniedFields.clear();
   const rows = await reader(w).itemsRes(id, 'position');
   expect(await rows.json()).toMatchObject({ items: [{ id: itemId, name: '合成新名', parentPositionId: null }] });
+  w.access.org = only(w.b);
+  const hidden = await w.call('PATCH', endpoint + '/' + itemId, {
+    body: positionBody({ name: '范围外修改' }, []),
+    ifMatch: revision,
+  });
+  expect(hidden.status).toBe(404);
+  expect(await (await reader(w).itemsRes(id, 'position')).json()).toMatchObject({ items: [] });
 });
