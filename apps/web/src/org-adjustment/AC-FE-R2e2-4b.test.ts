@@ -1038,3 +1038,196 @@ it('R3 保护 版本已读、树还未返回，组织列表入口不能提前写
   expect(button('删除', row('ref')).disabled).toBe(false);
   expect(writes).toHaveLength(1);
 });
+
+const operations = ['组织编辑', '组织删除', '职位删除', '预览拖拽'];
+async function r4View(action: string) {
+  if (action === '预览拖拽') await click('预览');
+  else await click(action === '职位删除' ? view : org);
+}
+async function r4Write(action: string, continuing = false) {
+  if (action === '组织编辑') {
+    await click('编辑明细', row('ref'));
+    if (continuing) expect(document.querySelector<HTMLInputElement>('[aria-label="简称"]')?.value).toBe('甲的简称');
+    else await change('简称', '甲的简称');
+    await click('保存');
+  } else if (action === '预览拖拽') {
+    await startDrag();
+    await click('保存');
+  } else await removeItem(action === '职位删除' ? 'change' : 'ref');
+}
+
+// 挂起旧实例的一个 GET。后续同路径请求独立完成，旧请求即使收到取消信号也能迟到。
+async function leaveDuringRead(action: string, entry: string, switchOrder = false) {
+  await enterFromDetail();
+  await r4View(action);
+  const gate = holdRead();
+  const { steps, waits, failures } = observeReads();
+  if (entry === '自动') waits.set(detail, gate.pending);
+  if (entry === '重新加载') failures.add(previewPath);
+  conflict = true;
+  await r4Write(action);
+  conflict = false;
+  failures.clear();
+  if (entry !== '自动') {
+    if (entry === '重新加载') await click(org);
+    waits.set(detail, gate.pending);
+    await click(entry);
+  }
+  expect(itemSlot()?.reading).toBe(true);
+  waits.delete(detail);
+  if (switchOrder) {
+    await click('换申请单');
+    expect(document.body.textContent).toContain('另一申请');
+    await click('浏览器后退');
+  } else {
+    await click('返回');
+    await click('去调整');
+  }
+  await r4View(action);
+  expect(writes.map((write) => write[2])).toEqual(['1']);
+  expect(document.body.textContent).toContain(action === '职位删除' ? '他人职位2' : '他人组织2');
+  return { gate, steps, failures };
+}
+
+async function recoverCurrent(action: string, steps: string[]) {
+  expectLocked();
+  steps.length = 0;
+  await click(reload);
+  const items = action === '职位删除' ? list : orgList;
+  expectReadOrder(steps, action === '预览拖拽' ? undefined : items);
+  expect(itemSlot()?.latest?.revision).toBe(3);
+  expect(document.body.textContent).toContain(action === '职位删除' ? '他人职位3' : '他人组织3');
+  if (action === '组织编辑') expect(itemSlot()?.values.shortName).toBe('甲的简称');
+  if (action === '预览拖拽') expect(itemSlot()?.values.addEmployment).toBe(true);
+  expect(writes).toHaveLength(1);
+  await click(checked);
+  await r4Write(action, true);
+  expect(writes.map((write) => write[2])).toEqual(['1', '3']);
+  expect(writes[1]?.[3]).toEqual(writes[0]?.[3]);
+}
+
+for (const entry of ['自动', reload, '重新加载']) {
+  it.each(operations)(`R4 ${entry}：%s 重进后拒绝旧页晚到的版本，当前页重读才能续写`, async (action) => {
+    const { gate, steps } = await leaveDuringRead(action, entry);
+    advance();
+    await gate.release();
+    // 旧实现上实际尝试核对并写入，保留请求证据。
+    if (button(checked)?.disabled === false) {
+      await click(checked);
+      await r4Write(action);
+    }
+    expect(writes.map((write) => write[2])).toEqual(['1']);
+    await recoverCurrent(action, steps);
+  });
+}
+
+it('R4 换单再回来，旧响应不能解锁原单', async () => {
+  const action = '职位删除';
+  const { gate, steps } = await leaveDuringRead(action, '自动', true);
+  advance();
+  await gate.release();
+  if (button(checked)?.disabled === false) {
+    await click(checked);
+    await r4Write(action);
+  }
+  expect(writes).toHaveLength(1);
+  await recoverCurrent(action, steps);
+});
+
+it('R4 旧页重读失败后仍可在当前页恢复', async () => {
+  const action = '组织删除';
+  const { gate, steps, failures } = await leaveDuringRead(action, '自动');
+  failures.add(detail);
+  await gate.release();
+  failures.clear();
+  advance();
+  await recoverCurrent(action, steps);
+});
+
+it.each([false, true])('R4 当前页先核对到第三版，旧页后到（失败=%s）不覆盖差异和写入版本', async (fail) => {
+  const { gate, steps, failures } = await leaveDuringRead('职位删除', reload);
+  advance();
+  steps.length = 0;
+  await click(reload);
+  expectReadOrder(steps, list);
+  expect(confirmation().textContent).toContain(thirdDate);
+  expect(itemSlot()?.latest?.revision).toBe(3);
+  advance();
+  if (fail) failures.add(detail);
+  await gate.release();
+  failures.clear();
+  expect(confirmation().textContent).toContain(thirdDate);
+  expect(itemSlot()?.latest?.revision).toBe(3);
+  expect(row('change').textContent).toContain('他人职位3');
+  expect(writes).toHaveLength(1);
+  await click(checked);
+  await removeItem('change');
+  expect(writes.map((w) => w[2])).toEqual(['1', '3']);
+});
+
+it('R4 上一实例读完但没有确认，重进后仍须本实例重读', async () => {
+  await conflictOnDelete();
+  await click('返回');
+  await click('去调整');
+  await click(view);
+  const { steps } = observeReads();
+  advance();
+  await recoverCurrent('职位删除', steps);
+});
+
+async function returnWithRestrictedRows(scope: boolean, confirmed = false) {
+  await enterFromDetail();
+  if (confirmed) await confirmDeleteConflict('change');
+  const request = fetch;
+  const organizations = holdRead();
+  const positions = holdRead();
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === orgList) {
+      await organizations.pending;
+      return Response.json({ items: scope ? [] : [{ id: 'ref', adjustType: 1 }] });
+    }
+    if (url === list) {
+      await positions.pending;
+      const items = [{ id: 'add', adjustType: 1, name: '仍可查看', orgId: { itemRef: 'ref' } }];
+      return Response.json({ items, hiddenRowCount: 3, section: 'position', adjustmentId: 'positions' });
+    }
+    return request(url, init);
+  });
+  expect(reads).toContain(orgList);
+  expect(reads).toContain(list);
+  await click('返回');
+  return { organizations, positions };
+}
+
+it.each(['撤销组织名称权限', '收窄范围'])('R4 %s 返回详情，两个新列表到达前不闪现旧行和旧名称', async (reason) => {
+  const { organizations, positions } = await returnWithRestrictedRows(reason === '收窄范围');
+  expect.soft(row('ref')?.textContent).toBeUndefined();
+  expect.soft(row('change')).toBeNull();
+  expect.soft(row('add')?.textContent ?? '').not.toContain('本单组织');
+  await organizations.release();
+  await positions.release();
+  expect(row('change')).toBeNull();
+  expect(row('add').textContent).toContain('仍可查看');
+  expect(row('add').textContent).not.toContain('本单组织');
+});
+
+it('R4 职位先返回，所属组织不能解析为上次详情的名称', async () => {
+  const { organizations, positions } = await returnWithRestrictedRows(true);
+  await positions.release();
+  expect(row('add').textContent).toContain('仍可查看');
+  expect(row('add').cells[3]?.textContent).toBe('（不在可见范围）');
+  expect(row('change')).toBeNull();
+  await organizations.release();
+  expect(row('add').textContent).not.toContain('本单组织');
+});
+
+it('R4 编辑器已确认后退出，重建详情期间不复用原来的列表', async () => {
+  const { organizations, positions } = await returnWithRestrictedRows(true, true);
+  expect(document.body.textContent).toContain('申请内容第2版');
+  expect(row('ref')).toBeNull();
+  expect(row('change')).toBeNull();
+  await positions.release();
+  expect(row('add').textContent).not.toContain('本单组织');
+  await organizations.release();
+  expect(writes).toHaveLength(1);
+});
