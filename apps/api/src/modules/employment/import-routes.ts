@@ -15,9 +15,9 @@ import {
   type ExitImportHistoryItem,
 } from './exit-import-history.js';
 import { writeBatch } from './import-writes.js';
-import { requireImportBatch } from './import-access.js';
+import { registered, requireImportBatch } from './import-access.js';
 import { ImportAuthorities, type ImportViewer } from './import-authority.js';
-import { ImportKindRegistry, type ImportKind } from './import-kind.js';
+import { ImportKindRegistry } from './import-kind.js';
 import { projectImportResults } from './import-projection.js';
 import { rowsOf } from './record-store.js';
 
@@ -26,14 +26,6 @@ function summary(view: Awaited<ReturnType<typeof projectImportResults>>) {
   const overwrittenCount = 'overwrittenCount' in view ? view.overwrittenCount : 0;
   const skippedCount = counts.skipped ?? 0;
   return { total, conflictCount, overwrittenCount, skippedCount };
-}
-
-// DEC-1485：准入只取决于类型登记，不探测本批次有哪些行。
-function registered(ctx: ImportViewer, kind: ImportKind) {
-  if (kind === 'exit') return true;
-  const { object, readObjects } = ctx.kinds.get(kind);
-  if (!object || !readObjects?.length) return false;
-  return readObjects.every((key) => ctx.authorities.has(key));
 }
 
 function batchStatus(status: string) {
@@ -95,10 +87,10 @@ export const registerImportRoutes: TenantRouteModule = (router, deps) => {
     clock: deps.clock,
   });
   router.put('/api/tenant/imports/batches/:id/decisions', (c) =>
-    writeBatch(c, deps.db, reader(c), c.req.param('id'), 'decisions', registered),
+    writeBatch(c, deps.db, reader(c), c.req.param('id'), 'decisions'),
   );
   router.post('/api/tenant/imports/batches/:id/execute', (c) =>
-    writeBatch(c, deps.db, reader(c), c.req.param('id'), 'execute', registered),
+    writeBatch(c, deps.db, reader(c), c.req.param('id'), 'execute'),
   );
   router.get('/api/tenant/imports/batches', async (c) => {
     const ctx = reader(c);

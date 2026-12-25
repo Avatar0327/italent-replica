@@ -40,7 +40,7 @@ function readObligations(path: string, anchor: string): Obligation[] {
         kind,
         {
           role: 'scope',
-          unit: source + '/import-routes.ts#registered',
+          unit: source + '/import-access.ts#registered',
           anchor: 'readObjects.every((key) => ctx.authorities.has(key))',
         },
         {
@@ -192,14 +192,16 @@ function writeObligations(method: 'PUT' | 'POST', op: 'decisions' | 'execute'): 
   const unit = source + '/import-writes.ts#writeBatch';
   const decide = source + '/import-writes.ts#decide';
   const route = source + '/import-routes.ts#route:' + method + ' ' + path;
-  const anchor = `writeBatch(c, deps.db, reader(c), c.req.param('id'), '${op}', registered)`;
+  const anchor = `writeBatch(c, deps.db, reader(c), c.req.param('id'), '${op}')`;
   const common: Evidence[] = [
     { role: 'call', unit: route, anchor },
     { role: 'impl', unit, anchor: 'guard: { before: admit, replayed: admit, conflicted: admit }' },
     { role: 'impl', unit, anchor: 'await requireImportBatch(tx, ctx, id, op)' },
-    { role: 'scope', unit, anchor: "if (kind === 'exit' || !registered(ctx, kind))" },
+    { role: 'scope', unit: access, anchor: "if (op === 'decisions' || op === 'execute')" },
+    { role: 'scope', unit: access, anchor: "if (kind === 'exit' || !registered(ctx, kind)) throw missing" },
+    { role: 'impl', unit, anchor: 'voidRef: id' },
   ];
-  // 与读取共用提交人、类型和对象登记校验。离职分支即使通过授权也不放行写入。
+  // 与读取共用提交人、类型和对象登记校验。写入口在调用类型授权之前拒绝离职与缺登记批次。
   return readObligations(path, anchor).map((check) => {
     const at = [
       ...common,

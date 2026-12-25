@@ -4,7 +4,7 @@ import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 
-export type CommandResultDeps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
+export type CommandResultDeps = Pick<TenantRouteDeps, 'authorize' | 'clock' | 'imports'>;
 
 /** 作废行里发起方登记的、复核当前权限用的字段（F-599）。 */
 export interface VoidedChecks {

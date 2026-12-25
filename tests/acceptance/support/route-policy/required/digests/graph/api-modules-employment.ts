@@ -4954,6 +4954,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-access.ts#requireImportBatch': [
     '#authorizeExit',
+    '#registered',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
   ],
@@ -4966,6 +4967,12 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-authority.ts#importAuthority': [
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+  ],
+  'apps/api/src/modules/employment/import-command-result.ts#IMPORT_COMMAND_RESULTS': ['#registration'],
+  'apps/api/src/modules/employment/import-command-result.ts#registration': [
+    'apps/api/src/modules/command-result/registry.ts#voidedRef',
+    'apps/api/src/modules/command-result/registry.ts#voidedSchema',
+    'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
   ],
   'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': [
     'apps/api/src/audit/query.ts#notBefore',
@@ -5028,10 +5035,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-routes.ts#history': [
     'apps/api/src/modules/employment/exit-import-history.ts#parseExitImportHistoryQuery',
+    'apps/api/src/modules/employment/import-access.ts#registered',
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
     'apps/api/src/modules/employment/import-projection.ts#projectImportResults',
     '#batchStatus',
-    '#registered',
     '#summary',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
@@ -5041,25 +5048,23 @@ export const GRAPH: Graph = {
     'apps/api/src/audit/query.ts#cursorOf',
     'apps/api/src/audit/query.ts#pageLimit',
     'apps/api/src/audit/visibility.ts#auditViewer',
+    'apps/api/src/modules/employment/import-access.ts#registered',
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
     'apps/api/src/modules/employment/import-overwrites.ts#overwritePage',
-    '#registered',
     'apps/api/src/modules/permission/module-access.ts#tenantDepsInTransaction',
   ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': [
     'apps/api/src/modules/employment/exit-import-history.ts#historyPage',
+    'apps/api/src/modules/employment/import-access.ts#registered',
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
     'apps/api/src/modules/employment/import-projection.ts#projectImportResults',
-    '#registered',
     '#summary',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
   ],
   'apps/api/src/modules/employment/import-routes.ts#route:POST /api/tenant/imports/batches/:id/execute': [
-    '#registered',
     'apps/api/src/modules/employment/import-writes.ts#writeBatch',
   ],
   'apps/api/src/modules/employment/import-routes.ts#route:PUT /api/tenant/imports/batches/:id/decisions': [
-    '#registered',
     'apps/api/src/modules/employment/import-writes.ts#writeBatch',
   ],
   'apps/api/src/modules/employment/import-worker.ts#checkUnitReasons': [

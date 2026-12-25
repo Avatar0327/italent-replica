@@ -20,7 +20,7 @@ import { requireImportBatch } from './import-access.js';
 import type { ImportViewer } from './import-authority.js';
 import { authorizeInTransaction } from '../permission/module-access.js';
 import { projectImportResults } from './import-projection.js';
-import type { ImportKind, ImportKindHandler } from './import-kind.js';
+import type { ImportKindHandler } from './import-kind.js';
 
 const choice = z.enum(['skip', 'overwrite']);
 const revision = z.int().positive();
@@ -55,7 +55,7 @@ async function decide(
   const selected = new Map(body.decisions.map((row) => [key(row), row.decision]));
   const { tenantId, userId } = ctx;
   const view = await projectImportResults(tx, ctx, id, undefined, { status: 'pending' });
-  const visible = new Set(view.items.filter((row) => row.conflictKind).map(key));
+  const visible = new Set(view.items.filter((row) => row.conflictKind && !row.errors.length).map(key));
   if (body.decisions.some((row) => !visible.has(key(row)))) throw invalid();
 
   const rows = await tx
@@ -72,7 +72,7 @@ async function decide(
   const overwrites: typeof rows = [];
   const counts = { skip: 0, overwrite: 0 };
   for (const row of rows) {
-    if (!row.conflictKind) continue;
+    if (!row.conflictKind || row.errors.length) continue;
     const decision = selected.get(key(row)) ?? (row.decision ? undefined : body.fillRemaining);
     if (!decision) continue;
     // DEC-1509：只有批量跳过可以处理不可见的未决行。
@@ -95,28 +95,25 @@ async function decide(
   return counts;
 }
 
-export async function writeBatch(
-  c: Context,
-  db: Db,
-  ctx: ImportViewer,
-  id: string,
-  op: Operation,
-  registered: (ctx: ImportViewer, kind: ImportKind) => boolean,
-) {
+export async function writeBatch(c: Context, db: Db, ctx: ImportViewer, id: string, op: Operation) {
   const { tenantId, userId, kinds } = ctx;
+  // DEC-1518：规范化对象键序，保留数组顺序。解析错误留到准入通过后再抛。
+  const input = await jsonBody(c)
+    .then(canonicalReceipt)
+    .catch((error: unknown) => error);
   let handler: ImportKindHandler;
   async function admit(tx: Tx) {
     const kind = await requireImportBatch(tx, ctx, id, op);
-    if (kind === 'exit' || !registered(ctx, kind)) throw new AppError('NOT_FOUND', '导入批次不存在');
+    if (input instanceof Error) throw input;
     handler = kinds.get(kind);
   }
   const result = await runCommand(db, ctx, {
     id: c.req.header('Idempotency-Key'),
-    // 指纹只用原文，JSON 解析与参数校验必须在准入之后。
-    fingerprint: { id, op, raw: await c.req.text() },
+    voidRef: id,
+    fingerprint: { id, op, body: input },
     guard: { before: admit, replayed: admit, conflicted: admit },
     async execute(tx, commandId) {
-      const body = parseBody(op, await jsonBody(c));
+      const body = parseBody(op, input);
       const where = and(
         eq(exitImportBatches.tenantId, tenantId),
         eq(exitImportBatches.id, id),
@@ -138,6 +135,9 @@ export async function writeBatch(
         const viewer = { ...ctx, authorize: authorizeInTransaction(ctx.authorize, tx) };
         after = await decide(tx, viewer, id, handler, body, now);
       } else {
+        // §7.3 硬错误优先于冲突决定，既不阻断提交，也不能交给执行器。
+        await tx.execute(sql`UPDATE import_row_results SET status='failed'
+          WHERE tenant_id=${tenantId} AND batch_id=${id} AND status='pending' AND jsonb_array_length(errors)>0`);
         const pending = await tx
           .select({ n: importRowResults.rowNo })
           .from(importRowResults)
