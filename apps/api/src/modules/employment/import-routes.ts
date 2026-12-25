@@ -14,6 +14,7 @@ import {
   publicStatus,
   type ExitImportHistoryItem,
 } from './exit-import-history.js';
+import { writeBatch } from './import-writes.js';
 import { requireImportBatch } from './import-access.js';
 import { ImportAuthorities, type ImportViewer } from './import-authority.js';
 import { ImportKindRegistry, type ImportKind } from './import-kind.js';
@@ -93,6 +94,12 @@ export const registerImportRoutes: TenantRouteModule = (router, deps) => {
     authorize: deps.authorize,
     clock: deps.clock,
   });
+  router.put('/api/tenant/imports/batches/:id/decisions', (c) =>
+    writeBatch(c, deps.db, reader(c), c.req.param('id'), 'decisions', registered),
+  );
+  router.post('/api/tenant/imports/batches/:id/execute', (c) =>
+    writeBatch(c, deps.db, reader(c), c.req.param('id'), 'execute', registered),
+  );
   router.get('/api/tenant/imports/batches', async (c) => {
     const ctx = reader(c);
     return c.json(await withTenant(deps.db, ctx.tenantId, (tx) => history(tx, ctx, c)));

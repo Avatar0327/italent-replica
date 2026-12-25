@@ -654,6 +654,12 @@ export const DIGESTS: Digests = {
     'route:GET /api/tenant/imports/batches': '32c2c9280d5f',
     'route:GET /api/tenant/imports/batches/:id/overwrites': 'edada9989369',
     'route:GET /api/tenant/imports/batches/:id/rows': 'c0ad80a2b971',
+    'route:POST /api/tenant/imports/batches/:id/execute': '53d475d2010d',
+    'route:PUT /api/tenant/imports/batches/:id/decisions': '8f382beb9f82',
+  },
+  'apps/api/src/modules/employment/import-writes.ts': {
+    decide: 'a5a47400781a',
+    writeBatch: '9593037411f1',
   },
   'apps/api/src/modules/employment/integration-regularization-adapter.ts': {
     closeRegularization: '3a8d77b84d35',
@@ -3189,6 +3195,11 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/overwrites':
     '99be42e61e46',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': '77fe45391916',
+  'apps/api/src/modules/employment/import-routes.ts#route:POST /api/tenant/imports/batches/:id/execute': 'ef26bf9ef3a1',
+  'apps/api/src/modules/employment/import-routes.ts#route:PUT /api/tenant/imports/batches/:id/decisions':
+    'ef26bf9ef3a1',
+  'apps/api/src/modules/employment/import-writes.ts#decide': '5f85fc4f8cc8',
+  'apps/api/src/modules/employment/import-writes.ts#writeBatch': '9a2f59f721e3',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': '6b52c01e43f5',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': '4c77bf9b800e',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#requireLaunchTarget': '9c4d15a09456',

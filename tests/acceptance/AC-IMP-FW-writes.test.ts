@@ -56,7 +56,7 @@ async function setup(kind: ImportKind = 'assignment', overwrite = true, hardOnly
               canOverwrite: async (
                 _tx: Tx,
                 viewer: { userId: string },
-                rows: (typeof importRowResults.$inferSelect)[],
+                rows: readonly (typeof importRowResults.$inferSelect)[],
               ) => rows.filter((row) => viewer.userId === userId && !denied.has(row.rowNo)),
             }
           : {}),
@@ -80,22 +80,20 @@ async function setup(kind: ImportKind = 'assignment', overwrite = true, hardOnly
   const key = { tenantId, batchId: id, sheet: '任职' };
   if (kind !== 'exit')
     await run((tx) =>
-      tx
-        .insert(importRowResults)
-        .values([
-          ...(hardOnly
-            ? []
-            : [
-                ...targets.map((targetId, i) => ({
-                  ...key,
-                  rowNo: i + 1,
-                  conflictKind: 'ASSIGNMENT_EXISTS',
-                  targetId,
-                })),
-                { ...key, rowNo: 3 },
-              ]),
-          { ...key, rowNo: 4, status: 'failed', errors: [{ column: null, reason: 'REF_NOT_FOUND' }] },
-        ]),
+      tx.insert(importRowResults).values([
+        ...(hardOnly
+          ? []
+          : [
+              ...targets.map((targetId, i) => ({
+                ...key,
+                rowNo: i + 1,
+                conflictKind: 'ASSIGNMENT_EXISTS',
+                targetId,
+              })),
+              { ...key, rowNo: 3 },
+            ]),
+        { ...key, rowNo: 4, status: 'failed', errors: [{ column: null, reason: 'REF_NOT_FOUND' }] },
+      ]),
     );
   const imports = { kinds, authorities };
   const { request } = tenantApi(db, {
@@ -159,7 +157,7 @@ async function error(r: Response, status: number, code: string) {
   return body;
 }
 
-it('V1 勾选后提交，唤醒只写覆盖和新增行，跳过行落终态，硬错误不挡执行', async () => {
+it('AC-IMP-FW V1 勾选后提交，唤醒只写覆盖和新增行，跳过行落终态，硬错误不挡执行', async () => {
   const x = await setup();
   const spy = wake();
   const result = await x.send('decisions', { ...fill('overwrite'), decisions: [pick(1)] });
@@ -193,7 +191,7 @@ it('V1 勾选后提交，唤醒只写覆盖和新增行，跳过行落终态，�
   expect(audits.map((a) => a.action)).toEqual(['import.batch.decisions', 'import.batch.submitted']);
 });
 
-it.each(ops)('V2 %s 准入先于坏体、旧版和过期检查（S-11/S-13/T-01）', async (op) => {
+it.each(ops)('AC-IMP-FW V2 %s 准入先于坏体、旧版和过期检查（S-11/S-13/T-01）', async (op) => {
   const x = await setup();
   const exit = await setup('exit');
   const ref = await missing(await x.send(op, op === 'decisions' ? fill() : execute, {}, randomUUID()));
@@ -220,7 +218,7 @@ it.each(ops)('V2 %s 准入先于坏体、旧版和过期检查（S-11/S-13/T-01�
   });
 });
 
-it.each(ops)('V3 %s 一键能力和整租户结果范围缺一不可，审计员不能代办', async (op) => {
+it.each(ops)('AC-IMP-FW V3 %s 一键能力和整租户结果范围缺一不可，审计员不能代办', async (op) => {
   const x = await setup('tenant');
   const body = op === 'decisions' ? fill() : execute;
   const ref = await missing(await x.send(op, body, {}, randomUUID()));
@@ -235,7 +233,7 @@ it.each(ops)('V3 %s 一键能力和整租户结果范围缺一不可，审计员
   expect((await x.send(op, body)).status).toBe(op === 'decisions' ? 200 : 409);
 });
 
-it('V4 修改反复勾选，每次加一，只填未决，旧版本拒绝', async () => {
+it('AC-IMP-FW V4 修改反复勾选，每次加一，只填未决，旧版本拒绝', async () => {
   const x = await setup();
   const first = await x.send('decisions', { revision: 1, decisions: [pick(1), pick(2)] });
   expect(await first.json()).toEqual({ batchId: x.id, status: 'prechecked', revision: 2 });
@@ -246,7 +244,7 @@ it('V4 修改反复勾选，每次加一，只填未决，旧版本拒绝', asyn
   expect((await x.state()).rows.map((row) => row.decision)).toEqual(['overwrite', 'skip', null, null]);
 });
 
-it('V4 重复行、非法决定、缺参数拒绝，两条写请求上限 1 MiB', async () => {
+it('AC-IMP-FW V4 重复行、非法决定、缺参数拒绝，两条写请求上限 1 MiB', async () => {
   const x = await setup();
   const before = await x.state();
   for (const decisions of [[pick(1), pick(1, 'overwrite')], [pick(1, 'other')]]) {
@@ -261,7 +259,7 @@ it('V4 重复行、非法决定、缺参数拒绝，两条写请求上限 1 MiB'
   expect(await x.state()).toEqual(before);
 });
 
-it('V5 B-04 过期后两种操作均无改动', async () => {
+it('AC-IMP-FW V5 B-04 过期后两种操作均无改动', async () => {
   const x = await setup();
   await x.batch({ precheckExpiresAt: new Date(clock().getTime() - 1) });
   const before = await x.state();
@@ -269,7 +267,7 @@ it('V5 B-04 过期后两种操作均无改动', async () => {
   expect(await x.state()).toEqual(before);
 });
 
-it('V6 未决冲突阻断且不披露行号和条数，只有硬错误可提交', async () => {
+it('AC-IMP-FW V6 未决冲突阻断且不披露行号和条数，只有硬错误可提交', async () => {
   const pending = await setup();
   const body = await error(await pending.send('execute', execute), 409, 'DECISIONS_INCOMPLETE');
   expect(body).toEqual({ error: { code: 'DECISIONS_INCOMPLETE', message: '仍有未决冲突行' } });
@@ -280,18 +278,21 @@ it('V6 未决冲突阻断且不披露行号和条数，只有硬错误可提交'
   expect(x.written).toEqual([]);
 });
 
-it.each([false, true])('V7 S-06 canOverwrite 实现=%s，缺一行覆盖权即整单拒绝，可跳过', async (implemented) => {
-  const x = await setup('assignment', implemented);
-  x.denied.add(2);
-  const before = await x.state();
-  for (const body of [fill('overwrite'), { revision: 1, decisions: [pick(1, 'overwrite'), pick(2, 'overwrite')] }]) {
-    await error(await x.send('decisions', body), 403, 'FORBIDDEN');
-    expect(await x.state()).toEqual(before);
-  }
-  expect((await x.send('decisions', fill())).status).toBe(200);
-});
+it.each([false, true])(
+  'AC-IMP-FW V7 S-06 canOverwrite 实现=%s，缺一行覆盖权即整单拒绝，可跳过',
+  async (implemented) => {
+    const x = await setup('assignment', implemented);
+    x.denied.add(2);
+    const before = await x.state();
+    for (const body of [fill('overwrite'), { revision: 1, decisions: [pick(1, 'overwrite'), pick(2, 'overwrite')] }]) {
+      await error(await x.send('decisions', body), 403, 'FORBIDDEN');
+      expect(await x.state()).toEqual(before);
+    }
+    expect((await x.send('decisions', fill())).status).toBe(200);
+  },
+);
 
-it('V8 不存在、非冲突、终态、投影遮蔽或整行消失均同形拒绝', async () => {
+it('AC-IMP-FW V8 不存在、非冲突、终态、投影遮蔽或整行消失均同形拒绝', async () => {
   const x = await setup();
   x.hidden.add(x.targets[0]!);
   x.hidden.add(x.targets[1]!);
@@ -311,7 +312,7 @@ it('V8 不存在、非冲突、终态、投影遮蔽或整行消失均同形拒�
   expect(await x.state()).toEqual(before);
 });
 
-it('V9 覆盖只填可见未决行，拒绝透露隐藏行数，跳过可收尾', async () => {
+it('AC-IMP-FW V9 覆盖只填可见未决行，拒绝透露隐藏行数，跳过可收尾', async () => {
   const x = await setup();
   x.hidden.add(x.targets[1]!);
   x.denied.add(2);
@@ -326,7 +327,7 @@ it('V9 覆盖只填可见未决行，拒绝透露隐藏行数，跳过可收尾'
   expect((await x.state()).rows[1]).toMatchObject({ decision: 'skip', status: 'skipped' });
 });
 
-it('V10 执行后即使用最新版本也不能再勾选或提交', async () => {
+it('AC-IMP-FW V10 执行后即使用最新版本也不能再勾选或提交', async () => {
   const x = await setup();
   wake().mockImplementation(() => {});
   expect((await x.send('decisions', fill())).status).toBe(200);
@@ -337,7 +338,7 @@ it('V10 执行后即使用最新版本也不能再勾选或提交', async () => 
   expect(await x.state()).toEqual(before);
 });
 
-it.each(ops)('V11 %s 同键回执、冲突都复核现权，撤登记同形拒绝，不重复审计或唤醒', async (op) => {
+it.each(ops)('AC-IMP-FW V11 %s 同键回执、冲突都复核现权，撤登记同形拒绝，不重复审计或唤醒', async (op) => {
   const x = await setup();
   const spy = wake();
   const submitting = op === 'execute';
@@ -364,7 +365,7 @@ it.each(ops)('V11 %s 同键回执、冲突都复核现权，撤登记同形拒�
   expect((await x.state()).audits.filter((a) => a.action === action)).toHaveLength(1);
 });
 
-it('V12 回执入库失败，行、批次、审计回滚且不唤醒', async () => {
+it('AC-IMP-FW V12 回执入库失败，行、批次、审计回滚且不唤醒', async () => {
   const x = await setup();
   expect((await x.send('decisions', fill())).status).toBe(200);
   const before = await x.state();
@@ -393,7 +394,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL).each([
   ['decisions', 'decisions'],
   ['decisions', 'execute'],
   ['execute', 'execute'],
-] as const)('V13 PG16 并发 %s 与 %s，两个连接均已到达锁屏障', async (a, b) => {
+] as const)('AC-IMP-FW V13 PG16 并发 %s 与 %s，两个连接均已到达锁屏障', async (a, b) => {
   const x = await setup();
   wake().mockImplementation(() => {});
   expect((await x.send('decisions', fill())).status).toBe(200);
@@ -438,7 +439,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL).each([
   expect(audits).toHaveLength(2);
 });
 
-it('V14 服务入口只建一份登记并交给路由、定时生效入口', () => {
+it('AC-IMP-FW V14 服务入口只建一份登记并交给路由、定时生效入口', () => {
   const source = readFileSync('apps/api/src/server.ts', 'utf8');
   expect(source.match(/new ImportKindRegistry\(\)/g)).toHaveLength(1);
   expect(source).toMatch(
@@ -450,7 +451,7 @@ it('V14 服务入口只建一份登记并交给路由、定时生效入口', () 
   );
 });
 
-it('V14 即时唤醒丢失时，定时生效入口用同一份登记领走批次', async () => {
+it('AC-IMP-FW V14 即时唤醒丢失时，定时生效入口用同一份登记领走批次', async () => {
   // 定时器扫描所有租户，单独用 onboard 隔开 V10/V13 刻意不唤醒的 assignment 批次。
   const x = await setup('onboard');
   wake().mockImplementation(() => {});

@@ -35,6 +35,7 @@ import {
   any,
   listScope,
   member,
+  noFields,
   none,
   NOT_FOUND,
   own,
@@ -46,7 +47,22 @@ import {
 const fields = projector('imports.results', 'imports.batch');
 const submitter = own({ predicate: 'imports.submitter', guards: ['imports.kind'], denied: NOT_FOUND, fields });
 const overwriteFields = projector('audit.visibility', 'imports.overwrites');
+const importCommand = (controls: readonly string[]) =>
+  own({
+    predicate: 'imports.submitter',
+    guards: ['imports.kind'],
+    denied: NOT_FOUND,
+    fields: noFields('仅返回批次号、状态和版本'),
+    write: write(
+      'body',
+      none('命令内按当前提交人和类型权限复核，批次与勾选同一事务'),
+      none('回执仅含批次号、状态和版本'),
+      { commandOnly: true, controls, preconditions: ['requireImportBatch'] },
+    ),
+  });
 const IMPORT_POLICIES = defineTable('imports', {
+  'PUT /api/tenant/imports/batches/:id/decisions': importCommand(['revision', 'decisions', 'fillRemaining']),
+  'POST /api/tenant/imports/batches/:id/execute': importCommand(['revision']),
   'GET /api/tenant/imports/batches': member('仅列本人当前可读的批次', fields, { optional: { batch: submitter } }),
   'GET /api/tenant/imports/batches/:id/rows': submitter,
   'GET /api/tenant/imports/batches/:id/overwrites': any([
