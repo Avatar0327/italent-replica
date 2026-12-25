@@ -769,12 +769,13 @@ it('R2 离开时结果未知的槽仍保留，重进后按原命令回查', asyn
   expect(writes).toHaveLength(1);
   expect(itemSlot()).toBeUndefined();
 });
-it('R2 预览和职位引用日期只在核对后切换', async () => {
+it('R2 预览标题随树更新，职位引用日期只在核对后切换', async () => {
   await conflictOnDelete();
   expect(reads.filter((url) => url.includes('asOf=' + changedDate))).toEqual([]);
   await click('预览');
   const heading = () => document.querySelector('[aria-label="调整预览"] h3')?.textContent;
-  expect(heading()).toContain(date);
+  expect(heading()).toBe('调整预览 生效日期 ' + changedDate);
+  expect(treeText()).toContain('他人组织2');
   await click(checked);
   expect(heading()).toContain(changedDate);
   await click(view);
@@ -815,6 +816,9 @@ function expectReadOrder(steps: string[], items?: string) {
   expect(steps.slice(0, 2)).toEqual([detail, '版本返回']);
   expect(steps.slice(2)).toContain(previewPath);
   if (items) expect(steps.slice(2)).toContain(items);
+  expect(steps.filter((url) => url === detail)).toHaveLength(1);
+  expect(steps.filter((url) => url === previewPath)).toHaveLength(1);
+  expect(steps.filter((url) => url === orgList || url === list)).toHaveLength(items ? 1 : 0);
 }
 
 async function startDrag() {
@@ -947,6 +951,7 @@ it.each([
   await removeItem(id);
   conflict = false;
   expectLocked();
+  if (failed === detail) expect(steps).toEqual([detail]);
   expect(button(reload).disabled).toBe(false);
   failures.clear();
   steps.length = 0;
