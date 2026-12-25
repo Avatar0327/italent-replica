@@ -8,6 +8,7 @@ import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { DetailPage } from '../foundation/templates.js';
 import { useRemote } from '../org/page-support.js';
+import { PositionTable, type Items } from './PositionItems.js';
 import { useEditorRow } from './org-create.js';
 import { Editor } from './Editor.js';
 import { ApplicationForm } from './ApplicationForm.js';
@@ -88,6 +89,9 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(!!voiding);
   const current = useEditorRow(row, editor, refresh);
+  const path = !editor && current === row ? detailPath(row.id) + '/items/' : null;
+  const orgs = useRemote<Items>(path && row.sections.org?.count ? path + 'org' : null);
+  const positions = useRemote<Items>(path && row.sections.position?.count ? path + 'position' : null);
   if (editor) return <Editor row={current} back={back} refresh={refresh} />;
   if (current !== row) return null;
   return (
@@ -135,7 +139,13 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
         <h2>{text.preview}</h2>
         <Preview id={row.id} />
       </section>
-      {(!!row.sections.org?.count || !!row.sections.position?.count) && <OrgSections row={row} />}
+      {!!row.sections.org?.count && (
+        <section aria-label={text.items}>
+          <h2>{text.items}</h2>
+          <OrgSections remote={orgs} />
+        </section>
+      )}
+      {!!row.sections.position?.count && <PositionTable date={row.effectiveDate} remote={positions} orgs={orgs.data} />}
       <section aria-label={text.history}>
         <h2>{text.history}</h2>
         <ApprovalHistory key={row.approvalInstanceId ?? 'empty'} id={row.approvalInstanceId} />

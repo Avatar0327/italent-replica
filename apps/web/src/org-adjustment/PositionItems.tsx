@@ -10,19 +10,14 @@ import { RemoteContent, type RemoteState } from '../org/page-support.js';
 import { choices, dateField, refField, useCreateAccess, type Props } from './CreateActions.js';
 import { EditorActions } from './EditorActions.js';
 import { text } from './messages.js';
-import { display, missing, positionBody, type OrgItem, type PreviewNode } from './model.js';
+import { display, missing, positionBody, type OrgItem } from './model.js';
 import { useOrgCreate } from './org-create.js';
 
 const tableLayout = { rowKey: 'id', size: 'small', pagination: false, scroll: { x: 'max-content' } } as const;
 const labels = text.positionFields;
 const references: Record<string, string> = { orgId: 'org', postId: 'posts' };
-type Remote = RemoteState<{ items: OrgItem[] }>;
-interface TableProps {
-  date?: string;
-  remote: Remote;
-  orgs?: OrgItem[];
-  editor?: Props;
-}
+export type Items = { items: OrgItem[] };
+type TableProps = { date?: string; remote: RemoteState<Items>; orgs?: Items; editor?: Props };
 
 export function PositionTable({ date, remote, orgs, editor }: TableProps) {
   const { field, dateVisible, positionAllowed } = useCreateAccess(true);
@@ -32,17 +27,14 @@ export function PositionTable({ date, remote, orgs, editor }: TableProps) {
     if (!value || !field(key).visible) return missing;
     if (typeof value === 'number') return display(text.positionActions[value - 1]);
     if (typeof value === 'object')
-      return orgs?.find((org) => org.id === value.itemRef)?.name ?? pageText.hiddenReference;
+      return orgs?.items.find((org) => org.id === value.itemRef)?.name ?? pageText.hiddenReference;
     if (key === 'name') return value;
     const kind = references[key] ?? 'positions';
     return dateVisible && date ? <ReferenceName kind={kind} id={value} date={date} /> : missing;
   }
   const headers = { adjustType: text.adjustType, ...labels, executionResult: text.result };
-  const columns: TableColumnsType<OrgItem> = Object.entries(headers).map(([dataIndex, title]) => ({
-    title,
-    dataIndex,
-    render: render.bind(null, dataIndex),
-  }));
+  const column = ([dataIndex, title]: [string, string]) => ({ title, dataIndex, render: render.bind(null, dataIndex) });
+  const columns: TableColumnsType<OrgItem> = Object.entries(headers).map(column);
   columns.push({ title: text.reason, render: (_, item) => display(item.executionMessage ?? item.executionReason) });
   function remove(item: OrgItem) {
     if (!editor || !positionAllowed(item.adjustType)) return null;
@@ -55,9 +47,12 @@ export function PositionTable({ date, remote, orgs, editor }: TableProps) {
   }
   if (editor) columns.push({ title: text.action, render: (_, item) => remove(item) });
   return (
-    <RemoteContent state={remote}>
-      <Table {...tableLayout} dataSource={remote.data?.items} columns={columns} />
-    </RemoteContent>
+    <section aria-label={editor ? undefined : text.positionItems}>
+      {!editor && <h2>{text.positionItems}</h2>}
+      <RemoteContent state={remote}>
+        <Table {...tableLayout} dataSource={remote.data?.items} columns={columns} />
+      </RemoteContent>
+    </section>
   );
 }
 
@@ -70,30 +65,7 @@ function Target(props: React.ComponentProps<typeof ReferenceSelect>) {
   return <ReferenceSelect {...props} onChange={change} />;
 }
 
-type Access = ReturnType<typeof useCreateAccess>['field'];
-function positionFields(kind: number, nodes: PreviewNode[], date: string, field: Access) {
-  const fields: FormField[] = [];
-  const add = (name: keyof typeof labels, required: boolean, control: FormField['control']) => {
-    const label = labels[name];
-    const rules = [{ required, whitespace: true }];
-    fields.push({ name, label, access: field(name), control, rules, requiredMark: required });
-  };
-  if (kind !== 1) {
-    const key = kind === 4 ? 'sourcePositionId' : 'targetPositionId';
-    add(key, true, date && <Target kind="positions" date={date} placeholder={labels[key]} />);
-  }
-  if (kind === 3) return fields;
-  const required = kind === 1 || kind === 4;
-  const org = refField('orgId', labels.orgId, nodes, field('orgId'), required);
-  fields.push({ ...org, requiredMark: required });
-  add('name', kind === 1, <Input aria-label={labels.name} maxLength={200} />);
-  add('postId', kind === 1, date && <ReferenceSelect kind="posts" date={date} placeholder={labels.postId} />);
-  const parent = date && <ReferenceSelect kind="positions" date={date} placeholder={labels.parentPositionId} />;
-  add('parentPositionId', false, parent);
-  return fields;
-}
-
-export function PositionEditor(props: Props & { remote: Remote }) {
+export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
   const { row, roots, remote, preview, refresh } = props;
   const { field, positionAllowed, dateVisible, peopleDate } = useCreateAccess(true);
   const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
@@ -101,7 +73,24 @@ export function PositionEditor(props: Props & { remote: Remote }) {
   const nodes = choices(roots);
   const orgs = nodes.flatMap((n) => (n.itemId && !n.orgId ? [{ id: n.itemId, name: n.name }] : []));
   const date = peopleDate(row, form);
-  const fields = positionFields(kind, nodes, date, field);
+  const fields: FormField[] = [];
+  const add = (name: keyof typeof labels, required: boolean, control: FormField['control']) => {
+    const rules = [{ required, whitespace: true }];
+    fields.push({ name, label: labels[name], access: field(name), control, rules, requiredMark: required });
+  };
+  if (kind !== 1) {
+    const key = kind === 4 ? 'sourcePositionId' : 'targetPositionId';
+    add(key, true, date && <Target kind="positions" date={date} placeholder={labels[key]} />);
+  }
+  if (kind !== 3) {
+    const required = kind === 1 || kind === 4;
+    const org = refField('orgId', labels.orgId, nodes, field('orgId'), required);
+    fields.push({ ...org, requiredMark: required });
+    add('name', kind === 1, <Input aria-label={labels.name} maxLength={200} />);
+    add('postId', kind === 1, date && <ReferenceSelect kind="posts" date={date} placeholder={labels.postId} />);
+    const parent = date && <ReferenceSelect kind="positions" date={date} placeholder={labels.parentPositionId} />;
+    add('parentPositionId', false, parent);
+  }
   const dates = dateField(form, dateVisible);
   const denied =
     !positionAllowed(kind) || !field('adjustType').editable || fields.some((f) => f.requiredMark && !f.access.editable);
@@ -121,29 +110,24 @@ export function PositionEditor(props: Props & { remote: Remote }) {
           ) : null,
         )}
       </Space>
-      {kind ? (
-        <FormOverlay
-          open
-          mode="modal"
-          recordKey={row.id + '/' + kind}
-          title={text.positionActions[kind - 1]!}
-          groups={[{ title: '', fields: [...fields, ...dates] }]}
-          notice={date ? warning : text.unverifiableDate}
-          submission={{ ...form, locked: form.locked || !date || denied }}
-          onClose={() => open(0)}
-          onSubmit={(values) => {
-            const body = (sent: typeof values) => positionBody(sent, nodes, kind);
-            const editable = fields.filter((f) => f.access.editable).map((f) => f.name);
-            return save({ section: 'position', entry: 'position', body }, values, editable);
-          }}
-        />
-      ) : (
-        <>
-          <CommandStatus submission={form} labels={Object.fromEntries(dates.map((f) => [f.name, f.label]))} />
-          {notice && <Alert type="error" message={notice} />}
-        </>
-      )}
-      <PositionTable date={date} remote={remote} orgs={orgs} editor={props} />
+      <FormOverlay
+        open={!!kind}
+        mode="modal"
+        recordKey={row.id + '/' + kind}
+        title={text.positionActions[kind - 1] ?? ''}
+        groups={[{ title: '', fields: [...fields, ...dates] }]}
+        notice={date ? warning : text.unverifiableDate}
+        submission={{ ...form, locked: form.locked || !date || denied }}
+        onClose={() => open(0)}
+        onSubmit={(values) => {
+          const body = (sent: typeof values) => positionBody(sent, nodes, kind);
+          const editable = fields.filter((f) => f.access.editable).map((f) => f.name);
+          return save({ section: 'position', entry: 'position', body }, values, editable);
+        }}
+      />
+      {!kind && <CommandStatus submission={form} labels={Object.fromEntries(dates.map((f) => [f.name, f.label]))} />}
+      {!kind && notice && <Alert type="error" message={notice} />}
+      <PositionTable date={date} remote={remote} orgs={{ items: orgs }} editor={props} />
     </section>
   );
 }

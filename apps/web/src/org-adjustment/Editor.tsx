@@ -1,6 +1,7 @@
 import { ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
 import { useAdjustmentAccess } from './commands.js';
-import { PositionEditor } from './PositionItems.js';
+import { useOrgCreate } from './org-create.js';
+import { PositionEditor, type Items } from './PositionItems.js';
 import { Button, Col, Row, Space, Table, Tree, type TreeDataNode } from 'antd';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -75,7 +76,7 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
         <Col span={16}>
           <section aria-label={text.preview}>
             <h3>
-              {text.preview} {row.effectiveDate && `${labels.effectiveDate} ${row.effectiveDate}`}
+              {text.preview} {data?.effectiveDate && `${labels.effectiveDate} ${data.effectiveDate}`}
             </h3>
             <RemoteContent state={preview}>
               {data?.roots.length ? (
@@ -114,9 +115,12 @@ function useViews(id: string) {
   const position = visible && params.get('view') === 'position';
   const list = params.get('view') === 'org';
   const tree = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(detailPath(id) + '/preview');
-  const section = position ? 'position' : 'org';
-  const remote = useRemote<{ items: OrgItem[] }>(list || position ? detailPath(id) + '/items/' + section : null);
+  // 编辑冲突时核对区已读取整张组织列表，直接共用该响应。
+  const [edited, setEdited] = useState<Items>();
+  const rows = useRemote<Items>(position || (list && !edited) ? detailPath(id) + '/items/' + params.get('view') : null);
+  const remote = list && edited ? { ...rows, data: edited } : rows;
   const switchView = (show: boolean, target = 'org') => {
+    setEdited(undefined);
     if (show && params.get('view') !== target) remote.refresh();
     const next = new URLSearchParams(params);
     if (show) next.set('view', target);
@@ -125,10 +129,11 @@ function useViews(id: string) {
   };
   const preview = {
     // 列表返回前无法排除暂存明细的目标。
-    data: list && !remote.data ? undefined : tree.data,
+    data: (list || position) && !remote.data ? undefined : tree.data,
     loading: remote.loading || tree.loading,
     error: remote.error ?? tree.error,
-    refresh() {
+    refresh(items?: OrgItem[]) {
+      setEdited(Array.isArray(items) ? { items } : undefined);
       remote.refresh();
       tree.refresh();
     },
@@ -139,6 +144,8 @@ function useViews(id: string) {
 function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {
   const [changing, setChanging] = useState(false);
   const { remote, tree } = props.views;
+  const { form } = useOrgCreate(props.row, props.refresh, props.preview, false);
+  const retry = form.status === 'conflict' ? form.reload : tree.refresh;
   const roles = useRoleColumns();
   const list = remote.data?.items ?? [];
   const { buttons, editButton } = useChangeActions({ ...props, list, onOpen: setChanging });
@@ -154,7 +161,7 @@ function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {
         <CreateActions {...props} list={list} hideStatus={changing} />
         {buttons}
       </Space>
-      {!!tree.error && <PageState kind="error" error={tree.error} retry={tree.refresh} />}
+      {!!tree.error && <PageState kind="error" error={tree.error} retry={retry} />}
       <RemoteContent state={remote}>
         <Table<OrgItem>
           rowKey="id"

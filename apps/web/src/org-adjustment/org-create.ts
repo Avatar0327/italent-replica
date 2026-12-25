@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { useLayoutEffect, useState } from 'react';
 import { ApiError, rejectionMessage, type ApiClient } from '../foundation/client.js';
 import { useApiClient } from '../foundation/Session.js';
@@ -30,7 +31,7 @@ export interface OrgWrite {
 }
 interface PreviewRefresh {
   data: unknown;
-  refresh(): void;
+  refresh(items?: OrgItem[]): void;
   loading: boolean;
 }
 
@@ -55,12 +56,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const command = useCommandForm(slotKey(url), store);
   const reread = () => {
     const context = command.peek()?.context;
-    return command.reread(() => latestOf(api, path, context?.entry === 'edit' ? context.itemId : undefined));
+    return command.reread(() => latestOf(api, path, context?.entry === 'edit' ? context.itemId : undefined, preview));
   };
-  function reload() {
-    preview.refresh();
-    return reread();
-  }
   function done() {
     command.clear();
     refresh();
@@ -103,7 +100,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
         const receipt = await api
           .request(path + suffix, { method, command: { ...sent, body: write.body(sent.body) } })
           .catch((error: unknown) => {
-            if (error instanceof ApiError && error.status === 409) preview.refresh();
+            if (error instanceof ApiError && error.status === 409 && error.code !== 'REVISION_CONFLICT')
+              preview.refresh();
             throw error;
           });
         return orgReceipt(receipt, row.id, sent.revision, itemId, entry);
@@ -118,7 +116,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const waiting = waitingForConflictRead(command.state, preview);
   const state = waiting ? undefined : conflictView(command.state, dateVisible, preview);
   const confirm = () => state && !state.readError && command.confirm();
-  const form = { ...command, reload, queryResult, state, confirm };
+  const form = { ...command, reload: reread, queryResult, state, confirm };
   const notice =
     error instanceof ApiError &&
     error.status >= 400 &&
@@ -129,16 +127,20 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   return { form, save, readItem: (id: string) => readItem(api, path, id), notice: waiting ? undefined : notice };
 }
 
-export async function readItem(api: ApiClient, path: string, itemId: string) {
+export async function readItem(api: ApiClient, path: string, itemId: string, publish?: (rows: OrgItem[]) => void) {
   const { items } = await api.request<{ items: OrgItem[] }>(path + '/items/org');
+  publish?.(items);
   const item = items.find((row) => row.id === itemId);
   if (!item) throw new Error(text.itemGone);
   return item;
 }
 // 改已有明细时连同该行最新内容一起重读，核对区按行字段比较；新增行只核对原单生效日。
-async function latestOf(api: ApiClient, path: string, itemId: unknown) {
+async function latestOf(api: ApiClient, path: string, itemId: unknown, preview: PreviewRefresh) {
   const latest = await api.request<Detail>(path);
-  const item = typeof itemId === 'string' ? itemValues(await readItem(api, path, itemId)) : {};
+  // 先提交明细加载态，再让命令槽发布可核对的版本。
+  const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items));
+  const item = typeof itemId === 'string' ? itemValues(await readItem(api, path, itemId, publish)) : {};
+  if (typeof itemId !== 'string') publish();
   return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
 }
 
