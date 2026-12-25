@@ -248,8 +248,9 @@ it('AC-OA-08 V7 新生效日决定转移和结束的边界，缩范围整次回�
   expect((await state()).rows.slice(1).map((r) => r.endDate)).toEqual([cutoff, cutoff]);
 });
 
-async function mixed() {
+async function mixed(extraFields: string[] = []) {
   const editableFields = [
+    ...extraFields,
     ...columns,
     'orgItems.name',
     'positionItems.name',
@@ -608,12 +609,42 @@ it('DEC-1510 P2-2 职位或编制有权行与不可达兼职混批时 400 优先
   ]);
 });
 
-it('DEC-1510 P2-2 兼职新侧引用新增组织，按同批改后上级判断可达', async () => {
-  const { send, attach, reparent, access, top, unit } = await referenced();
+it('DEC-1510 P2-2 兼职新侧引用新增组织，改挂前和改挂后都须可达', async () => {
+  const { w, id, send, attach, reparent, access, top, unit } = await referenced();
+  const snapshot = () => w.inTenant((tx) => orgAdjustmentSnapshot(tx, w.tenant.id, id));
+  const state = async () => ({
+    head: await w.stored(id),
+    details: await snapshot(),
+    audits: await w.itemAudits(id),
+  });
+  const before = await state();
   access(top);
   await unreachable(await send({ ...attach, ...reparent(unit) }));
   access(unit);
+  const absent = randomUUID();
+  await unreachable(
+    await send({
+      [dept]: [cell(attach[dept][0]!.itemId, { itemRef: absent })],
+      [parentColumn]: [cell(absent, unit)],
+    }),
+  );
+  await unreachable(await send({ ...attach, ...reparent(unit) }));
+  expect(await state()).toEqual(before);
+  w.access.org = only(w.a, w.b, w.subject, top, unit);
   await status(await send({ ...attach, ...reparent(unit) }));
+  expect((await snapshot()).values).toMatchObject({ ...attach, ...reparent(unit) });
+});
+
+it('DEC-1510 P2-2 兼职新侧引用隐藏职位并同批改挂进范围，与不存在的职位逐字同形', async () => {
+  const org = 'positionItems.orgId';
+  const { w, position, pt, edit, snapshot } = await mixed([org]);
+  const state = async () => ({ details: await snapshot(), audits: await w.itemAudits(w.view.id) });
+  const before = await state();
+  w.access.org = only(w.a, w.b, w.view.approvalSubjectOrgId);
+  const attach = (id: string) => edit({ [pos]: [cell(pt, { itemRef: id })], [org]: [cell(id, w.a)] });
+  await unreachable(await attach(randomUUID()));
+  await unreachable(await attach(position));
+  expect(await state()).toEqual(before);
 });
 
 it('DEC-1510 P2-5 原兼职过期，同批缩范围和改目标，授权失败优先、授权后报基线', async () => {
