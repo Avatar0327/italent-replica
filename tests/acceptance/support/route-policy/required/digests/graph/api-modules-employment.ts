@@ -1813,6 +1813,7 @@ export const GRAPH: Graph = {
     '#replacePendingEntry',
     'apps/api/src/modules/employment/entry-probation.ts#loadPendingProbation',
     'apps/api/src/modules/employment/entry-probation.ts#savePendingProbation',
+    'apps/api/src/modules/employment/exit-account-hooks.ts#withReplacementAccountLast',
     'apps/api/src/modules/employment/fields.ts#businessDate',
     'apps/api/src/modules/employment/record-edit.ts#bumpAndNotifyEntry',
     'apps/api/src/modules/employment/record-store.ts#bumpEmploymentBusiness',
@@ -1824,6 +1825,7 @@ export const GRAPH: Graph = {
     '#assertRemark',
     '#replacePendingEntry',
     'apps/api/src/modules/employment/entry-offer-hooks.ts#entryOfferHooks',
+    'apps/api/src/modules/employment/exit-account-hooks.ts#withReplacementAccountLast',
     'apps/api/src/modules/employment/fields.ts#businessDate',
     'packages/domain/src/employment/employee-status.ts#ENTRY_STATUS',
   ],
@@ -2196,6 +2198,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/errors.ts#EmploymentError': ['#EMPLOYMENT_STATUS'],
   'apps/api/src/modules/employment/establishment-confirmation.ts#deleteConfirmed': ['#splitConfirmed'],
+  'apps/api/src/modules/employment/exit-account-hooks.ts#afterReplacementAccount': ['#replacements'],
+  'apps/api/src/modules/employment/exit-account-hooks.ts#withReplacementAccountLast': ['#replacements'],
   'apps/api/src/modules/employment/exit-account-routes.ts#accountTaskInTenant': [
     'apps/api/src/modules/employment/exit-account-store.ts#taskKey',
   ],
@@ -3097,16 +3101,17 @@ export const GRAPH: Graph = {
     '#batchGuard',
     '#derivedKey',
     '#failureReceipt',
-    '#visibleBatchReceipt',
     'apps/api/src/modules/employment/exit-handover-launch.ts#handoverSubmitGuard',
     'apps/api/src/modules/employment/exit-handover-launch.ts#submitExitHandover',
   ],
   'apps/api/src/modules/employment/exit-handover-batch.ts#submitHandoverBatch': [
     'apps/api/src/audit/failures.ts#CommandFailureError',
     'apps/api/src/audit/failures.ts#auditedFailure',
+    'apps/api/src/audit/failures.ts#exemptProjectionDenial',
     'apps/api/src/audit/failures.ts#failureResponse',
     'apps/api/src/audit/failures.ts#recordCommandFailure',
     '#runHandoverBatch',
+    '#visibleBatchReceipt',
   ],
   'apps/api/src/modules/employment/exit-handover-batch.ts#visibleBatchReceipt': [
     'apps/api/src/modules/employment/context.ts#commandContext',
@@ -4956,9 +4961,22 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/import-authority.ts#importAuthority': [
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
   ],
+  'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': [
+    'apps/api/src/audit/query.ts#notBefore',
+    'apps/api/src/audit/query.ts#paginate',
+    'apps/api/src/audit/query.ts#tenantRetention',
+    'apps/api/src/audit/routes.ts#eventColumns',
+    'apps/api/src/audit/visibility.ts#visibleChanges',
+    'apps/api/src/modules/employment/import-authority.ts#importAuthority',
+    'apps/api/src/modules/employment/import-projection.ts#isOverwrite',
+    'packages/domain/src/audit/changes.ts#diffAuditFields',
+    'packages/domain/src/audit/retention.ts#auditQueryWindow',
+    'packages/domain/src/tenant-time.ts#tenantLocalDate',
+  ],
   'apps/api/src/modules/employment/import-projection.ts#gateVisible': [
     'apps/api/src/modules/employment/import-reasons.ts#sources',
   ],
+  'apps/api/src/modules/employment/import-projection.ts#isOverwrite': ['#writtenThisBatch'],
   'apps/api/src/modules/employment/import-projection.ts#projectExit': [
     'apps/api/src/modules/analytics/stat-xlsx.ts#clean',
     'apps/api/src/modules/employment/exit-import-file.ts#errorCell',
@@ -4970,9 +4988,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-projection.ts#projectFacts': [
     '#failure',
+    '#isOverwrite',
     '#projectRowResult',
     '#rollback',
-    '#writtenThisBatch',
   ],
   'apps/api/src/modules/employment/import-projection.ts#projectImportResults': [
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
@@ -5011,6 +5029,15 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
   ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': ['#history'],
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/overwrites': [
+    'apps/api/src/audit/query.ts#cursorOf',
+    'apps/api/src/audit/query.ts#pageLimit',
+    'apps/api/src/audit/visibility.ts#auditViewer',
+    'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
+    'apps/api/src/modules/employment/import-overwrites.ts#overwritePage',
+    '#registered',
+    'apps/api/src/modules/permission/module-access.ts#tenantDepsInTransaction',
+  ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': [
     'apps/api/src/modules/employment/exit-import-history.ts#historyPage',
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',

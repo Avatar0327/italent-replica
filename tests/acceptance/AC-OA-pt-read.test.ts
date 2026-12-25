@@ -8,6 +8,7 @@ import { loadOrgContent } from '../../apps/api/src/modules/org-adjustment/conten
 import { readDetail, readItems } from '../../apps/api/src/modules/org-adjustment/detail.js';
 import { orgAdjustmentDisclosure } from '../../apps/api/src/modules/org-adjustment/disclosure.js';
 import { envelopeViewForViewer } from '../../apps/api/src/modules/org-adjustment/hidden-rows.js';
+import { orgAdjustmentSnapshot } from '../../apps/api/src/modules/org-adjustment/snapshot.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
 import { newOrg } from './AC-OA-items-support.js';
@@ -86,6 +87,15 @@ it('AC-OA-08 三种操作按列读回，引用沿用字段权，整区无查看�
     },
   ];
   expect(await section(w, id)).toEqual({ adjustmentId: id, section: 'partTime', hiddenRowCount: 0, items: expected });
+  const snapshot = await w.inTenant((tx) => orgAdjustmentSnapshot(tx, w.tenant.id, id));
+  expect(snapshot.values['partTimeItems.count']).toBe(3);
+  for (const code of ORG_ADJUSTMENT_SECTION_FIELDS.partTimeItems) {
+    const key = code.split('.')[1]! as keyof (typeof expected)[number];
+    expect(snapshot.changedFields).toContain(code);
+    expect(snapshot.values[code]).toEqual(
+      expected.flatMap((row) => (row[key] == null ? [] : [{ itemId: row.id, value: row[key] }])),
+    );
+  }
   w.access.hiddenFields.add('partTimeItems.positionId');
   for (const row of (await section(w, id)).items) expect(row).not.toHaveProperty('positionId');
   w.access.hiddenFields = new Set(ORG_ADJUSTMENT_SECTION_FIELDS.partTimeItems);
@@ -168,8 +178,11 @@ it.each([1, 2])(
     expect(JSON.stringify(check)).not.toContain(w.b);
     w.access.org = only(w.a, w.subject);
     expect((await w.checked(id)).errors).toEqual([summary]);
+    const stored = await w.stored(id);
     const rejected = await submit();
-    await expectError(rejected, 400, 'VALIDATION_FAILED', summary.reason);
+    expect(rejected.status).toBe(404);
+    expect(await rejected.clone().text()).toBe('{"error":{"code":"NOT_FOUND","message":"组织调整明细不存在"}}');
+    expect(await w.stored(id)).toEqual(stored);
     expect(await rejected.text()).not.toContain(row.id);
   },
 );
@@ -179,7 +192,11 @@ it('AC-OA-27 审批节点与当前字段权取交集，整区未披露时折叠�
   const id = await w.draft();
   const row = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId: w.b });
   const userId = await w.member('合成审批人');
-  await approvalFixture(w, id, userId, ['subject', 'partTimeItems.operation', 'partTimeItems.employeeId']);
+  const instance = await approvalFixture(w, id, userId, [
+    'subject',
+    'partTimeItems.operation',
+    'partTimeItems.employeeId',
+  ]);
   const ctx = { userId, tenantId: w.tenant.id, timezone: 'Asia/Shanghai' };
   const envelope = () => w.inTenant((tx) => envelopeViewForViewer(tx, w, ctx, id, true));
   w.access.hiddenFields.add('partTimeItems.employeeId');
@@ -187,8 +204,18 @@ it('AC-OA-27 审批节点与当前字段权取交集，整区未披露时折叠�
   w.access.org = w.access.employment = EMPTY_SCOPE;
   expect((await section(w, id, userId)).items).toEqual([{ id: row.id, seq: 1, operation: 1, ...execution }]);
   expect((await envelope()).hidden.has(row.id)).toBe(false);
+  const form = async () => {
+    const response = await w.call('GET', `/api/tenant/approval/instances/${instance}`, {}, userId);
+    expect(response.status, await response.clone().text()).toBe(200);
+    return ((await response.json()) as { form: { values: Record<string, unknown> } }).form.values;
+  };
+  const values = await form();
+  expect(values['partTimeItems.operation']).toEqual([{ itemId: row.id, value: 1 }]);
+  expect(JSON.stringify(values)).not.toContain(w.employeeId);
+  expect(JSON.stringify(values)).not.toContain(w.b);
   w.access.hiddenFields.add('partTimeItems.operation');
   expect((await envelope()).hidden.has(row.id)).toBe(true);
+  expect(JSON.stringify(await form())).not.toContain(row.id);
   await expectError(await reader(w).itemsRes(id, 'partTime', userId), 404, 'NOT_FOUND');
 });
 

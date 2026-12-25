@@ -43,7 +43,7 @@ import { assertOfferRevision, type OfferContext } from './context.js';
 import { findOfferByPendingEntry } from './entry-link.js';
 import { audit, lockOffer, offerDto, type OfferRow } from './service.js';
 import { assertNoStrictQuota } from './establishment.js';
-import { offerFieldsChanged, publishOfferChange } from './source-events.js';
+import { offerFieldsChanged, offerSourceEvents, publishOfferChange } from './source-events.js';
 import { inboundEmploymentContext, lockOfferSyncScope, type OfferSyncContext } from './sync-lock.js';
 
 export type { OfferSyncContext };
@@ -148,6 +148,8 @@ async function createSyncTarget(tx: Tx, ctx: OfferSyncContext, offer: OfferRow, 
   const plan = assertSyncPlanReady(await syncPlan(tx, ctx, employeeId, offer.plannedEntryDate!));
   await appendEmployee(tx, { ...ctx, expectedRevision: 0 }, employeeId, profilePatch(offer), false);
   await lockEstablishment(tx, base, { initializeDefault: false });
+  // 换人会触发来源撤销，须在绑定账号之前锁住签署任务（DEC-1488）。
+  if (offer.linkedEmployeeId !== null && !linked) await offerSourceEvents.prelock(tx, ctx, offer.id);
   // DEC-128 / DEC-140：入职类业务同事务绑定租户用户，登录邮箱取 Offer 的个人邮箱；已绑定的人员不改绑（邮箱不同即冲突）
   await provisionEmployeeUser(tx, ctx, {
     employeeId,

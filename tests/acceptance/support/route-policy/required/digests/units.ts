@@ -551,8 +551,8 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/employment/exit-handover-batch.ts': {
     batchGuard: '8f0ebe7f3c4f',
     handoverRowActions: '1e404092c176',
-    runHandoverBatch: 'd6e0c70051de',
-    visibleBatchReceipt: '35b9ebc74020',
+    runHandoverBatch: 'cc45b35ac641',
+    visibleBatchReceipt: '49df4bd44582',
   },
   'apps/api/src/modules/employment/exit-handover-launch.ts': {
     handoverSubmitGuard: 'd6043f98cd0f',
@@ -639,7 +639,10 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/employment/import-access.ts': {
     authorizeExit: 'a19b95887273',
-    requireImportBatch: '9a3a8cda45f4',
+    requireImportBatch: 'a7055308120a',
+  },
+  'apps/api/src/modules/employment/import-overwrites.ts': {
+    overwritePage: '9f5afdf59b67',
   },
   'apps/api/src/modules/employment/import-projection.ts': {
     projectImportResults: '7fcb1ca7cdcd',
@@ -649,6 +652,7 @@ export const DIGESTS: Digests = {
     history: 'c0d627873a86',
     registered: '54620e9e8aa1',
     'route:GET /api/tenant/imports/batches': '32c2c9280d5f',
+    'route:GET /api/tenant/imports/batches/:id/overwrites': 'edada9989369',
     'route:GET /api/tenant/imports/batches/:id/rows': 'c0ad80a2b971',
   },
   'apps/api/src/modules/employment/integration-regularization-adapter.ts': {
@@ -885,7 +889,7 @@ export const DIGESTS: Digests = {
     signer: '359b83a1e12d',
   },
   'apps/api/src/modules/esign/record-routes.ts': {
-    batch: 'f2dd35ba7a87',
+    batch: '2868578bf420',
     download: '988772840b64',
     'route:GET /api/tenant/esign/records': 'a0e921ca18d4',
   },
@@ -1380,7 +1384,7 @@ export const DIGESTS: Digests = {
     requireIntegrationAction: '0d8454c834b4',
   },
   'apps/api/src/modules/onboarding/integration-commands-batch.ts': {
-    runIntegrationBatch: '1b1c22600d46',
+    runIntegrationBatch: 'd0a91947f2db',
   },
   'apps/api/src/modules/onboarding/integration-commands-routes.ts': {
     'route:POST /plans': 'fd48e039c9a4',
@@ -1701,21 +1705,21 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/org-adjustment/routes.ts': {
     OBJECT: 'b007f3f6067a',
     authorizeStored: '2b7d029c4b38',
-    itemCommand: 'f5cc1e78a5fa',
+    itemCommand: '65655a13570d',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': 'ff98bd391e29',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id': '7b91e0bea590',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '2a63343ee85d',
     'route:POST /api/tenant/org-adjustment/adjustments': '234982b51da9',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/check': 'c1845cbb06c3',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': '60376b5457e8',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': 'efd71fd9aacd',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': 'f575fa6e55d6',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'c91764435b0d',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': '97944a5184eb',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'ba3dcef6fd55',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': 'b247af67311a',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
   },
   'apps/api/src/modules/org-adjustment/submission.ts': {
-    authorizeDetailRows: '9ac41167530b',
+    authorizeDetailRows: '59b49acaaefa',
     authorizeStoredOrgFields: '5109259ee153',
     authorizeSubmissionFields: '2a53acb86a62',
     authorizeSubmissionScope: 'b9d65d240c23',
@@ -3113,8 +3117,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/exit-guards.ts#exitEditGuard': '2f5ca3ab6773',
   'apps/api/src/modules/employment/exit-handover-batch.ts#batchGuard': '47659727261c',
   'apps/api/src/modules/employment/exit-handover-batch.ts#handoverRowActions': 'd5fce766c2f9',
-  'apps/api/src/modules/employment/exit-handover-batch.ts#runHandoverBatch': '7d1ba027343a',
-  'apps/api/src/modules/employment/exit-handover-batch.ts#visibleBatchReceipt': '051734cc581e',
+  'apps/api/src/modules/employment/exit-handover-batch.ts#runHandoverBatch': 'dde5b5e72cd9',
+  'apps/api/src/modules/employment/exit-handover-batch.ts#visibleBatchReceipt': '29cba0e346cf',
   'apps/api/src/modules/employment/exit-handover-launch.ts#handoverSubmitGuard': 'f55cdf5a099e',
   'apps/api/src/modules/employment/exit-handover-launch.ts#requireHandoverSubmit': '41727b23d94a',
   'apps/api/src/modules/employment/exit-handover-list-routes.ts#route:POST /exits/:id/handover/submit-from-list':
@@ -3176,11 +3180,14 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/handled-read.ts#selectHandledRead': '01704aa908da',
   'apps/api/src/modules/employment/import-access.ts#authorizeExit': 'd5cf47e226cd',
   'apps/api/src/modules/employment/import-access.ts#requireImportBatch': '087c52a28afc',
+  'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': 'a16300653a5a',
   'apps/api/src/modules/employment/import-projection.ts#projectImportResults': '54e7aecd0ccb',
   'apps/api/src/modules/employment/import-projection.ts#projectRowResult': '9584610d42ae',
   'apps/api/src/modules/employment/import-routes.ts#history': '4ea76de44048',
   'apps/api/src/modules/employment/import-routes.ts#registered': 'e3b0c44298fc',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': '329931267bee',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/overwrites':
+    '99be42e61e46',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': '77fe45391916',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#closeRegularization': '6b52c01e43f5',
   'apps/api/src/modules/employment/integration-regularization-adapter.ts#launchRegularization': '4c77bf9b800e',
@@ -3347,7 +3354,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/esign/record-access.ts#recordScope': '4dd826f3092f',
   'apps/api/src/modules/esign/record-access.ts#requireFiles': '50662a28b37b',
   'apps/api/src/modules/esign/record-access.ts#signer': 'b368b1d097ca',
-  'apps/api/src/modules/esign/record-routes.ts#batch': '4ed6f823c24f',
+  'apps/api/src/modules/esign/record-routes.ts#batch': '79acaa95fdd0',
   'apps/api/src/modules/esign/record-routes.ts#download': '723f072f4b6d',
   'apps/api/src/modules/esign/record-routes.ts#route:GET /api/tenant/esign/records': '1cc638f90197',
   'apps/api/src/modules/esign/reissue.ts#REISSUE_BUTTON': 'e3b0c44298fc',
@@ -3702,7 +3709,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationActions': 'e3b0c44298fc',
   'apps/api/src/modules/onboarding/integration-commands-access.ts#integrationCycle': 'ec45b765081f',
   'apps/api/src/modules/onboarding/integration-commands-access.ts#requireIntegrationAction': '2bc3f20198ea',
-  'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': 'aa4f42fb2df0',
+  'apps/api/src/modules/onboarding/integration-commands-batch.ts#runIntegrationBatch': '432760c11016',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans': '2b99129f941e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/:id/restart': '2b99129f941e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/:id/sync-task-text': '2b99129f941e',
@@ -3710,7 +3717,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /plans/start-batch': 'f91e37acc90f',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#route:POST /tasks/:id/remind': '2b99129f941e',
   'apps/api/src/modules/onboarding/integration-commands-routes.ts#terminatedIntegration': '6bae62bfccdc',
-  'apps/api/src/modules/onboarding/integration-commands-routes.ts#writeIntegration': 'b026a91296d0',
+  'apps/api/src/modules/onboarding/integration-commands-routes.ts#writeIntegration': '8df3f1069c9b',
   'apps/api/src/modules/onboarding/integration-commands.ts#allowedIntegrationAction': 'a8df1eadc52a',
   'apps/api/src/modules/onboarding/integration-plans-read.ts#readIntegrationPlan': 'bc57c6edae13',
   'apps/api/src/modules/onboarding/integration-pool-access.ts#POOL_FIELDS': 'e3b0c44298fc',
@@ -3936,7 +3943,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '06879342edd3',
   'apps/api/src/modules/org-adjustment/routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/routes.ts#authorizeStored': '9acd0df6d5a6',
-  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': '4dce92643886',
+  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': 'ae2a5b17b421',
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
     '68a6201da194',
   'apps/api/src/modules/org-adjustment/routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id':
@@ -3947,18 +3954,18 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/check':
     '54e89ef7c260',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase':
-    'f2bd13fd5827',
+    '47cd373b89d2',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/org-items':
     'a5403cd166fb',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
-    '550c8e15b5ef',
+    '0e666cb01eac',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
-    'ae459c4bec16',
+    '7983cd4c3247',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/void':
     'b17c3833a45e',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':
     '6ff7710d5889',
-  'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows': 'fd2eac06592f',
+  'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows': '3643d885a4d8',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeStoredOrgFields': 'fb0a8abe6c34',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionFields': '6f97140cda22',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionScope': '56b4a45049ed',

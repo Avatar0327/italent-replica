@@ -449,6 +449,14 @@ const CRITERION = TALENT_OBJECTS.criterion.code;
 
 export const DISJUNCTIONS: readonly Disjunction[] = [
   {
+    // §8.2：只在覆盖记录入口允许审计员与批次提交人二选一，两者都受当前可见范围约束。
+    name: 'imports.overwriteReader',
+    modules: ['imports'],
+    pattern: /requireImportBatch\(tx, ctx, id, 'overwrites'\)/,
+    branches: [['own'], ['admin', 'scope']],
+    absorbs: ['admin'],
+  },
+  {
     // approval/access.ts requireProcessView：isProcessAdmin 或 object.view 流程对象；仿真按钮同此
     name: 'approval.requireProcessView',
     pattern: new RegExp(`\\brequireProcessView\\(|${SIMULATE_BUTTON.source}`),

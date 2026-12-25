@@ -48,11 +48,12 @@ import { capIssues, foldHiddenError, foldHiddenRowIssues, trimIssues, trimError 
 import { hiddenAmong, hiddenEnvelopeIds, hiddenItemIds, hiddenTransferIds } from './hidden-rows.js';
 import { addItemSchema, assertEntryType, itemFieldCodes, patchItemSchema, toContent } from './item-validation.js';
 import { registerReadRoutes } from './read-routes.js';
-import { loadItems, type ItemsResult, type OrgItem } from './items-store.js';
+import { bumpRevision, loadItems, type ItemsResult, type OrgItem } from './items-store.js';
 import { addOrgItem, deleteOrgItem, patchOrgItem, type ItemWrite } from './org-items.js';
 import {
   checkAdjustment,
   createAdjustment,
+  editable,
   loadAdjustment,
   updateAdjustmentHead,
   voidAdjustment,
@@ -75,6 +76,8 @@ import { authorizeTransferRows, transferGate } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
 import { positionCommand, registerPositionRoutes } from './position-routes.js';
 import { authorizePositionCascade, loadPositions, persistPosition, positionBase } from './position-items.js';
+import { projectPartTime } from './part-time-read.js';
+import { authorizePartTimeRows, rebasePartTimes, type PartTimeReceipt } from './part-time-rebase.js';
 import { rebaseAllTransfers } from './transfer-rebase.js';
 import { rebaseTransferRoute, registerTransferRoutes } from './transfer-routes.js';
 import { pauseDisclosureHandler } from './pause-disclosure.js';
@@ -197,6 +200,7 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     await button(deps, ctx, OBJECT, 'EditAdjustOrgDetailBtn', 'detail');
     let orgScope: Awaited<ReturnType<typeof authorizeSubmissionScope>>;
     let detailBasis: AuthorizedBasis = [];
+    let partTime: PartTimeReceipt;
     return headCommand(c, deps, ctx, input, 200, {
       before: async (tx) => {
         const stored = await authorizeStored(tx, ctx, id, (subjectOrgId, rangeOrgIds) =>
@@ -204,10 +208,12 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         );
         orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
         await authorizeTransferRows(tx, deps, ctx, stored);
+        partTime = await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
         detailBasis = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
       },
       // 当前行范围在查台账前判；命中后先复核首次组织锚点，再复核字段（DEC-1206）。
-      replayed: async (tx, view, basis) => {
+      replayed: async (tx, view, basis, saved) => {
+        await authorizePartTimeRows(tx, deps, ctx, { id, saved }, { submission: true });
         const isOrgBasis = (entry: AuthorizedBasis[number]) => entry.objectCode === MODULE_OBJECTS.organization.code;
         const orgBasis = basis?.find(isOrgBasis);
         if (!orgBasis) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
@@ -234,7 +240,7 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             approvalFields(deps, ctx),
             establishmentObjectsReadable(tx, deps, ctx),
           );
-          return { ...submitted, authorized: [orgBasis, ...detailBasis] };
+          return { ...submitted, partTime, authorized: [orgBasis, ...detailBasis] };
         } catch (error) {
           const folded = foldHiddenError(error, await hiddenEnvelopeIds(tx, deps, ctx, id));
           // 发起人提交出口：停用的新上级与审批中心重提同口径（F-427）；其余出口按命中的字段判
@@ -362,16 +368,32 @@ function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
 }
 
 function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
-  // 路由 8：单行刷新基线；组织与调动明细，其它 section 一律 404
+  // 路由 8：单行刷新基线，未登记的分区一律 404
   router.post(`${BASE}/:id/items/:section/:itemId/rebase`, async (c) => {
     if (c.req.param('section') === 'position') return positionCommand(c, deps, 'rebase');
     if (c.req.param('section') === 'establishment') return establishmentCommand(c, deps, 'rebase');
     if (c.req.param('section') === 'transfer') return rebaseTransferRoute(c, deps);
     const ctx = await objectContext(c, deps, OBJECT, 'update', revision(c));
     const id = uuidParam(c);
-    if (c.req.param('section') !== 'org') throw new AppError('NOT_FOUND', '组织调整明细不存在');
+    const section = c.req.param('section');
+    if (section !== 'org' && section !== 'partTime') throw new AppError('NOT_FOUND', '组织调整明细不存在');
     const itemId = uuidParam(c, 'itemId');
     const input = await parseBody(c, z.strictObject({}));
+    if (section === 'partTime') {
+      await button(deps, ctx, OBJECT, ...HEAD_BUTTONS.update);
+      return itemCommand(c, deps, ctx, id, input, {
+        button: [OBJECT, ...HEAD_BUTTONS.update],
+        partTimeId: itemId,
+        orgIds: () => [],
+        execute: async (tx, commandCtx) => {
+          const view = await editable(tx, commandCtx, id);
+          const partTime = await authorizePartTimeRows(tx, deps, ctx, view, { itemId });
+          await rebasePartTimes(tx, commandCtx, view, partTime.entries, true);
+          const next = await bumpRevision(tx, commandCtx, id);
+          return { status: 200, result: { adjustmentId: id, revision: next, items: [], partTime } };
+        },
+      });
+    }
     await button(deps, ctx, ...ROW_EDIT);
     return itemCommand(c, deps, ctx, id, input, {
       button: ROW_EDIT,
@@ -391,6 +413,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const [code, level] = HEAD_BUTTONS.update;
     await button(deps, ctx, OBJECT, code, level);
     const gate = transferGate(deps, ctx);
+    let partTime: PartTimeReceipt;
     return itemCommand(c, deps, ctx, id, input, {
       button: [OBJECT, code, level],
       orgIds: ({ items }) => rowOrgs(items),
@@ -400,7 +423,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         if ((await hiddenTransferIds(tx, deps, ctx, id, rows.hidden)).size > 0) {
           throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         }
-        await authorizeDetailRows(tx, deps, ctx, view);
+        partTime = await authorizeDetailRows(tx, deps, ctx, view);
       },
       execute: async (tx, commandCtx) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
@@ -422,7 +445,8 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             });
         }
         await rebaseAllTransfers(tx, commandCtx, id, gate);
-        return { status: 200, result: await rebaseAll(tx, commandCtx, id) };
+        await rebasePartTimes(tx, commandCtx, view, partTime.entries);
+        return { status: 200, result: { ...(await rebaseAll(tx, commandCtx, id)), partTime } };
       },
     });
   });
@@ -449,11 +473,13 @@ async function authorizeStored(
   return stored;
 }
 
+type HeadReceipt = AdjustmentView & { authorized?: AuthorizedBasis; partTime?: PartTimeReceipt };
+
 interface HeadCommand {
   before(tx: Tx): Promise<unknown>;
   conflicted?(tx: Tx): Promise<unknown>;
-  replayed?(tx: Tx, view: AdjustmentView, basis?: AuthorizedBasis): Promise<void>;
-  execute(tx: Tx, ctx: ScopeBusinessContext): Promise<AdjustmentView & { authorized?: AuthorizedBasis }>;
+  replayed?(tx: Tx, view: AdjustmentView, basis?: AuthorizedBasis, partTime?: PartTimeReceipt): Promise<void>;
+  execute(tx: Tx, ctx: ScopeBusinessContext): Promise<HeadReceipt>;
 }
 
 /**
@@ -479,15 +505,15 @@ async function headCommand(
         await command.conflicted?.(tx);
       },
       replayed: async (tx, stored) => {
-        const { authorized, ...view } = stored.body as AdjustmentView & { authorized?: AuthorizedBasis };
+        const { authorized, partTime, ...view } = stored.body as HeadReceipt;
         const head = { subjectOrgId: view.approvalSubjectOrgId, rangeOrgIds: view.adjustmentRange };
         await asAdjustmentMissing(() => authorizeHeadScopes(tx, deps, ctx, head));
-        await command.replayed?.(tx, view, authorized);
+        await command.replayed?.(tx, view, authorized, partTime);
       },
     },
     execute: async (tx, commandId) => ({ status, body: await command.execute(tx, { ...ctx, commandId }) }),
   });
-  const { authorized: _authorized, ...view } = result.body as AdjustmentView & { authorized?: AuthorizedBasis };
+  const { authorized: _authorized, partTime: _partTime, ...view } = result.body as HeadReceipt;
   c.header('ETag', `"${view.revision}"`);
   return c.json(await trimModuleResponse(deps, ctx, OBJECT, view), result.status as 200 | 201);
 }
@@ -543,6 +569,7 @@ interface ItemCommand {
   orgIds(rows: StoredRows): OrgIds;
   /** 整单刷新：有隐藏行时与申请单不存在同一 404（F-343 ①）。 */
   readonly whole?: true;
+  readonly partTimeId?: string;
   /** 组织对象字段编辑权的复核（F-343 ③）：只有写组织字段的新增 / 改行入口给，在守卫里与行按钮、范围同处判。 */
   readonly authorizeFields?: (tx: Tx, rows: StoredRows) => Promise<void>;
   /** 整单刷新：调动分区按申请人当前权限的复核（P2-3），首次与重放都经过。 */
@@ -593,6 +620,10 @@ async function itemCommand(
           if (basis.created.length) await command.generated.rejudge(tx, view, basis.created);
           if (basis.positions?.length) await command.generated.authorizePositions(tx, view, basis.positions);
         }
+        if (command.whole || command.partTimeId) {
+          const { partTime } = stored.body as { partTime?: PartTimeReceipt };
+          await authorizePartTimeRows(tx, deps, ctx, { id, saved: partTime }, { itemId: command.partTimeId });
+        }
         const cascade = (stored.body as ItemsResult).cascade;
         if (cascade?.length) {
           // 首次级联删除的职位行按首判依据复核：行已删除，不能从当前库里重新解析（DEC-1204 ⓐ）
@@ -620,8 +651,14 @@ async function itemCommand(
       }
     },
   });
-  const written = result.body as ItemsResult;
+  const { partTime, ...written } = result.body as ItemsResult & { partTime?: PartTimeReceipt };
   c.header('ETag', `"${written.revision}"`);
+  if (command.partTimeId && partTime) {
+    const { row, revision: baseRecordRevision } = partTime.entries[0]!;
+    const fields = await getModuleViewableFields(deps, ctx, OBJECT);
+    const items = [{ ...projectPartTime(row, fields), baseRecordRevision }];
+    return c.json({ ...written, items }, 200);
+  }
   return c.json(await trimItems(deps, ctx, written), result.status as 200 | 201);
 }
 

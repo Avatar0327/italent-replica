@@ -1,3 +1,4 @@
+import type { Tx } from '@italent/db';
 import type { EstablishmentGroupCollector } from '../establishment/group-collector.js';
 import type { CapacityScopeChecks } from '../establishment/store.js';
 import type { Authorizer } from '../../authorization.js';
@@ -112,6 +113,8 @@ export function emptyPresetFields(): PresetFields {
 export type EmploymentScope = Awaited<ReturnType<typeof resolveModuleScope>>;
 
 export interface EmploymentContext {
+  /** Offer 联动在入职来源事件前取得两来源签署锁，使用发事件时的实际保存点。 */
+  readonly lockLinkedSignatures?: (tx: Tx) => Promise<void>;
   readonly tenantName?: string;
   /** 本人自助路由重验账号绑定后设置；仅用于同表单的字段权限继承策略。 */
   readonly selfServiceEmployeeId?: string;

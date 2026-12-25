@@ -290,3 +290,19 @@ export async function editableModuleFields(
     .get(authorize)
     ?.editableFields?.(ctx.tenantId, ctx.userId, objectCode, tx, tenantLocalDate(ctx.now, ctx.timezone));
 }
+
+/** 同一租户快照内复用审计读取链。隐式 scope / fields 也必须使用该事务。 */
+export function tenantDepsInTransaction(deps: TenantRouteDeps, tx: Tx): TenantRouteDeps {
+  const authorize = authorizeInTransaction(deps.authorize, tx);
+  const provider = providers.get(deps.authorize);
+  if (provider) {
+    registerScopeProvider(authorize, {
+      ...provider,
+      authorize: (request, _tx, options) => provider.authorize(request, tx, options),
+      scope: (query) => provider.scope(query, tx),
+      fields: (tenantId, userId, code, _tx, asOf) => provider.fields(tenantId, userId, code, tx, asOf),
+    });
+  }
+  // 下游 withTenant 在同一连接中使用保存点。
+  return { ...deps, db: tx, authorize };
+}
