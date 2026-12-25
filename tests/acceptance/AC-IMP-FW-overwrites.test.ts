@@ -11,7 +11,7 @@ import {
 } from '@italent/db';
 import { PERSONNEL_OBJECT, SUBSETS, diffAuditFields } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { Authorizer } from '../../apps/api/src/authorization.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import { ImportAuthorities } from '../../apps/api/src/modules/employment/import-authority.js';
@@ -28,7 +28,7 @@ const profile = PERSONNEL_OBJECT;
 const education = SUBSETS.education.objectCode;
 const pg = it.skipIf(!process.env.TEST_DATABASE_URL);
 
-async function fixture(kind: ImportKind = 'onboard', db: Db = database().db) {
+async function fixture(kind: ImportKind = 'onboard', db: Db = database().db, eventTimes: readonly Date[] = []) {
   const { ctx, id, peer, other } = await batchWorld(db, kind);
   const { tenantId, userId, kinds } = ctx;
   const rights = { audit: true, full: true, allow: true, code: true, school: true };
@@ -177,6 +177,7 @@ async function fixture(kind: ImportKind = 'onboard', db: Db = database().db) {
       const after =
         targetType === profile ? { name: '乙', email: 'second@example.com', gender: '不变' } : { school: '合成二校' };
       const auditEventId = randomUUID();
+      const occurredAt = eventTimes[events.length] ?? clock();
       events.push(auditEventId);
       await withTenant(db, tenantId, async (tx) => {
         await tx.insert(auditEvents).values({
@@ -187,7 +188,7 @@ async function fixture(kind: ImportKind = 'onboard', db: Db = database().db) {
           objectId: targetId,
           scopeEmployeeId: targetId,
           action: 'profile.update',
-          occurredAt: clock(),
+          occurredAt,
           before,
           after,
           changes: diffAuditFields(before, after),
@@ -202,7 +203,7 @@ async function fixture(kind: ImportKind = 'onboard', db: Db = database().db) {
           targetId,
           targetCode: 'S-' + targetId,
           operatorId: userId,
-          operatedAt: clock().toISOString(),
+          operatedAt: occurredAt.toISOString(),
           fields: [
             targetType === profile
               ? { field: 'name', before: '甲', after: '乙' }
@@ -218,6 +219,8 @@ async function fixture(kind: ImportKind = 'onboard', db: Db = database().db) {
     rights,
     hidden,
     hooks,
+    tenantId,
+    authorize,
     rows: expected,
     events,
     userId,
@@ -418,4 +421,91 @@ it('AC-IMP-FW V13 覆盖判据与 rows 一致，排除无决定的成功、跳�
   const records = (await (await x.get()).json()) as typeof x.rows;
   expect(records).toEqual(x.rows);
   expect(new Set(records.map((row) => row.rowNo)).size).toBe(overwrittenCount);
+});
+
+for (const kind of ['onboard', 'tenant'] as const) {
+  const callback = kind === 'tenant' ? 'canReadTenantResults' : 'authorize';
+
+  it('AC-IMP-FW V14 ' + callback + ' 准入业务冲突保留 409 和完整错误体', async () => {
+    const x = await fixture(kind);
+    const error = { code: 'CONFLICT', message: '合成准入冲突', details: { reason: 'TEST_CONFLICT' } };
+    vi.spyOn(x.kinds.get(kind), callback).mockRejectedValue(new AppError('CONFLICT', error.message, error.details));
+    const response = await x.get('', x.userId);
+    expect.soft(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error });
+  });
+
+  it('AC-IMP-FW V15 ' + callback + ' 先拒绝非本人非审计员，授权与可达性拒绝同形', async () => {
+    const x = await fixture(kind);
+    const gate = vi.spyOn(x.kinds.get(kind), callback).mockRejectedValue(new AppError('CONFLICT', '合成准入冲突'));
+    x.rights.audit = false;
+    await x.denied(x.get());
+    expect(gate).not.toHaveBeenCalled();
+    for (const code of ['FORBIDDEN', 'NOT_FOUND'] as const) {
+      gate.mockRejectedValue(new AppError(code, '内部拒绝原因'));
+      await x.denied(x.get('', x.userId));
+    }
+    gate.mockResolvedValue(false);
+    await x.denied(x.get('', x.userId));
+    expect(gate).toHaveBeenCalledTimes(3);
+  });
+}
+
+async function retentionFixture() {
+  const { db } = database();
+  // 固定时钟为 4 月 1 日。上海时间 3 月 1 日零点及其前一毫秒跨过保留边界。
+  const x = await fixture('onboard', db, [
+    new Date('2025-02-15T12:00:00+08:00'),
+    new Date('2025-02-28T23:59:59.999+08:00'),
+    new Date('2025-03-01T00:00:00+08:00'),
+  ]);
+  const api = tenantApi(db, { authorize: x.authorize, clock });
+  const detail = (index: number) =>
+    api.request('GET', '/api/tenant/audit/data-changes/' + x.events[index], { user: x.peer, tenant: x.tenantId });
+  async function shorten() {
+    const result = await api.request('PUT', '/api/tenant/settings/audit.retention', {
+      user: x.userId,
+      tenant: x.tenantId,
+      ifMatch: 0,
+      body: { value: { queryMonths: 1, retainMonths: 1 } },
+    });
+    expect(result.status).toBe(200);
+    await withTenant(db, x.tenantId, async (tx) => {
+      const present = rowsOf(
+        await tx.execute(sql`
+        SELECT id FROM audit_events WHERE tenant_id=${x.tenantId} AND id=${x.events[0]}`),
+      );
+      expect(present).toHaveLength(1);
+    });
+  }
+  return { ...x, detail, shorten };
+}
+
+it('AC-IMP-FW V16 DEC-198 未清理的过期事件不可见，租户零点与审计详情一致', async () => {
+  const x = await retentionFixture();
+  expect((await x.detail(0)).status).toBe(200);
+  expect(await (await x.get()).json()).toEqual(x.rows);
+  await x.shorten();
+  expect((await x.detail(0)).status).toBe(404);
+  expect((await x.detail(1)).status).toBe(404);
+  expect((await x.detail(2)).status).toBe(200);
+  expect(await (await x.get('rows', x.userId)).json()).toMatchObject({ overwrittenCount: 2 });
+  for (const suffix of ['', '?from=bad&to=bad', '?from=2025-02-01&to=2025-02-28']) {
+    const response = await x.get(suffix);
+    expect(response.status).toBe(200);
+    expect.soft(await response.json()).toEqual(x.rows.slice(2));
+  }
+});
+
+it('AC-IMP-FW V17 锚点过期仍按批内位置续翻，跳过同样过期的下一项', async () => {
+  const x = await retentionFixture();
+  const first = await x.get('?limit=1');
+  expect(await first.json()).toEqual(x.rows.slice(0, 1));
+  const cursor = first.headers.get('X-Next-Cursor');
+  expect(cursor).toBe(x.events[0]);
+  await x.shorten();
+  const next = await x.get('?limit=1&cursor=' + cursor);
+  expect(next.status).toBe(200);
+  expect.soft(await next.json()).toEqual(x.rows.slice(2));
+  expect(next.headers.has('X-Next-Cursor')).toBe(false);
 });
