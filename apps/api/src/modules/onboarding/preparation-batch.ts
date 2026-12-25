@@ -111,7 +111,7 @@ async function runPreparationBatch(
     completed = await replayAfterFailure(
       deps.db,
       ctx.tenantId,
-      { commandId: key, requestHash: commandHash(ctx.userId, fingerprint) },
+      { ctx, commandId: key, requestHash: commandHash(ctx.userId, fingerprint) },
       absent,
       guard,
     );

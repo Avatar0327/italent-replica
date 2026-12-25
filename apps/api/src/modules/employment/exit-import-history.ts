@@ -45,14 +45,18 @@ export interface ExitImportHistoryItem {
 
 const invalid = (message: string) => new AppError('VALIDATION_FAILED', message);
 
-/** 解析 page / status / from / to；非法一律 400，不静默纠正。 */
-export function parseExitImportHistoryQuery(c: Context): ExitImportHistoryQuery {
+export function historyPage(c: Context) {
   const rawPage = c.req.query('page');
   let page = 1;
   if (rawPage !== undefined) {
     page = /^\d+$/.test(rawPage) ? Number(rawPage) : 0;
     if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000) throw invalid('page 必须为正整数');
   }
+  return page;
+}
+
+export function parseExitImportHistoryQuery(c: Context): ExitImportHistoryQuery {
+  const page = historyPage(c);
   const rawStatus = c.req.query('status');
   const statuses = rawStatus === undefined || rawStatus === '' ? [] : rawStatus.split(',');
   for (const status of statuses)
@@ -66,7 +70,7 @@ export function parseExitImportHistoryQuery(c: Context): ExitImportHistoryQuery 
   return { page, statuses: statuses as ExitImportHistoryStatus[], from, to };
 }
 
-const publicStatus = (internal: string): ExitImportHistoryStatus =>
+export const publicStatus = (internal: string): ExitImportHistoryStatus =>
   internal === 'completed' ? 'succeeded' : internal === 'failed' ? 'failed' : 'running';
 
 export async function listExitImportHistory(

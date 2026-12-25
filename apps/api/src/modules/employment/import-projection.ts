@@ -1,4 +1,10 @@
-import { and, eq, importRowResults as results, type Tx } from '@italent/db';
+import { clean } from '../analytics/stat-xlsx.js';
+import { rowsOf } from './record-store.js';
+import { AppError } from '../../errors.js';
+import { getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
+import { errorCell, loadErrorFileRows, shownColumns } from './exit-import-file.js';
+import { and, eq, sql, importRowResults as results, type Tx } from '@italent/db';
+import type { ImportKindHandler } from './import-kind.js';
 import { requireImportBatch } from './import-access.js';
 import { importAuthority, type ImportObject, type ImportViewer, type Authority } from './import-authority.js';
 import { sources, REASON_DISCLOSURE as rules, type GateSource } from './import-reasons.js';
@@ -76,6 +82,7 @@ async function projectRowResult(viewer: Viewer, row: Row) {
 }
 
 type Query = { offset?: number; limit?: number; status?: string; overwrites?: boolean };
+type ReadQuery = Query & { totals?: boolean; conflictKind?: string };
 const rollback = 'EMPLOYEE_GROUP_ROLLED_BACK';
 
 // §8.0：只接受批次号，整批投影并解析跨页归因后，才能筛选、计数和切页。
@@ -83,10 +90,29 @@ export async function projectImportResults(
   tx: Tx,
   ctx: ImportViewer & References,
   batchId: string,
-  object: Viewer['object'],
-  query: Query = {},
+  object?: Viewer['object'],
+  query: ReadQuery = {},
 ) {
+  if (!object) {
+    const kind = await requireImportBatch(tx, ctx, batchId, 'rows');
+    if (kind === 'exit') return projectExit(tx, ctx, batchId, query);
+    const handler = ctx.kinds.get(kind);
+    if (!handler.object) throw new AppError('NOT_FOUND', '导入批次不存在');
+    return projectRows(tx, ctx, batchId, handler.object, query, handler);
+  }
   await requireImportBatch(tx, ctx, batchId, query.overwrites ? 'overwrites' : 'rows');
+  return projectRows(tx, ctx, batchId, object, query);
+}
+
+async function projectRows(
+  tx: Tx,
+  ctx: ImportViewer & References,
+  batchId: string,
+  object: Viewer['object'],
+  query: ReadQuery,
+  handler?: ImportKindHandler,
+) {
+  const referencesVisible = ctx.referencesVisible ?? handler?.referencesVisible;
   const facts = await tx
     .select()
     .from(results)
@@ -98,7 +124,7 @@ export async function projectImportResults(
     async referencesVisible(row, column) {
       // DEC-1456 仅引用解析把未登记视为不可见，已登记判据的异常继续上抛。
       let missing = false;
-      const visible = await ctx.referencesVisible?.(row, column, async (key) => {
+      const visible = await referencesVisible?.(row, column, async (key) => {
         if (ctx.authorities.has(key)) return viewer.read(key);
         missing = true;
         return { keyDomainAll: false, writeKeys: new Set<string>(), scopePredicate: async () => false };
@@ -110,6 +136,19 @@ export async function projectImportResults(
       return cache.get(key)!;
     },
   };
+  const page = await projectFacts(viewer, facts, query);
+  const items = [];
+  for (const { fact, overwrite: _overwrite, ...row } of page.items) {
+    if (!row.conflictKind || !handler?.conflict) items.push(row);
+    else {
+      const { key, summary, overwriteFields } = await handler.conflict(tx, ctx, fact);
+      items.push({ ...row, key, summary, overwriteFields, decision: fact.decision });
+    }
+  }
+  return { ...page, items };
+}
+
+async function projectFacts(viewer: Viewer, facts: Row[], query: ReadQuery) {
   const projected = [];
   const reasons = new Map<string, string>();
   const groups = new Map<string, number>();
@@ -127,27 +166,69 @@ export async function projectImportResults(
     // 已勾覆盖的同键旧单仍是待执行行，随组回滚时不能留下冲突计数和目标。
     const confirmed = row.conflictKind === 'ASSIGNMENT_EXISTS' && fact.decision === 'overwrite';
     const pending = row.status === 'pending' && !errors.length && (!row.conflictKind || confirmed);
-    projected.push({ row, group, cause: masked ? null : fact.causeRowNo, overwrite, pending });
+    projected.push({ row, fact, group, cause: masked ? null : fact.causeRowNo, overwrite, pending });
   }
   const rows = projected
     .filter((item) => !query.overwrites || item.overwrite)
-    .map(({ row, group, cause, pending }) => {
+    .map(({ row, fact, group, cause, pending, overwrite }) => {
       const denied = group && groups.get(group);
       if (denied && (pending || row.errors[0]?.reason === rollback)) {
         row = { ...row, ...failure(rollback) };
         cause = denied;
       }
       const causeReason = cause ? (reasons.get(`${row.sheet}:${cause}`) ?? null) : null;
-      return { ...row, causeReason };
+      return { ...row, causeReason, fact, overwrite };
     })
+    .filter((row) => !query.conflictKind || row.conflictKind === query.conflictKind)
     .filter((row) => !query.status || row.status === query.status);
   const counts: Record<string, number> = {};
+  let errorCount = 0;
+  let overwrittenCount = 0;
   let conflictCount = 0;
   for (const row of rows) {
     const key = row.errors[0]?.reason === rollback ? 'rolledBack' : row.status;
     counts[key] = (counts[key] ?? 0) + 1;
     if (row.conflictKind) conflictCount++;
+    errorCount += row.errors.length;
+    if (row.overwrite) overwrittenCount++;
   }
   const start = query.offset ?? 0;
-  return { total: rows.length, counts, conflictCount, items: rows.slice(start, start + (query.limit ?? rows.length)) };
+  const totals = query.totals ? { overwrittenCount, errorCount } : {};
+  const items = rows.slice(start, start + (query.limit ?? rows.length));
+  return { total: rows.length, counts, conflictCount, items, ...totals };
+}
+
+// DEC-1479②：错误文件重新编号，A 列不区分 failed 与 created_with_error。
+async function projectExit(tx: Tx, ctx: ImportViewer, id: string, query: ReadQuery) {
+  // DEC-1485：仅离职历史沿用整批行数、错误条数；明细仍受当前错误文件上限约束。
+  const [batch] = rowsOf<{ total: number; errorCount: number; available: boolean }>(
+    await tx.execute(sql`SELECT total,error_count AS "errorCount",
+      (status IN ('completed','failed') AND error_count>0 AND purged_at IS NULL
+       AND (expires_at IS NULL OR expires_at>now())) AS available
+      FROM exit_import_batches WHERE tenant_id=${ctx.tenantId} AND id=${id} AND kind='exit'`),
+  );
+  if (!batch || (query.limit !== 0 && !batch.available)) throw new AppError('NOT_FOUND', '导入批次不存在');
+  if (query.limit === 0) {
+    const { total, errorCount } = batch;
+    return { total, errorCount, counts: {} as Record<string, number>, conflictCount: 0, items: [] };
+  }
+  const shown = await shownColumns((object) => getModuleViewableFieldsInTransaction(ctx, ctx, object, tx));
+  const rows = (await loadErrorFileRows(tx, ctx.tenantId, id))
+    .map((row, i) => ({
+      exit: true,
+      sheet: '',
+      rowNo: i + 2,
+      // 清理可能让 CR 和 LF 相邻，须在清理后按 XML 1.0 §2.11 归一。
+      ...failure(clean(errorCell(row, shown)).replace(/\r\n?/g, '\n')),
+      causeReason: null,
+    }))
+    .filter((row) => !query.conflictKind && (!query.status || row.status === query.status));
+  const start = query.offset ?? 0;
+  const counts: Record<string, number> = { failed: rows.length };
+  return {
+    total: rows.length,
+    counts,
+    conflictCount: 0,
+    items: rows.slice(start, start + (query.limit ?? rows.length)),
+  };
 }

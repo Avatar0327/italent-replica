@@ -16,11 +16,12 @@ import { AppError } from './errors.js';
 import { socketPeer } from './modules/survey360/client-ip.js';
 import type { IdentityResolver } from './identity.js';
 import { admitPlatformIn, admitTenant, isSessionResolver, touchSession } from './modules/auth/session-resolver.js';
-import { type SessionIdentityResolver } from './modules/auth/session-resolver.js';
+import { type SessionRef, type SessionIdentityResolver } from './modules/auth/session-resolver.js';
 
 export const TENANT_HEADER = 'x-tenant-id';
 
 export interface TenantContext {
+  readonly session?: SessionRef & Pick<SessionIdentityResolver, 'lockNow'>;
   /** 平台已核验的租户名称，供业务模板快照使用；不从请求体接收。 */
   readonly tenantName?: string;
   readonly tenantId: string;
@@ -79,7 +80,9 @@ async function sessionTenant(db: Db, identity: SessionIdentityResolver, request:
   if (admission.outcome !== 'ok' || !(await touchSession(db, ref, identity.lockNow()))) {
     throw new AppError('UNAUTHENTICATED', '未登录或身份无效');
   }
-  return { tenantId, userId: ref.userId, timezone: admission.timezone, tenantName: admission.tenantName };
+  // 展开上下文时随行，序列化业务快照或请求指纹时省略。
+  const session = { ...ref, lockNow: identity.lockNow, toJSON: () => undefined };
+  return { tenantId, session, userId: ref.userId, timezone: admission.timezone, tenantName: admission.tenantName };
 }
 
 /** 取当前请求的租户上下文；没有经过中间件时抛错（fail-closed），不会得到“空租户”。 */

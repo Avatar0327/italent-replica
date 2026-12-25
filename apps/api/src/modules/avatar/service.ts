@@ -1,3 +1,4 @@
+import { lockMemberUsers } from '../auth/session-resolver.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   accountAvatarAttachments as A,
@@ -38,6 +39,7 @@ const notFound = () => new AppError('NOT_FOUND', '头像不存在');
 
 /** 成员行也是首次创建头像头的串行点，与停用成员竞争时重新检查，不存在管理员代改分支。 */
 export async function ownMember(tx: Tx, ctx: TenantContext, write = false) {
+  if (write) await lockMemberUsers(tx, ctx);
   const [member] = rowsOf<{ status: string }>(
     await tx.execute(sql`SELECT status FROM tenant_memberships
     WHERE tenant_id=${ctx.tenantId} AND user_id=${ctx.userId}::uuid ${write ? sql`FOR UPDATE` : sql`FOR SHARE`}`),

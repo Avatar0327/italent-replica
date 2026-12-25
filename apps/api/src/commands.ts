@@ -25,6 +25,7 @@ import { currentAuditRequest, mappedError } from './audit/request-context.js';
 import { commandTypeOf } from './command-type.js';
 import { AppError } from './errors.js';
 import { auditActor } from './system-actor.js';
+import { holdTenant, recheckTenant } from './modules/auth/session-resolver.js';
 import type { TenantContext } from './tenant-context.js';
 import { lockTenantInitGateShared } from './tenant-init-gate.js';
 import { advisoryLock, advisoryLockSharedPair, asUuid } from './advisory-lock.js';
@@ -227,13 +228,14 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   if (commandId === undefined) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
   if (!COMMAND_ID.test(commandId)) throw new AppError('VALIDATION_FAILED', 'Idempotency-Key 格式不合法');
   const requestHash = commandHash(ctx.userId, command.fingerprint);
-  const key = { commandId, requestHash };
+  const key = { commandId, requestHash, ctx };
   const request = currentAuditRequest();
   if (request?.commandId && request.commandId !== commandId) request.state.usedDerivedCommand = true;
   const actorUserId = auditActor(ctx.userId);
   const commandType = commandTypeOf(request?.method, request?.path) ?? command.commandType ?? null;
   let [phase, startedLedgerWrite]: [CommandPhase, boolean] = ['execute', false];
-  const failClosed: FailClosed = { db, scope: ctx, commandId };
+  const { session: _session, ...scope } = ctx;
+  const failClosed: FailClosed = { db, scope, commandId };
   try {
     return await withTenant(db, ctx.tenantId, async (tx) => {
       if (command.tenantInitGate) await lockTenantInitGateShared(tx, ctx.tenantId);
@@ -241,6 +243,8 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       const replay = await ledgerExit(tx, key, command.guard);
       if (replay) return replay;
       const result = await executeFailClosed(tx, command, failClosed);
+      // DEC-1474：复核锁超时仍允许同键重提，取齐锁之后才进入回执阶段。
+      if (ctx.session) await holdTenant(tx, ctx);
       startedLedgerWrite = true;
       await tx.insert(commandLedger).values({
         tenantId: ctx.tenantId,
@@ -283,7 +287,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
     // 登记的拒绝先等到截止时刻，再提交失败审计：提交即可见边界（DEC-1126）
     const voided = await recordCommandFailure(
       db,
-      { ...ctx, occurredAt: await untilBoundary(failClosed) },
+      { ...scope, occurredAt: await untilBoundary(failClosed) },
       commandId,
       auditedFailure(failure, mappedStatus(final)),
       // 总回执事务的回滚不能证明同请求的派生子事务也回滚。
@@ -338,6 +342,7 @@ async function voidCommand(tx: Tx, entry: typeof commandLedger.$inferInsert): Pr
 }
 
 interface LedgerKey {
+  readonly ctx?: TenantContext;
   readonly commandId: string;
   readonly requestHash: string;
 }
@@ -363,9 +368,11 @@ export async function replayAfterFailure(
  * 不得直接调用 findReplay 返回结果（DEC-385③：同类问题曾两次换出口重现）。
  */
 async function ledgerExit(tx: Tx, key: LedgerKey, guard?: CommandGuard): Promise<CommandResult | undefined> {
+  if (key.ctx?.session) await recheckTenant(tx, key.ctx);
   await guard?.before(tx);
   const replay = await findReplay(tx, key.commandId, key.requestHash, guard);
   if (replay) await guard?.replayed?.(tx, replay);
+  if (replay && key.ctx?.session) await holdTenant(tx, key.ctx);
   return replay;
 }
 
