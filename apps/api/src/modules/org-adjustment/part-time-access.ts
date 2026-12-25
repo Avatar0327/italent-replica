@@ -62,12 +62,17 @@ export async function authorizePartTime(
   ctx: TenantContext,
   view: Pick<AdjustmentView, 'approvalSubjectOrgId' | 'effectiveDate'>,
   change: PartTimeChange,
-  // DEC-1487：仅提交及其重放将原记录的可选性留给整单基线校验。
-  { priorDepartment, submission }: { priorDepartment?: string | null; submission?: boolean } = {},
+  // DEC-1487：提交与审批编辑由整单判基线，回放不再检查可选性。
+  {
+    priorDepartment,
+    submission,
+    approval,
+  }: { priorDepartment?: string | null; submission?: boolean; approval?: boolean } = {},
 ) {
+  const button = approval ? ([OBJECT, ...HEAD_BUTTONS.approve] as const) : BUTTON;
   const sides = [change.before, change.after].filter((side) => side !== null);
   const anchors = sides.map((side) => side.departmentId).filter((id) => id !== null);
-  await authorizeItem(tx, deps, ctx, { button: BUTTON, subjectOrgId: view.approvalSubjectOrgId, orgIds: anchors });
+  await authorizeItem(tx, deps, ctx, { button, subjectOrgId: view.approvalSubjectOrgId, orgIds: anchors });
   const fields = Object.fromEntries(
     Object.entries(COLUMN_FIELD)
       .filter(([column]) => !change.before || !change.after || differs(change.before, change.after, column))
@@ -97,7 +102,7 @@ export async function authorizePartTime(
   for (const side of sides)
     grants.push(await authorizeSide(tx, emp, view.effectiveDate, side, side === current, source));
   for (const grant of grants) await grant(writes, buttons);
-  const basis: JudgedBasis = { objectCode: OBJECT, button: BUTTON, anchors: [...new Set(anchors)], writes };
+  const basis: JudgedBasis = { objectCode: OBJECT, button, anchors: [...new Set(anchors)], writes };
   return { basis, source, buttons };
 }
 
