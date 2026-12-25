@@ -1,5 +1,5 @@
 import { flushSync } from 'react-dom';
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import { ApiError, rejectionMessage, type ApiClient } from '../foundation/client.js';
 import { useApiClient } from '../foundation/Session.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
@@ -8,6 +8,7 @@ import { slotKey } from '../foundation/forms/slot.js';
 import type { Submission } from '../foundation/forms/store.js';
 import { useCommandForm } from '../foundation/forms/useCommandForm.js';
 import { sameValue, type Values } from '../foundation/forms/values.js';
+import { useRemote } from '../org/page-support.js';
 import { store } from './commands.js';
 import { text } from './messages.js';
 import { collection, orgReceipt, itemValues, detailPath, type Detail, type OrgEntry, type OrgItem } from './model.js';
@@ -35,6 +36,7 @@ interface PreviewRefresh {
   loading: boolean;
 }
 
+const cancelRead = new WeakMap<Detail, (reason: string) => void>();
 export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) {
   const { state, clear } = useCommandForm(slotKey(detailPath(row.id) + '/org-items'), store);
   const [current, confirm] = useState(row);
@@ -46,7 +48,14 @@ export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) 
     const effectiveDate = state.baseline.effectiveDate as string | undefined;
     confirm({ ...row, revision: state.revision, effectiveDate });
   }, [editor, state, row, current, refresh]);
-  return current;
+  const instance = useMemo(() => (editor ? { ...current } : current), [editor, current]);
+  useLayoutEffect(() => () => cancelRead.get(instance)?.(messages.failedRead), [instance]);
+  const path = !editor && current === row ? detailPath(row.id) + '/items/' : null;
+  const orgs = useRemote<{ items: OrgItem[] }>(path && row.sections.org?.count ? path + 'org' : null);
+  const positions = useRemote<{ items: OrgItem[] }>(path && row.sections.position?.count ? path + 'position' : null);
+  useLayoutEffect(() => (path ? undefined : orgs.refresh()), [path]);
+  useLayoutEffect(() => (path ? undefined : positions.refresh()), [path]);
+  return { current: instance, orgs, positions };
 }
 
 export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
@@ -56,7 +65,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const command = useCommandForm(slotKey(url), store);
   const reread = () => {
     const context = command.peek()?.context;
-    return command.reread(() => latestOf(api, path, context?.entry === 'edit' ? context.itemId : undefined, preview));
+    return command.reread(() => latestOf(api, path, context?.entry === 'edit' && context.itemId, preview, row));
   };
   function done() {
     command.clear();
@@ -114,7 +123,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   }
   const error = command.state?.error;
   const waiting = waitingForConflictRead(command.state, preview);
-  const state = waiting ? undefined : conflictView(command.state, dateVisible, preview);
+  const view = cancelRead.has(row) ? preview : { ...preview, data: undefined };
+  const state = waiting ? undefined : conflictView(command.state, dateVisible, view);
   const confirm = () => state && !state.readError && command.confirm();
   const form = { ...command, reload: reread, queryResult, state, confirm };
   const notice =
@@ -135,11 +145,13 @@ export async function readItem(api: ApiClient, path: string, itemId: string, pub
   return item;
 }
 // 改已有明细时连同该行最新内容一起重读，核对区按行字段比较；新增行只核对原单生效日。
-async function latestOf(api: ApiClient, path: string, itemId: unknown, preview: PreviewRefresh) {
-  const latest = await api.request<Detail>(path);
+async function latestOf(api: ApiClient, path: string, itemId: unknown, preview: PreviewRefresh, row: Detail) {
+  const cancelled = new Promise<never>((_, reject) => cancelRead.set(row, reject));
+  const active = <T>(read: Promise<T>) => Promise.race([read, cancelled]);
+  const latest = await active(api.request<Detail>(path));
   // 先提交明细加载态，再让命令槽发布可核对的版本。
   const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items));
-  const item = typeof itemId === 'string' ? itemValues(await readItem(api, path, itemId, publish)) : {};
+  const item = typeof itemId === 'string' ? itemValues(await active(readItem(api, path, itemId, publish))) : {};
   if (typeof itemId !== 'string') publish();
   return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
 }

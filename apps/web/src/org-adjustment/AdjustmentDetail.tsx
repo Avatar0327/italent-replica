@@ -8,7 +8,7 @@ import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { DetailPage } from '../foundation/templates.js';
 import { useRemote } from '../org/page-support.js';
-import { PositionTable, type Items } from './PositionItems.js';
+import { PositionTable } from './PositionItems.js';
 import { useEditorRow } from './org-create.js';
 import { Editor } from './Editor.js';
 import { ApplicationForm } from './ApplicationForm.js';
@@ -88,10 +88,7 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
   const { command, edit, allowVoid, act, openEditor, editor, back } = useDetail(row, refresh);
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(!!voiding);
-  const current = useEditorRow(row, editor, refresh);
-  const path = !editor && current === row ? detailPath(row.id) + '/items/' : null;
-  const orgs = useRemote<Items>(path && row.sections.org?.count ? path + 'org' : null);
-  const positions = useRemote<Items>(path && row.sections.position?.count ? path + 'position' : null);
+  const { current, orgs, positions } = useEditorRow(row, editor, refresh);
   if (editor) return <Editor row={current} back={back} refresh={refresh} />;
   if (current !== row) return null;
   return (

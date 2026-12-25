@@ -145,7 +145,7 @@ export function useChangeActions(props: Props) {
   if (list && !mode?.item) fields.unshift(picker);
   const open = (next?: Mode) => {
     select(undefined);
-    form.clear();
+    if (next?.entry !== 'edit' || form.state?.latest?.values.id !== next.item.id) form.clear();
     setMode(next);
     onOpen(!!next);
   };
