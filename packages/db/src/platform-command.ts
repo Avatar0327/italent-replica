@@ -22,6 +22,8 @@ import { APP_ROLE, isUuid, type Tx, withPlatform } from './tenant-context.js';
 export interface PlatformCommandMeta {
   readonly actorUserId: string | null;
   readonly commandId: string;
+  /** 未传目标时仅准入；传数组时合并目标并持锁，空数组只保护操作者。 */
+  readonly recheck?: (ctx: PlatformCommandContext, targets?: string[]) => Promise<void>;
 }
 
 export interface AuditEntry {
@@ -78,9 +80,11 @@ export async function runPlatformCommand<T>(
   let phase: CommandPhase = 'execute';
   try {
     return await withPlatform(db, async (tx) => {
-      const replay = await findReplay<T>(tx, meta.commandId, requestHash);
+      const replay = await findReplay<T>(tx, meta, requestHash);
       if (replay) return replay.value;
-      const result = await execute(contextFor(tx, meta));
+      const ctx = contextFor(tx, meta);
+      const result = await execute(ctx);
+      if (meta.recheck) await meta.recheck(ctx, []);
       await tx.insert(platformCommandLedger).values({ commandId: meta.commandId, requestHash, response: result });
       phase = 'commit';
       return result;
@@ -89,11 +93,13 @@ export async function runPlatformCommand<T>(
     let final: unknown = error;
     let recheckFailed = false;
     try {
-      const replay = await withPlatform(db, (tx) => findReplay<T>(tx, meta.commandId, requestHash));
+      const replay = await withPlatform(db, (tx) => findReplay<T>(tx, meta, requestHash));
       if (replay) return replay.value;
     } catch (recheck) {
-      if (recheck instanceof IdempotencyConflictError) final = recheck;
-      else recheckFailed = true;
+      const status = (recheck as { status?: number } | null)?.status;
+      if (recheck instanceof IdempotencyConflictError || (meta.recheck && (status === 401 || status === 403))) {
+        final = recheck;
+      } else recheckFailed = true;
     }
     // DEC-199：平台命令失败写平台层受限通道（仅平台运营可读），原错误照常抛给调用方
     const failure = classifyCommandFailure(final, phase, recheckFailed);
@@ -193,12 +199,15 @@ export async function findPlatformCommandResult<T>(
   input: unknown,
 ): Promise<{ value: T } | undefined> {
   const requestHash = platformRequestHash(meta, op, input);
-  return withPlatform(db, (tx) => findReplay<T>(tx, meta.commandId, requestHash));
+  return withPlatform(db, (tx) => findReplay<T>(tx, meta, requestHash));
 }
 
-async function findReplay<T>(tx: Tx, commandId: string, requestHash: string): Promise<{ value: T } | undefined> {
+async function findReplay<T>(tx: Tx, meta: PlatformCommandMeta, requestHash: string) {
+  const { commandId } = meta;
+  if (meta.recheck) await meta.recheck(contextFor(tx, meta));
   const [entry] = await tx.select().from(platformCommandLedger).where(eq(platformCommandLedger.commandId, commandId));
   if (!entry) return undefined;
+  if (meta.recheck) await meta.recheck(contextFor(tx, meta), []);
   if (entry.requestHash !== requestHash) throw new IdempotencyConflictError(commandId);
   return { value: reviveEntityTimestamps(entry.response) as T };
 }

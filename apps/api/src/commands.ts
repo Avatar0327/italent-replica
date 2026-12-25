@@ -46,6 +46,8 @@ export interface CommandResult {
  */
 export interface CommandGuard {
   before(tx: Tx): Promise<void>;
+  /** 使用租户台账的平台命令在执行后或披露前保护平台会话。 */
+  hold?(tx: Tx): Promise<void>;
   replayed?(tx: Tx, result: CommandResult): Promise<void>;
   /**
    * 命中台账但要报 409 之前调用（同键异内容 IDEMPOTENCY_CONFLICT、原命令已作废 COMMAND_VOIDED），入参是台账里的原结果
@@ -244,6 +246,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       if (replay) return replay;
       const result = await executeFailClosed(tx, command, failClosed);
       // DEC-1474：复核锁超时仍允许同键重提，取齐锁之后才进入回执阶段。
+      if (command.guard?.hold) await command.guard.hold(tx);
       if (ctx.session) await holdTenant(tx, ctx);
       startedLedgerWrite = true;
       await tx.insert(commandLedger).values({
@@ -372,6 +375,7 @@ async function ledgerExit(tx: Tx, key: LedgerKey, guard?: CommandGuard): Promise
   await guard?.before(tx);
   const replay = await findReplay(tx, key, guard);
   if (replay) await guard?.replayed?.(tx, replay);
+  if (replay && guard?.hold) await guard.hold(tx);
   if (replay && key.ctx?.session) await holdTenant(tx, key.ctx);
   return replay;
 }
@@ -402,6 +406,7 @@ async function findReplay(
   const voided = voidedCommandHttpStatus(entry) !== undefined;
   if (conflict || voided) {
     await guard?.conflicted?.(tx, original, voided);
+    if (guard?.hold) await guard.hold(tx);
     if (ctx?.session) await holdTenant(tx, ctx);
   }
   if (conflict) throw new AppError('IDEMPOTENCY_CONFLICT', '同一命令 ID 已用于不同内容的请求');

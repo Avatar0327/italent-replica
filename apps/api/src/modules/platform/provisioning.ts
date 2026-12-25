@@ -89,7 +89,9 @@ export async function provisionTenant(
 ): Promise<ProvisionResult> {
   return runPlatformCommand(db, meta, 'tenant.provision', input, async (ctx) => {
     await assertCodeFree(ctx.tx, input.code);
-    await assertActiveUsers(ctx.tx, [input.firstAdminUserId, input.exceptionAdminUserId]);
+    const admins = [input.firstAdminUserId, input.exceptionAdminUserId];
+    await assertActiveUsers(ctx.tx, admins, meta.recheck ? meta.actorUserId : null);
+    if (meta.recheck) await meta.recheck(ctx, admins);
     // B-01 §5.5.3（P2-2）：写第一条成员关系之前，按账号主键序一次取齐两个账号的 users / 状态行锁，
     // 两条首位 / 异常管理员互换的开通命令才不会各持一个、互等另一个。
     await ctx.tx.execute(
@@ -147,12 +149,12 @@ async function assertCodeFree(tx: Tx, code: string) {
   if (existing) throw new AppError('CONFLICT', '租户编码已存在', { reason: 'TENANT_CODE_DUPLICATE' });
 }
 
-async function assertActiveUsers(tx: Tx, ids: readonly string[]) {
+async function assertActiveUsers(tx: Tx, ids: readonly string[], actor: string | null) {
   const wanted = [...new Set(ids)];
   const rows = await tx
     .select({ id: users.id, status: users.status })
     .from(users)
-    .where(inArray(users.id, wanted))
+    .where(inArray(users.id, actor ? [...wanted, actor] : wanted))
     .orderBy(users.id)
     .for('share');
   const active = new Set(rows.filter((u) => u.status === 'active').map((u) => u.id));

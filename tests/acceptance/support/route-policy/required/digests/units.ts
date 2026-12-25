@@ -1853,7 +1853,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/permission/user-routes.ts': {
     CAPABILITY: 'd88cc26e2f8a',
-    lifecycleRequest: '9deb8aac7f8a',
+    lifecycleRequest: 'e1a530e99a75',
     'route:GET /api/tenant/permission/users': '83974bc4091e',
     'route:GET /api/tenant/permission/users/:userId': 'd12d02754aae',
     'route:POST /api/tenant/permission/users': '76c0e18799c0',
@@ -4081,7 +4081,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'eb81822d3f87',
   'apps/api/src/modules/permission/scope-resolver.ts#personnelCreationScope': 'f265096ec1b2',
   'apps/api/src/modules/permission/user-routes.ts#CAPABILITY': 'e3b0c44298fc',
-  'apps/api/src/modules/permission/user-routes.ts#lifecycleRequest': '9c5c8f50d1c3',
+  'apps/api/src/modules/permission/user-routes.ts#lifecycleRequest': 'b75d8fd24882',
   'apps/api/src/modules/permission/user-routes.ts#route:GET /api/tenant/permission/users': 'a92502bd7c37',
   'apps/api/src/modules/permission/user-routes.ts#route:GET /api/tenant/permission/users/:userId': 'fc3b7fdf1471',
   'apps/api/src/modules/permission/user-routes.ts#route:POST /api/tenant/permission/users': '11be7368f104',

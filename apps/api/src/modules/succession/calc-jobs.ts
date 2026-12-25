@@ -7,7 +7,8 @@ import { AppError } from '../../errors.js';
 import { SUCCESSION_CALC_KINDS, type CalcHandler } from './calc-contract.js';
 import { runCalcPage } from './calc-worker.js';
 import { rowsOf } from './read-sql.js';
-import { recheckPlatform } from './platform-routes.js';
+import { platformMeta, type PlatformOperatorContext } from '../platform/context.js';
+import { platformGuard, recheckPlatform } from './platform-routes.js';
 import type { SuccessionJobKind } from './scheduler.js';
 import { EXIT_SWEEP_PRODUCER } from './exit-sweep.js';
 import { orgStatsProducer } from './org-stats-producer.js';
@@ -34,6 +35,7 @@ export interface JobInput {
   readonly tenantId?: string;
   readonly cursor?: string;
   readonly userId?: string;
+  readonly platformSession?: PlatformOperatorContext['platformSession'];
   readonly commandId?: string;
   readonly pageSize?: number;
 }
@@ -66,15 +68,15 @@ async function selectedPage(tx: Tx, input: JobInput, now: Date) {
 /** #255 P2-1：平台页先独立提交，首次 / 直接重放 / 提交失败回查均取同一计划，再进入逐租户台账。 */
 async function frozenPage(deps: { db: Db; clock: () => Date }, input: JobInput) {
   if (!input.userId) return withPlatform(deps.db, (tx) => selectedPage(tx, input, deps.clock()));
-  const userId = input.userId;
-  await withPlatform(deps.db, (tx) => recheckPlatform(tx, userId));
+  const { userId, platformSession } = input;
+  await withPlatform(deps.db, (tx) => recheckPlatform(tx, userId, platformSession));
   const page = await runPlatformCommand(
     deps.db,
-    { actorUserId: userId, commandId: input.commandId! },
+    platformMeta({ userId, platformSession }, input.commandId!),
     PATH,
     fingerprint(input),
     async (ctx) => {
-      await recheckPlatform(ctx.tx, userId);
+      await recheckPlatform(ctx.tx, userId, platformSession);
       await ctx.tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.platform}`));
       const plan = await selectedPage(ctx.tx, input, deps.clock());
       await ctx.auditPlatform({
@@ -88,7 +90,7 @@ async function frozenPage(deps: { db: Db; clock: () => Date }, input: JobInput) 
     },
   );
   // 平台执行器直接重放和失败回查都会返回这里；即使冻结页为空也须复核当前身份。
-  await withPlatform(deps.db, (tx) => recheckPlatform(tx, userId));
+  await withPlatform(deps.db, (tx) => recheckPlatform(tx, userId, platformSession));
   return page;
 }
 async function prepare(tx: Tx, tenant: CalcTenant, now: Date, producer: CalcProducer) {
@@ -108,7 +110,7 @@ async function prepareCommand(db: Db, tenant: CalcTenant, now: Date, producer: C
     {
       id: input.commandId,
       fingerprint: fingerprint(input),
-      guard: { before: (tx) => recheckPlatform(tx, input.userId!) },
+      guard: platformGuard(input.userId, input.platformSession),
       execute: async (tx) => ({ status: 200, body: { ids: await prepare(tx, tenant, now, producer) } }),
     },
   );
@@ -138,7 +140,8 @@ export async function dispatchCalcJobs(
       let complete = ids.length < 200;
       let succeeded = 0;
       for (const id of ids) {
-        if (input.userId) await withTenant(deps.db, tenant.id, (tx) => recheckPlatform(tx, input.userId!));
+        if (input.userId)
+          await withTenant(deps.db, tenant.id, (tx) => recheckPlatform(tx, input.userId!, input.platformSession));
         const progress = round ? { advanced: false } : undefined;
         const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock(), progress);
         if (status === 'running') complete = false;
@@ -149,7 +152,11 @@ export async function dispatchCalcJobs(
       if (complete) round?.complete(tenant.id, succeeded);
       items.push({ tenantId: tenant.id, runIds: ids });
     } catch (error) {
-      if (error instanceof AppError && ['FORBIDDEN', 'IDEMPOTENCY_CONFLICT'].includes(error.code)) {
+      if (
+        error instanceof AppError &&
+        (['FORBIDDEN', 'IDEMPOTENCY_CONFLICT'].includes(error.code) ||
+          (input.platformSession && error.code === 'UNAUTHENTICATED'))
+      ) {
         if (round) round.current = tenant.id;
         throw error;
       }
