@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { eq, exitImportBatches, importRowResults, sql, withTenant, type Tx } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { AuthorizationRequest } from '../../apps/api/src/authorization.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import { startEmploymentActivationScheduler } from '../../apps/api/src/modules/employment/activation-scheduler.js';
 import * as worker from '../../apps/api/src/modules/employment/exit-import-worker.js';
@@ -96,11 +97,10 @@ async function setup(kind: ImportKind = 'assignment', overwrite = true, hardOnly
       ]),
     );
   const imports = { kinds, authorities };
-  const { request } = tenantApi(db, {
-    clock,
-    imports,
-    authorize: (r) => r.action !== 'admin.other_settings' || rights.admin,
-  });
+  const authorize = vi.fn((r: AuthorizationRequest) => r.action !== 'admin.other_settings' || rights.admin);
+  const { app, request } = tenantApi(db, { clock, imports, authorize });
+  const lookup = (commandId: string) =>
+    request('GET', '/api/tenant/commands/' + commandId + '/result', { user: userId, tenant: tenantId });
   const send = (op: Op, body: unknown, options: RequestOptions = {}, batchId: string = id) =>
     request(op === 'decisions' ? 'PUT' : 'POST', '/api/tenant/imports/batches/' + batchId + '/' + op, {
       user: userId,
@@ -108,6 +108,12 @@ async function setup(kind: ImportKind = 'assignment', overwrite = true, hardOnly
       body,
       ...options,
     });
+  // 保留 tenantApi 的身份与租户头，只替换将要实际发送的 JSON 文本。
+  const rawRequest = app.request.bind(app);
+  const sendRaw = (op: Op, raw: string, idempotencyKey: string) => {
+    vi.spyOn(app, 'request').mockImplementationOnce((input, init) => rawRequest(input, { ...init, body: raw }));
+    return send(op, {}, { idempotencyKey });
+  };
   const state = () =>
     run(async (tx) => {
       const [head] = await tx.select().from(exitImportBatches).where(eq(exitImportBatches.id, id));
@@ -125,6 +131,9 @@ async function setup(kind: ImportKind = 'assignment', overwrite = true, hardOnly
     });
   return {
     send,
+    sendRaw,
+    lookup,
+    authorize,
     db,
     state,
     batch,
@@ -475,4 +484,228 @@ it('AC-IMP-FW V14 即时唤醒丢失时，定时生效入口用同一份登记�
   expect(errors).toEqual([]);
   expect(x.written).toEqual([3]);
   expect((await x.state()).head.status).toBe('completed');
+});
+
+type World = Awaited<ReturnType<typeof setup>>;
+const inputFor = (op: Op) => (op === 'decisions' ? fill() : execute);
+
+it.each(ops)('AC-IMP-FW R1 P2-1 %s 离职批次不触发授权', async (op) => {
+  const x = await setup('exit');
+  const body = inputFor(op);
+  const ref = await missing(await x.send(op, body, {}, randomUUID()));
+  x.authorize.mockImplementation(() => {
+    throw new AppError('CONFLICT', '授权不应被调用');
+  });
+  expect(await missing(await x.send(op, body))).toBe(ref);
+  expect(x.authorize).not.toHaveBeenCalled();
+});
+
+it.each(ops)('AC-IMP-FW R1 P2-1 %s 对象缺登记先于分项授权与一键能力', async (op) => {
+  for (const kind of ['assignment', 'tenant'] as const) {
+    const x = await setup(kind);
+    const body = inputFor(op);
+    const ref = await missing(await x.send(op, body, {}, randomUUID()));
+    x.imports.authorities = new ImportAuthorities();
+    const handler = x.imports.kinds.get(kind);
+    const authorize = vi.spyOn(handler, 'authorize');
+    const read = vi.spyOn(handler, 'canReadTenantResults');
+    x.rights.fail = true;
+    expect(await missing(await x.send(op, body))).toBe(ref);
+    expect(authorize).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(x.authorize).not.toHaveBeenCalled();
+  }
+});
+
+async function hardWorld() {
+  const x = await setup();
+  await x.run((tx) =>
+    tx.execute(sql`UPDATE import_row_results SET errors='[{"column":null,"reason":"DUPLICATE_IN_FILE"}]'
+    WHERE tenant_id=${x.tenantId} AND batch_id=${x.id} AND row_no IN (1,3)`),
+  );
+  return x;
+}
+
+it('AC-IMP-FW R1 P2-4 硬错误伴随冲突也不得显式勾选', async () => {
+  const x = await hardWorld();
+  const before = await x.state();
+  const reject = async (rowNo: number, decision: string) => {
+    const r = await x.send('decisions', { revision: 1, decisions: [pick(rowNo, decision)] });
+    expect(r.status).toBe(400);
+    return r.text();
+  };
+  const ref = await reject(999, 'skip');
+  for (const decision of ['skip', 'overwrite']) expect(await reject(1, decision)).toBe(ref);
+  expect(await x.state()).toEqual(before);
+});
+
+it.each(['skip', 'overwrite'])('AC-IMP-FW R1 P2-4 补齐 %s 排除硬错误，审计只计可决定行', async (choice) => {
+  const x = await hardWorld();
+  expect((await x.send('decisions', fill(choice))).status).toBe(200);
+  const { rows, audits } = await x.state();
+  expect(rows.map((r) => r.decision)).toEqual([null, choice, null, null]);
+  expect(rows[0]).toMatchObject({ decidedBy: null, decidedAt: null, status: 'pending' });
+  expect(audits).toEqual([{ action: 'import.batch.decisions', after: { skip: 0, overwrite: 0, [choice]: 1 } }]);
+});
+
+it('AC-IMP-FW R1 P2-4 硬错误不阻断，入队前即失败，执行器只收正常行', async () => {
+  const x = await hardWorld();
+  const spy = wake().mockImplementation(() => {});
+  expect((await x.send('decisions', { revision: 1, decisions: [pick(2, 'overwrite')] })).status).toBe(200);
+  expect((await x.send('execute', { revision: 2 })).status).toBe(202);
+  const { rows, head } = await x.state();
+  expect(head.status).toBe('queued');
+  expect(rows.map((r) => r.status)).toEqual(['failed', 'pending', 'failed', 'failed']);
+  expect(rows[0]!.errors).toEqual([{ column: null, reason: 'DUPLICATE_IN_FILE' }]);
+  spy.mockRestore();
+  await worker.drainImports(x.db, x.tenantId, x.imports.kinds);
+  expect(x.written).toEqual([2]);
+  expect((await x.state()).head).toMatchObject({ status: 'completed', errorCount: 3, overwrittenCount: 1 });
+});
+
+it.each(ops)('AC-IMP-FW R1 P2-5 %s 空白和对象键序不影响重放，值改变则冲突', async (op) => {
+  const x = await setup();
+  const idempotencyKey = randomUUID();
+  if (op === 'execute') expect((await x.send('decisions', fill())).status).toBe(200);
+  const body = op === 'execute' ? { revision: 2 } : { revision: 1, decisions: [pick(1), pick(2, 'overwrite')] };
+  const first = await x.send(op, body, { idempotencyKey });
+  expect(first.status).toBe(op === 'execute' ? 202 : 200);
+  const reordered =
+    op === 'execute'
+      ? body
+      : {
+          decisions: [{ decision: 'skip', rowNo: 1, sheet: '任职' }, pick(2, 'overwrite')],
+          revision: 1,
+        };
+  const replay = await x.sendRaw(op, JSON.stringify(reordered, null, 2), idempotencyKey);
+  expect(replay.status).toBe(first.status);
+  expect(await replay.text()).toBe(await first.text());
+  await error(await x.send(op, { ...body, revision: 3 }, { idempotencyKey }), 409, 'IDEMPOTENCY_CONFLICT');
+});
+
+it('AC-IMP-FW R1 P2-5 勾选数组换序仍是同键冲突', async () => {
+  const x = await setup();
+  const options = { idempotencyKey: randomUUID() };
+  const send = (decisions: ReturnType<typeof pick>[]) => x.send('decisions', { revision: 1, decisions }, options);
+  expect((await send([pick(1), pick(2)])).status).toBe(200);
+  await error(await send([pick(2), pick(1)]), 409, 'IDEMPOTENCY_CONFLICT');
+});
+
+it.each(ops)('AC-IMP-FW R1 P2-5 %s 坏 JSON 仅在准入后报错', async (op) => {
+  const x = await setup();
+  const ref = await missing(await x.send(op, inputFor(op), {}, randomUUID()));
+  const command = randomUUID();
+  x.rights.allowed = false;
+  expect(await missing(await x.sendRaw(op, '{"revision":', command))).toBe(ref);
+  x.rights.allowed = true;
+  await error(await x.sendRaw(op, '{"revision":', command), 400, 'VALIDATION_FAILED');
+});
+
+async function absent(x: World, commandId: string) {
+  const result = await x.lookup(commandId);
+  const text = await result.text();
+  expect(result.status, text).toBe(404);
+  return text;
+}
+
+async function issue(x: World, op: Op, commandId: string) {
+  if (op === 'execute') expect((await x.send('decisions', fill())).status).toBe(200);
+  return x.send(op, op === 'execute' ? { revision: 2 } : fill(), { idempotencyKey: commandId });
+}
+
+async function summary(x: World, op: Op, commandId: string, voided = false) {
+  const response = await x.lookup(commandId);
+  expect(response.status).toBe(200);
+  const [entry] = await x.run(async (tx) =>
+    rowsOf<{ created_at: Date | string; response_body: unknown }>(
+      await tx.execute(sql`SELECT created_at,response_body FROM command_ledger
+      WHERE tenant_id=${x.tenantId} AND command_id=${commandId}`),
+    ),
+  );
+  const method = op === 'decisions' ? 'PUT' : 'POST';
+  expect(await response.json()).toEqual({
+    commandId,
+    commandType: method + ' /api/tenant/imports/batches/:id/' + op,
+    status: voided ? 'not_executed' : 'succeeded',
+    businessId: null,
+    businessType: null,
+    revision: voided ? null : op === 'decisions' ? 2 : 3,
+    httpStatus: voided ? 503 : op === 'decisions' ? 200 : 202,
+    completedAt: new Date(entry!.created_at).toISOString(),
+  });
+  return entry!.response_body;
+}
+
+it.each(ops)('AC-IMP-FW R1 P2-2 %s 成功摘要保留八键，撤权或撤登记后与陌生命令同形', async (op) => {
+  const x = await setup();
+  const id = randomUUID();
+  const ref = await absent(x, randomUUID());
+  expect((await issue(x, op, id)).status).toBe(op === 'decisions' ? 200 : 202);
+  await worker.exitImportIdle(x.db);
+  await summary(x, op, id);
+  x.rights.allowed = false;
+  expect(await absent(x, id)).toBe(ref);
+  x.rights.allowed = true;
+  const { authorities } = x.imports;
+  x.imports.authorities = new ImportAuthorities();
+  expect(await absent(x, id)).toBe(ref);
+  x.imports.authorities = authorities;
+  x.imports.kinds = new ImportKindRegistry();
+  expect(await absent(x, id)).toBe(ref);
+});
+
+it.each(ops)('AC-IMP-FW R1 P2-2 %s 一键命令回查复核当前能力和结果范围', async (op) => {
+  const x = await setup('tenant');
+  const id = randomUUID();
+  const ref = await absent(x, randomUUID());
+  expect((await issue(x, op, id)).status).toBe(op === 'decisions' ? 200 : 202);
+  await worker.exitImportIdle(x.db);
+  await summary(x, op, id);
+  x.rights.admin = false;
+  expect(await absent(x, id)).toBe(ref);
+  x.rights.admin = true;
+  x.rights.all = false;
+  expect(await absent(x, id)).toBe(ref);
+});
+
+it.each(ops)('AC-IMP-FW R1 P2-2 %s 台账写入失败真实作废，回查复核当前权限', async (op) => {
+  const x = await setup();
+  const id = randomUUID();
+  const ref = await absent(x, randomUUID());
+  await x.db.transaction(async (tx) => {
+    await tx.execute(sql`CREATE FUNCTION reject_import_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'synthetic storage failure' USING ERRCODE = '53100'; END $$`);
+    await tx.execute(sql`CREATE TRIGGER reject_import_receipt BEFORE INSERT ON command_ledger FOR EACH ROW
+      WHEN (NEW.response_body->>'status'=${sql.raw(op === 'decisions' ? "'prechecked'" : "'queued'")})
+      EXECUTE FUNCTION reject_import_receipt()`);
+  });
+  try {
+    expect((await issue(x, op, id)).status).toBe(503);
+  } finally {
+    await x.db.transaction(async (tx) => {
+      await tx.execute(sql`DROP TRIGGER reject_import_receipt ON command_ledger`);
+      await tx.execute(sql`DROP FUNCTION reject_import_receipt()`);
+    });
+  }
+  const stored = await summary(x, op, id, true);
+  x.rights.allowed = false;
+  expect(await absent(x, id)).toBe(ref);
+  expect(stored).toEqual({ code: 'COMMAND_VOIDED', rollbackHttpStatus: 503, ref: x.id });
+});
+
+it.each(ops)('AC-IMP-FW R1 P2-2 %s 本人仅失败审计、无台账时回查 404', async (op) => {
+  const x = await setup();
+  const id = randomUUID();
+  const ref = await absent(x, randomUUID());
+  await error(await x.send(op, { ...inputFor(op), revision: 99 }, { idempotencyKey: id }), 409, 'REVISION_CONFLICT');
+  const evidence = await x.run(async (tx) =>
+    rowsOf(
+      await tx.execute(sql`SELECT
+    EXISTS(SELECT 1 FROM audit_command_failures WHERE tenant_id=${x.tenantId} AND actor_user_id=${x.userId}
+      AND command_id=${id}) AS audited,
+    EXISTS(SELECT 1 FROM command_ledger WHERE tenant_id=${x.tenantId} AND command_id=${id}) AS ledger`),
+    ),
+  );
+  expect(evidence).toEqual([{ audited: true, ledger: false }]);
+  expect(await absent(x, id)).toBe(ref);
 });
