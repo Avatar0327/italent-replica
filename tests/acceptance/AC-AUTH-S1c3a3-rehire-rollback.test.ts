@@ -63,7 +63,7 @@ async function pending(db: Db, today: string, occupied = false, cancelled = fals
 }
 const today = '2026-10-06';
 
-it.each(['提交失败', '登录名占用'])('改期整单回滚：%s', async (reason) => {
+it.each(['提交失败', '登录名占用'])('DEC-1498 改期整单回滚：%s', async (reason) => {
   const { db } = database();
   const occupied = reason === '登录名占用';
   const f = await pending(db, today, occupied);
@@ -93,31 +93,31 @@ it.each(['提交失败', '登录名占用'])('改期整单回滚：%s', async (r
   }
 });
 
-it.each(['只改日期', '只改雇佣关系', '已取消只改日期', '改期到当天'])('换单账号只处理一次：%s', async (mode) => {
-  const f = await pending(database().db, today, false, mode === '已取消只改日期');
-  const deleted = vi.spyOn(entrySourceEvents, 'emit');
-  const rename = vi.spyOn(binding, 'changeRehireLoginEmail');
-  const drain = vi.spyOn(worker, 'drainExitAccounts');
-  const hire = mode === '改期到当天';
-  const response = hire
-    ? await f.postpone()
-    : mode === '只改雇佣关系'
-      ? await f.edit(f.effectiveDate, 'intern')
-      : await f.edit(addDays(today, 12));
-  const next = await ok<Entry>(response);
-  expect(next.id).not.toBe(f.entry.id);
-  const after = await f.snapshot();
-  if (mode === '已取消只改日期') {
-    expect(rename).not.toHaveBeenCalled();
-    expect(drain).not.toHaveBeenCalled();
-    expect(after.user).toEqual(f.before.user);
-    expect(after.tasks).toEqual(f.before.tasks);
-  } else {
-    expect(deleted).toHaveBeenCalledOnce();
-    expect(deleted).toHaveBeenCalledBefore(rename);
-    expect(rename).toHaveBeenCalledOnce();
-    expect(drain).toHaveBeenCalledOnce();
-    expect(after.user).toMatchObject({ email: f.email.toLowerCase(), status: hire ? 'active' : 'disabled' });
-    expect(after.tasks).toMatchObject([{ status: hire ? 'restored' : 'disabled', restore_requested: !hire }]);
-  }
-});
+it.each(['只改日期', '只改雇佣关系', '已取消只改日期', '改期到当天'])(
+  'DEC-1498 换单账号只处理一次：%s',
+  async (mode) => {
+    const f = await pending(database().db, today, false, mode === '已取消只改日期');
+    const deleted = vi.spyOn(entrySourceEvents, 'emit');
+    const rename = vi.spyOn(binding, 'changeRehireLoginEmail');
+    const drain = vi.spyOn(worker, 'drainExitAccounts');
+    const hire = mode === '改期到当天';
+    const edit = () => (mode === '只改雇佣关系' ? f.edit(f.effectiveDate, 'intern') : f.edit(addDays(today, 12)));
+    const response = await (hire ? f.postpone() : edit());
+    const next = await ok<Entry>(response);
+    expect(next.id).not.toBe(f.entry.id);
+    const after = await f.snapshot();
+    if (mode === '已取消只改日期') {
+      expect(rename).not.toHaveBeenCalled();
+      expect(drain).not.toHaveBeenCalled();
+      expect(after.user).toEqual(f.before.user);
+      expect(after.tasks).toEqual(f.before.tasks);
+    } else {
+      expect(deleted).toHaveBeenCalledOnce();
+      expect(deleted).toHaveBeenCalledBefore(rename);
+      expect(rename).toHaveBeenCalledOnce();
+      expect(drain).toHaveBeenCalledOnce();
+      expect(after.user).toMatchObject({ email: f.email.toLowerCase(), status: hire ? 'active' : 'disabled' });
+      expect(after.tasks).toMatchObject([{ status: hire ? 'restored' : 'disabled', restore_requested: !hire }]);
+    }
+  },
+);

@@ -1,6 +1,8 @@
 import { AppError } from '../../apps/api/src/errors.js';
 import * as events from '../../apps/api/src/modules/esign/sign-events.js';
 import * as worker from '../../apps/api/src/modules/employment/exit-account-worker.js';
+import * as rehire from '../../apps/api/src/modules/employment/rehire-account.js';
+import { employeeStatusHooks } from '../../apps/api/src/modules/employment/status-hooks.js';
 import * as store from '../../apps/api/src/modules/employment/exit-account-store.js';
 import { offerSourceEvents } from '../../apps/api/src/modules/offer/source-events.js';
 import { overrideSetting } from './AC-OF-BE14b1-support.js';
@@ -42,7 +44,7 @@ async function fixture(db: Db, offerSource: boolean, restore = false) {
   const { app, name } = await sessionApp(db, { clock });
   const caller = async (userId: string) => {
     const actor = await plantSession(db, userId, { createdAt: clock.now });
-    return async (method: string, path: string, body: object, rev = 0) =>
+    return async (method: string, path: string, body: object, rev = 0, key = uniqueSuffix()) =>
       app.request('/api/tenant/' + path, {
         method,
         headers: {
@@ -51,7 +53,7 @@ async function fixture(db: Db, offerSource: boolean, restore = false) {
           'x-tenant-id': tenantId,
           'content-type': 'application/json',
           'if-match': '"' + rev + '"',
-          'idempotency-key': uniqueSuffix(),
+          'idempotency-key': key,
         },
         body: JSON.stringify(body),
       });
@@ -111,7 +113,7 @@ function observe(db: Db) {
 }
 
 it.runIf(testDbMode() === 'pg').each([false, true])(
-  '同类入口：重聘换单和本人撤销不得成环，Offer 编辑并同步=%s',
+  'DEC-1498 同类入口：重聘换单和本人撤销不得成环，Offer 编辑并同步=%s',
   async (offerSource) => {
     const { db } = database();
     const { observed, codes } = observe(db);
@@ -170,7 +172,7 @@ it.runIf(testDbMode() === 'pg').each([
   { offerSource: false, selfSign: false, replaceFirst: true },
   { offerSource: true, selfSign: false, replaceFirst: true },
 ])(
-  '签署交错 $offerSource / 本人签字 $selfSign / 换单先到 $replaceFirst',
+  'DEC-1498 签署交错 $offerSource / 本人签字 $selfSign / 换单先到 $replaceFirst',
   async ({ offerSource, selfSign, replaceFirst }) => {
     const { db } = database();
     const { observed, codes } = observe(db);
@@ -205,7 +207,7 @@ it.runIf(testDbMode() === 'pg').each([
   },
 );
 
-it.runIf(testDbMode() === 'pg')('保留已接受 Offer，取消后改期恢复 × 本人撤销 Offer 签署', async () => {
+it.runIf(testDbMode() === 'pg')('DEC-1498 保留已接受 Offer，取消后改期恢复 × 本人撤销 Offer 签署', async () => {
   const { db } = database();
   const { observed, codes } = observe(db);
   const { replace, revoke, taskId } = await fixture(observed, true, true);
@@ -247,74 +249,107 @@ it.runIf(testDbMode() === 'pg')('保留已接受 Offer，取消后改期恢复 �
   });
 });
 
-it.each(['EMAIL_TAKEN', 'AFTER_RENAME', 'SAVE_REJECTED', 'STORAGE'])('Offer 保存点隔离：%s', async (reason) => {
-  const { db } = database();
-  const { w, tenantId, userId, offer, entry, taskId, hr, offerPath, effectiveDate } = await fixture(db, true);
-  // departedIntern 的直接离职没有门禁扩展行，补一条有待恢复的账号任务，使登记和撤回都真实落在保存点。
-  await withTenant(db, tenantId, (tx) =>
-    tx.execute(sql`
+it.each(['EMAIL_TAKEN', 'AFTER_RENAME', 'SAVE_REJECTED', 'STORAGE'])(
+  'DEC-1498 Offer 保存点隔离：%s',
+  async (reason) => {
+    const { db } = database();
+    const { w, tenantId, userId, offer, entry, taskId, hr, offerPath, effectiveDate } = await fixture(db, true);
+    // departedIntern 的直接离职没有门禁扩展行，补一条有待恢复的账号任务，使登记和撤回都真实落在保存点。
+    await withTenant(db, tenantId, (tx) =>
+      tx.execute(sql`
     INSERT INTO exit_account_tasks(tenant_id,business_id,employee_id,user_id,status,restore_requested,command_id)
       SELECT tenant_id,id,employee_id,${userId}::uuid,'disabled',true,'synthetic'
       FROM employment_records WHERE employee_id=${entry.employeeId}::uuid AND kind='leave'`),
-  );
-  const query = async (statement: ReturnType<typeof sql>) =>
-    rowsOf(await withTenant(db, tenantId, (tx) => tx.execute(statement)));
-  const snapshot = async () => ({
-    target: await targetState(w, offer.id),
-    user: await getUser(db, userId),
-    tasks: await query(sql`SELECT * FROM exit_account_tasks WHERE employee_id=${entry.employeeId}::uuid`),
-    stage: await query(sql`SELECT * FROM onboarding_entry_cases WHERE employee_id=${entry.employeeId}::uuid`),
+    );
+    const query = async (statement: ReturnType<typeof sql>) =>
+      rowsOf(await withTenant(db, tenantId, (tx) => tx.execute(statement)));
+    const snapshot = async () => ({
+      target: await targetState(w, offer.id),
+      user: await getUser(db, userId),
+      tasks: await query(sql`SELECT * FROM exit_account_tasks WHERE employee_id=${entry.employeeId}::uuid`),
+      stage: await query(sql`SELECT * FROM onboarding_entry_cases WHERE employee_id=${entry.employeeId}::uuid`),
+    });
+    const before = await snapshot();
+    expect(before.tasks).toHaveLength(1);
+    const personalEmail =
+      reason === 'EMAIL_TAKEN' ? (await getUser(db, w.user.id))!.email : `new-${uniqueSuffix()}@example.com`;
+    const drain = vi.spyOn(worker, 'drainExitAccounts');
+    const rename = vi.spyOn(binding, 'changeRehireLoginEmail');
+    const register = store.consumeAccountAfterCommit;
+    const registered = vi.spyOn(store, 'consumeAccountAfterCommit').mockImplementation((...args) => {
+      register(...args);
+      if (reason === 'AFTER_RENAME') throw new AppError('CONFLICT', '合成业务拒绝', { reason });
+      if (reason === 'STORAGE') throw new Error('synthetic storage failure');
+    });
+    if (reason === 'SAVE_REJECTED')
+      vi.spyOn(offerSourceEvents, 'emit').mockRejectedValueOnce(new AppError('CONFLICT', '保存拒绝', { reason }));
+    const response = await hr(
+      'PUT',
+      offerPath,
+      { personalEmail, plannedEntryDate: effectiveDate, syncPendingEntry: true },
+      offer.revision,
+    );
+    const failure = reason === 'EMAIL_TAKEN' || reason === 'AFTER_RENAME';
+    if (failure) {
+      const expected = {
+        syncStatus: 'failed',
+        syncReason: reason,
+        plannedEntryDate: effectiveDate,
+        revision: offer.revision + 1,
+        syncAttempts: offer.syncAttempts + 1,
+        pendingEntryBusinessId: entry.id,
+      };
+      expect(await ok(response)).toMatchObject({ ...expected, entrySync: 'failed' });
+      expect(await w.read(offer.id)).toMatchObject(expected);
+    } else {
+      expect(response.status).toBe(reason === 'SAVE_REJECTED' ? 409 : 500);
+      expect(await w.read(offer.id)).toMatchObject({ revision: offer.revision, plannedEntryDate: entry.effectiveDate });
+    }
+    expect(rename).toHaveBeenCalledTimes(reason === 'SAVE_REJECTED' ? 0 : 1);
+    const afterRename = reason === 'AFTER_RENAME' || reason === 'STORAGE';
+    if (afterRename)
+      expect(await rename.mock.results[0]!.value).toMatchObject({ beforeRevision: before.user!.revision });
+    expect(registered).toHaveBeenCalledTimes(afterRename ? 1 : 0);
+    expect(drain).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+    const expectedCount = failure ? 1 : 0;
+    expect(
+      await query(sql`SELECT id FROM audit_events WHERE object_id=${offer.id} AND action='offer.update'`),
+    ).toHaveLength(expectedCount);
+    expect(
+      await query(sql`SELECT id FROM audit_events WHERE object_id=${taskId} AND action='esign.task.revoked'`),
+    ).toHaveLength(expectedCount);
+    expect(await taskFixture(db, tenantId, w.user.id).read(taskId)).toMatchObject({
+      status: failure ? 'revoked' : 'signing',
+    });
+  },
+);
+
+it('DEC-1498 同次换单多次登记只执行最后一条，成功回执重放不再执行', async () => {
+  const { db } = database();
+  const { w, userId, offer, hr, offerPath, effectiveDate } = await fixture(db, true);
+  const materialized = employeeStatusHooks.recordMaterialized;
+  vi.spyOn(employeeStatusHooks, 'recordMaterialized').mockImplementation(async (tx, ctx, event) => {
+    if (event.kind === 'rehire') await materialized(tx, ctx, { ...event, recordId: crypto.randomUUID() });
+    await materialized(tx, ctx, event);
   });
-  const before = await snapshot();
-  expect(before.tasks).toHaveLength(1);
-  const personalEmail =
-    reason === 'EMAIL_TAKEN' ? (await getUser(db, w.user.id))!.email : `new-${uniqueSuffix()}@example.com`;
-  const drain = vi.spyOn(worker, 'drainExitAccounts');
-  const rename = vi.spyOn(binding, 'changeRehireLoginEmail');
-  const register = store.consumeAccountAfterCommit;
-  const registered = vi.spyOn(store, 'consumeAccountAfterCommit').mockImplementation((...args) => {
-    register(...args);
-    if (reason === 'AFTER_RENAME') throw new AppError('CONFLICT', '合成业务拒绝', { reason });
-    if (reason === 'STORAGE') throw new Error('synthetic storage failure');
-  });
-  if (reason === 'SAVE_REJECTED')
-    vi.spyOn(offerSourceEvents, 'emit').mockRejectedValueOnce(new AppError('CONFLICT', '保存拒绝', { reason }));
-  const response = await hr(
-    'PUT',
-    offerPath,
-    { personalEmail, plannedEntryDate: effectiveDate, syncPendingEntry: true },
-    offer.revision,
-  );
-  const failure = reason === 'EMAIL_TAKEN' || reason === 'AFTER_RENAME';
-  if (failure) {
-    const expected = {
-      syncStatus: 'failed',
-      syncReason: reason,
-      plannedEntryDate: effectiveDate,
-      revision: offer.revision + 1,
-      syncAttempts: offer.syncAttempts + 1,
-      pendingEntryBusinessId: entry.id,
-    };
-    expect(await ok(response)).toMatchObject({ ...expected, entrySync: 'failed' });
-    expect(await w.read(offer.id)).toMatchObject(expected);
-  } else {
-    expect(response.status).toBe(reason === 'SAVE_REJECTED' ? 409 : 500);
-    expect(await w.read(offer.id)).toMatchObject({ revision: offer.revision, plannedEntryDate: entry.effectiveDate });
-  }
-  expect(rename).toHaveBeenCalledTimes(reason === 'SAVE_REJECTED' ? 0 : 1);
-  const afterRename = reason === 'AFTER_RENAME' || reason === 'STORAGE';
-  if (afterRename) expect(await rename.mock.results[0]!.value).toMatchObject({ beforeRevision: before.user!.revision });
-  expect(registered).toHaveBeenCalledTimes(afterRename ? 1 : 0);
-  expect(drain).not.toHaveBeenCalled();
-  expect(await snapshot()).toEqual(before);
-  const expectedCount = failure ? 1 : 0;
-  expect(
-    await query(sql`SELECT id FROM audit_events WHERE object_id=${offer.id} AND action='offer.update'`),
-  ).toHaveLength(expectedCount);
-  expect(
-    await query(sql`SELECT id FROM audit_events WHERE object_id=${taskId} AND action='esign.task.revoked'`),
-  ).toHaveLength(expectedCount);
-  expect(await taskFixture(db, tenantId, w.user.id).read(taskId)).toMatchObject({
-    status: failure ? 'revoked' : 'signing',
-  });
+  const apply = vi.spyOn(rehire, 'applyRehireAccount');
+  const personalEmail = `changed-${uniqueSuffix()}@example.com`;
+  const key = uniqueSuffix();
+  const issue = () =>
+    hr(
+      'PUT',
+      offerPath,
+      { personalEmail, plannedEntryDate: effectiveDate, syncPendingEntry: true },
+      offer.revision,
+      key,
+    );
+  const result = await ok(await issue());
+  expect(result).toMatchObject({ entrySync: 'pushed' });
+  expect(await ok(await issue())).toEqual(result);
+  const current = await w.read(offer.id);
+  expect(current.pendingEntryBusinessId).not.toBe(offer.pendingEntryBusinessId);
+  expect(apply).toHaveBeenCalledOnce();
+  expect(apply.mock.calls[0]![2].recordId).toBe(current.pendingEntryBusinessId);
+  expect((await getUser(db, userId))?.email).toBe(personalEmail.toLowerCase());
 });
