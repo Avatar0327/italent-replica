@@ -7243,7 +7243,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeOrgEdits': ['de0166665a2a', 'b1e2d6895e21'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#authorizeTransferEdits': ['482b0bfd397b', 'f6f7c84bc3d8'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#checkPositionBatch': ['c10f8b164c54', 'facaaa5fba55'],
-  'apps/api/src/modules/org-adjustment/approval-edit.ts#edit': ['0595dcde0f69', '24a733f451d3'],
+  'apps/api/src/modules/org-adjustment/approval-edit.ts#edit': ['41ce90a09233', '24a733f451d3'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#editFromApproval': ['7959935899bf', 'dad072f43a94'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#judgeEstablishmentEdits': ['222c8aead633', 'cab3eb900c28'],
   'apps/api/src/modules/org-adjustment/approval-edit.ts#judgedAnchors': ['991de38ed84f', 'de6f8085f1b3'],

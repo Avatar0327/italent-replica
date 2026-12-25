@@ -311,9 +311,9 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
     asRowMissing(() => judgePartTimeEdits(tx, ctx, { ...world, view }, candidate, partTimes, preview), 'partTimeItems');
   if (partTimes.size) {
     const plan = planPositionEdits(world, fields);
-    // DEC-1520：按原组织树查引用，不能让同批改挂把隐藏行变为可见。
-    const parents = [...patches.values()].map((patch) => toContent(patch).parentItemId);
-    const refs = parents.concat(plan.patches.map(({ patch }) => patch.orgItemId));
+    // DEC-1520、DEC-1524：按原组织树查引用，不能让同批改挂把隐藏行变为可见。
+    const orgRefs = [...patches.values()].map(toContent).flatMap((row) => [row.parentItemId, row.transferToItemId]);
+    const refs = orgRefs.concat(plan.patches.map(({ patch }) => patch.orgItemId));
     const hidden = refs.some(Boolean) ? await hiddenAmong(tx, approverDeps(ctx), ctx, world.items) : new Set<string>();
     if (refs.some((id) => id && (hidden.has(id) || !world.items.some((row) => row.id === id))))
       throw invalid('partTimeItems', ROW_MISSING);
