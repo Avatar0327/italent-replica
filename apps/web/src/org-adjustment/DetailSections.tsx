@@ -11,7 +11,7 @@ import { ApiError } from '../foundation/client.js';
 import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { RemoteContent, useRemote } from '../org/page-support.js';
-import { detailPath, display, type OrgItem } from './model.js';
+import { display, type OrgItem } from './model.js';
 
 const organizationColumns = [
   [text.name, 'name'],
@@ -61,8 +61,7 @@ export const outcomes: TableColumnsType<OrgItem> = [
   },
 ];
 
-export function OrgSections({ id }: { id: string }) {
-  const remote = useRemote<{ items: OrgItem[] }>(`${detailPath(id)}/items/org`);
+export function OrgSections({ remote }: { remote: ReturnType<typeof useRemote<{ items: OrgItem[] }>> }) {
   const roles = useRoleColumns();
   const groups = [
     { type: 1, title: text.addedSection, columns: [...allColumns.slice(0, 3), ...roles] },

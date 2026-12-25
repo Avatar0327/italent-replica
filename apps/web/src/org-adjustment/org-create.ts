@@ -1,3 +1,5 @@
+import { flushSync } from 'react-dom';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import { ApiError, rejectionMessage, type ApiClient } from '../foundation/client.js';
 import { useApiClient } from '../foundation/Session.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
@@ -6,29 +8,54 @@ import { slotKey } from '../foundation/forms/slot.js';
 import type { Submission } from '../foundation/forms/store.js';
 import { useCommandForm } from '../foundation/forms/useCommandForm.js';
 import { sameValue, type Values } from '../foundation/forms/values.js';
+import { useRemote } from '../org/page-support.js';
 import { store } from './commands.js';
 import { text } from './messages.js';
 import { collection, orgReceipt, itemValues, detailPath, type Detail, type OrgEntry, type OrgItem } from './model.js';
 
 // 发送与结果回查共用路径模板，只有路由 5 发送差异字段。
-function route(entry: unknown, id = ':id') {
+function route(entry: unknown, partition: unknown, id = ':id') {
+  const section = partition === 'position' ? 'position' : 'org';
   if (entry === 'rebaseAll') return { method: 'POST', suffix: '/rebase', exact: true } as const;
   if (entry === 'rebase') return { method: 'POST', suffix: `/items/org/${id}/rebase`, exact: true } as const;
-  if (entry === 'delete') return { method: 'DELETE', suffix: `/org-items/${id}`, exact: true } as const;
+  if (entry === 'delete') return { method: 'DELETE', suffix: `/${section}-items/${id}`, exact: true } as const;
   if (entry === 'edit') return { method: 'PATCH', suffix: `/org-items/${id}`, exact: false } as const;
-  return { method: 'POST', suffix: '/org-items', exact: false } as const;
+  return { method: 'POST', suffix: `/${section}-items`, exact: section === 'position' } as const;
 }
 
 export interface OrgWrite {
-  entry: OrgEntry | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
+  section?: 'position';
+  entry: OrgEntry | 'position' | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
   itemId?: string;
   baseline?: Values;
   body(values: Values): Values;
 }
 interface PreviewRefresh {
   data: unknown;
-  refresh(): void;
+  refresh(items?: OrgItem[]): void;
   loading: boolean;
+}
+
+const cancelRead = new WeakMap<Detail, (reason: string) => void>();
+export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) {
+  const { state, clear } = useCommandForm(slotKey(detailPath(row.id) + '/org-items'), store);
+  const [current, confirm] = useState(row);
+  useLayoutEffect(() => (editor ? clear : undefined), [editor, row.id]);
+  useLayoutEffect(() => {
+    if (!editor && current !== row) refresh();
+    // 同槽仅用户核对后进入 idle，自动重读仍处于 conflict。
+    if (!editor || state?.status !== 'idle' || state.revision <= current.revision) return;
+    const effectiveDate = state.baseline.effectiveDate as string | undefined;
+    confirm({ ...row, revision: state.revision, effectiveDate });
+  }, [editor, state, row, current, refresh]);
+  const instance = useMemo(() => (editor ? { ...current } : current), [editor, current]);
+  useLayoutEffect(() => () => cancelRead.get(instance)?.(messages.failedRead), [instance]);
+  const path = !editor && current === row ? detailPath(row.id) + '/items/' : null;
+  const orgs = useRemote<{ items: OrgItem[] }>(path && row.sections.org?.count ? path + 'org' : null);
+  const positions = useRemote<{ items: OrgItem[] }>(path && row.sections.position?.count ? path + 'position' : null);
+  useLayoutEffect(() => (path ? undefined : orgs.refresh()), [path]);
+  useLayoutEffect(() => (path ? undefined : positions.refresh()), [path]);
+  return { current: instance, orgs, positions };
 }
 
 export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
@@ -38,12 +65,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const command = useCommandForm(slotKey(url), store);
   const reread = () => {
     const context = command.peek()?.context;
-    return command.reread(() => latestOf(api, path, context?.entry === 'edit' ? context.itemId : undefined));
+    return command.reread(() => latestOf(api, path, context?.entry === 'edit' && context.itemId, preview, row));
   };
-  function reload() {
-    preview.refresh();
-    return reread();
-  }
   function done() {
     command.clear();
     refresh();
@@ -51,7 +74,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   async function queryResult() {
     const result = await command.recoverResult((sent, state) =>
       queryCommandResult(api, sent.id, async (summary) => {
-        const { method, suffix, exact } = route(state.context?.entry);
+        const { method, suffix, exact } = route(state.context?.entry, state.context?.section);
         const type = `${method} ${collection}/:id${suffix}`;
         if (
           state.businessId !== row.id ||
@@ -71,7 +94,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     if (result?.status === 'done') done();
   }
   async function save(write: OrgWrite, values: Values, editableFields: string[]) {
-    const effectiveDate = command.state?.latest?.values.effectiveDate ?? row.effectiveDate;
+    const { effectiveDate } = row;
     const { entry, itemId } = write;
     const result = await command.submit({
       businessId: row.id,
@@ -80,13 +103,14 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
       values,
       editableFields,
       patchOnly: entry === 'edit',
-      context: { entry, effectiveDate, ...(itemId && { itemId }) },
+      context: { entry, section: write.section ?? 'org', effectiveDate, ...(itemId && { itemId }) },
       send: async (sent) => {
-        const { method, suffix } = route(entry, itemId && encodeURIComponent(itemId));
+        const { method, suffix } = route(entry, write.section, itemId && encodeURIComponent(itemId));
         const receipt = await api
           .request(path + suffix, { method, command: { ...sent, body: write.body(sent.body) } })
           .catch((error: unknown) => {
-            if (error instanceof ApiError && error.status === 409) preview.refresh();
+            if (error instanceof ApiError && error.status === 409 && error.code !== 'REVISION_CONFLICT')
+              preview.refresh();
             throw error;
           });
         return orgReceipt(receipt, row.id, sent.revision, itemId, entry);
@@ -99,9 +123,10 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   }
   const error = command.state?.error;
   const waiting = waitingForConflictRead(command.state, preview);
-  const state = waiting ? undefined : conflictView(command.state, dateVisible, preview);
+  const view = cancelRead.has(row) ? preview : { ...preview, data: undefined };
+  const state = waiting ? undefined : conflictView(command.state, dateVisible, view);
   const confirm = () => state && !state.readError && command.confirm();
-  const form = { ...command, reload, queryResult, state, confirm };
+  const form = { ...command, reload: reread, queryResult, state, confirm };
   const notice =
     error instanceof ApiError &&
     error.status >= 400 &&
@@ -112,16 +137,22 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   return { form, save, readItem: (id: string) => readItem(api, path, id), notice: waiting ? undefined : notice };
 }
 
-export async function readItem(api: ApiClient, path: string, itemId: string) {
+export async function readItem(api: ApiClient, path: string, itemId: string, publish?: (rows: OrgItem[]) => void) {
   const { items } = await api.request<{ items: OrgItem[] }>(path + '/items/org');
+  publish?.(items);
   const item = items.find((row) => row.id === itemId);
   if (!item) throw new Error(text.itemGone);
   return item;
 }
 // 改已有明细时连同该行最新内容一起重读，核对区按行字段比较；新增行只核对原单生效日。
-async function latestOf(api: ApiClient, path: string, itemId: unknown) {
-  const latest = await api.request<Detail>(path);
-  const item = typeof itemId === 'string' ? itemValues(await readItem(api, path, itemId)) : {};
+async function latestOf(api: ApiClient, path: string, itemId: unknown, preview: PreviewRefresh, row: Detail) {
+  const cancelled = new Promise<never>((_, reject) => cancelRead.set(row, reject));
+  const active = <T>(read: Promise<T>) => Promise.race([read, cancelled]);
+  const latest = await active(api.request<Detail>(path));
+  // 先提交明细加载态，再让命令槽发布可核对的版本。
+  const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items));
+  const item = typeof itemId === 'string' ? itemValues(await active(readItem(api, path, itemId, publish))) : {};
+  if (typeof itemId !== 'string') publish();
   return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
 }
 

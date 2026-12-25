@@ -13,6 +13,18 @@ export const labels = {
 } as const;
 
 export const text = {
+  positionView: '明细调整（职位）',
+  positionItems: '职位调整明细',
+  positionActions: ['新建职位', '变更职位', '停用职位', '复制职位'],
+  positionFields: {
+    targetPositionId: '目标职位',
+    sourcePositionId: '源职位',
+    orgId: '所属组织',
+    name: '职位名称',
+    postId: '职务',
+    parentPositionId: '上级职位',
+  },
+  positionDenied: '无权填写必填字段，无法保存职位明细',
   listView: '明细调整（组织）',
   previewView: '预览',
   adjustType: '调整类型',
