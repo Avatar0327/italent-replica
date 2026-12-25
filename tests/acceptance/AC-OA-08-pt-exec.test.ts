@@ -451,7 +451,9 @@ it('AC-OA-08 V7 沿用人员类别已停用，新增失败回滚原期限、在�
       ),
       outbox: resultRows(
         await tx.execute(sql`SELECT * FROM employment_outbox
-        WHERE tenant_id=${f.tenant.id} AND event_type LIKE 'employment.part_time.%' ORDER BY id`),
+        WHERE tenant_id=${f.tenant.id} AND
+          (event_type LIKE 'employment.part_time.%' OR event_type = 'part_time.request.voided_by_transfer')
+        ORDER BY id`),
       ),
     }));
   const sent = await delivery();
@@ -753,3 +755,50 @@ it.each(['BASELINE_CHANGED', 'SCOPE_CHANGED'])('AC-OA-08 R1 排期后原兼职�
   expect(await f.read(original)).toEqual(current);
   expect(await f.mark()).toEqual(before);
 });
+
+it.each(['基线变化', '人员类别停用', '暂存来源'] as const)(
+  'AC-OA-08 R2 兼职未写出时不阻止职位搬迁：%s',
+  async (scenario) => {
+    const f = await fixture('move-unused');
+    const positionId = await f.job('positions', { orgId: f.target, postId: await f.job('posts') });
+    const position = () => f.run((tx) => jobs.loadJobObject(tx, f.tenant.id, 'positions', positionId, E));
+    const base = await position();
+    const employmentType = await employmentTypeId(f.db, f.tenant.id, '职能后台');
+    const original = await f.record({ employmentType });
+    const source = scenario === '暂存来源' ? await f.orgItem({ is_staged: true }) : null;
+    await f.row({ operation: 3, partTimeRecordId: original, departmentId: f.target, positionId }, source);
+    await f.run((tx) =>
+      tx.insert(orgAdjustmentPositionItems).values({
+        ...f.keys,
+        seq: 1,
+        adjustType: 2,
+        targetPositionId: positionId,
+        baseVersionId: base!.versionId,
+        orgId: f.staff,
+      }),
+    );
+    await f.schedule();
+    if (scenario === '基线变化') {
+      await f.run((tx) =>
+        editPartTime(tx, f.context(1, f.approvers.pHead.userId), original, {
+          directManagerId: f.approvers.sHead.employeeId,
+        }),
+      );
+    }
+    if (scenario === '人员类别停用') {
+      await f.run((tx) => tx.execute(sql`UPDATE employment_types SET enabled=false WHERE id=${employmentType}`));
+    }
+    await f.execute({ executors: { ...transferExecutors(allowed), part_time: await f.executor() } });
+    const expected = {
+      基线变化: failed('BASELINE_CHANGED'),
+      人员类别停用: failed('EMPLOYMENT_TYPE_DISABLED'),
+      暂存来源: { executionResult: null, createdRecordId: null },
+    };
+    expect(await f.rows()).toMatchObject([{ positionId, ...expected[scenario] }]);
+    expect(await f.partTimeRecords()).toHaveLength(1);
+    expect(await f.terms(original)).toMatchObject([{ end_date: until }]);
+    const results = await tableRows(f.db, f.tenant.id, 'org_adjustment_position_items', f.id);
+    expect(results).toMatchObject([{ execution_result: 1, execution_reason: null }]);
+    expect((await position())?.orgId).toBe(f.staff);
+  },
+);
