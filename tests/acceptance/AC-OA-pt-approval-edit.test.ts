@@ -204,6 +204,9 @@ it('AC-OA-39 V5 后行任职范围先于首行兼职按钮', async () => {
   w.access.deniedButtons.add(PART_TIME_BUTTONS.direct);
   w.access.employment = onlyPeople(w.b, employeeId);
   await unreachable(await batch());
+  w.access.deniedButtons.add('EditApprovalIngApply');
+  await unreachable(await batch());
+  w.access.deniedButtons.delete('EditApprovalIngApply');
   w.access.employment = ALL;
   await status(await batch(), 403);
   expect(await state()).toEqual(before);
@@ -290,9 +293,9 @@ it('AC-OA-08 V2 引用本单新增组织与职位，拒绝失效、隐藏和非�
   const ref = (id: string) => [cell(pt, { itemRef: id })];
   await unreachable(await edit({ [dept]: ref(randomUUID()) }));
   await expectError(await edit({ [dept]: ref(existing) }), 400, 'VALIDATION_FAILED');
-  w.access.position = only(w.a, w.b, w.view.approvalSubjectOrgId);
+  w.access.org = only(w.a, w.b, w.view.approvalSubjectOrgId);
   await unreachable(await edit({ [pos]: ref(position) }));
-  w.access.position = ALL;
+  w.access.org = ALL;
   await status(await edit({ [dept]: ref(org), [pos]: ref(position) }));
   expect((await snapshot()).values).toMatchObject({ [dept]: ref(org), [pos]: ref(position) });
 });
@@ -313,7 +316,11 @@ it('AC-OA-08 V8 五分区一起提交，兼职校验失败全部回滚', async (
   expect(await snapshot()).toEqual(before);
   const fields = batch(addDays(effectiveDate, 2));
   await status(await edit(fields));
-  expect((await snapshot()).values).toMatchObject(fields);
+  const [, unchanged] = before.values['orgItems.name'] as unknown[];
+  expect((await snapshot()).values).toMatchObject({
+    ...fields,
+    'orgItems.name': [...fields['orgItems.name'], unchanged],
+  });
 });
 
 async function replayMissing(response: Response) {
@@ -364,6 +371,8 @@ it('AC-OA-39 V9 重放按首次两侧与原部门复判，权限与依据缺一�
   for (const path of [
     'editRecords',
     'editRecords,0,basis',
+    'editRecords,0,basis,writes,0',
+    'editRecords,0,buttons,0',
     'editRecords,0,buttons',
     'editRecords,0,sourceOrg',
     'editRecords,0,before',
@@ -432,4 +441,14 @@ it('AC-OA-39 V11 仅改主题，详情与台账仍逐字一致', async () => {
   expect(bytes).toBe(await (await detail()).text());
   const { id } = JSON.parse(bytes) as InstanceView;
   expect(JSON.stringify(await ledger(w, key))).toBe(JSON.stringify({ instanceId: id }));
+});
+
+it('AC-OA-08 V7 原兼职变更不刷新基线，仍由整单校验拒绝', async () => {
+  const { w, move, send, state } = await setup();
+  await w.inTenant((tx) =>
+    tx.execute(sql`UPDATE employment_business_objects SET revision=revision+1 WHERE id=${move.partTimeRecordId}`),
+  );
+  const before = await state();
+  await expectError(await send({ [pos]: [cell(move.id, null)] }), 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
+  expect(await state()).toEqual(before);
 });
