@@ -518,7 +518,7 @@ it('R1 P2-1 核对后重开同一行，最早的响应不能替换提交基线',
 it.each(['新建下级组织', '删除'])('R1 P2-1 %s 弹窗开过又关闭，旧响应不再开窗', async (action) => {
   const release = await pendingOrgEdit();
   await click(action);
-  await click('取消', modal()!);
+  await act(async () => modal()!.querySelector<HTMLButtonElement>('.ant-modal-close')!.click());
   await release();
   expect(modal()).toBeNull();
   expect(writes).toEqual([]);
@@ -638,7 +638,7 @@ it('R1 P2-3 保存成功重挂前不能操作，第三版内容和写版本一�
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const response = await send(url, init);
     if (init.method === 'PATCH' && revision === 2) {
-      expect((await response.clone().json()).revision).toBe(2);
+      expect(((await response.clone().json()) as { revision: number }).revision).toBe(2);
       revised = { name: '第三版职位', postId: 'other', orgId: { itemRef: 'ref' } };
       revision = 3;
     }
