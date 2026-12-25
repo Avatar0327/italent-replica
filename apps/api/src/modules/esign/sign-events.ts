@@ -14,6 +14,7 @@ import {
 } from '@italent/domain';
 import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { AppError } from '../../errors.js';
+import { afterReplacementAccount } from '../employment/exit-account-hooks.js';
 import { personnelHooks } from '../employment/personnel-hooks.js';
 import { auditEmployment } from '../employment/context.js';
 import type { EmploymentContext } from '../employment/types.js';
@@ -79,7 +80,8 @@ export async function applySignEvent(
   else await audit('esign.task.failed', { ...after, failure_reason: event.reason });
   if (next.status === 'revoked' || next.status === 'expired')
     await simulatedProvider.revoke({ tenantId: ctx.tenantId, taskId: task.id, providerRef: task.providerRef });
-  if (next.status === 'completed' || next.status === 'revoked') await terminalNotices(tx, auditCtx, updated!);
+  if (next.status === 'completed' || next.status === 'revoked')
+    await afterReplacementAccount(tx, () => terminalNotices(tx, auditCtx, updated!));
   return updated!;
 }
 

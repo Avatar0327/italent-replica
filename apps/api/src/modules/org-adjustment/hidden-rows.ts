@@ -5,7 +5,7 @@
 import { loadAdjustment } from './service.js';
 import { establishmentOrganizations, loadEstablishments } from './establishment-items.js';
 import { establishmentSectionShown, visibleEstablishments } from './establishment-read.js';
-import { loadPartTimes } from './part-time-items.js';
+import { loadPartTimes, type PartTimeItem } from './part-time-items.js';
 import { partTimeSectionShown, visiblePartTimes } from './part-time-read.js';
 import { loadPositions, positionOrganizations } from './position-items.js';
 import { positionSectionShown, visiblePositions } from './position-read.js';
@@ -196,8 +196,9 @@ async function hiddenPartTimes(
   disclosure: Pick<Disclosure, 'fields' | 'orgScope' | 'orgCreators'> & Partial<Pick<Disclosure, 'employmentScope'>>,
   deps: Deps,
   positions: Awaited<ReturnType<typeof hiddenPositions>>,
+  rows?: PartTimeItem[],
 ) {
-  const partTimes = await loadPartTimes(tx, ctx.tenantId, view.id);
+  const partTimes = rows ?? (await loadPartTimes(tx, ctx.tenantId, view.id));
   if (!partTimes.length || !partTimeSectionShown(disclosure.fields)) return partTimes.map((row) => row.id);
   const employmentScope =
     disclosure.employmentScope === undefined
@@ -208,6 +209,26 @@ async function hiddenPartTimes(
   const shown = await visiblePartTimes(tx, ctx.tenantId, viewer, source, view.effectiveDate, positions.visible);
   const ids = new Set(shown.map((row) => row.id));
   return partTimes.filter((row) => !ids.has(row.id)).map((row) => row.id);
+}
+
+// 回执可能对应已删行，按首次内容和当前权限走与读接口相同的可见性判定。
+export async function assertPartTimesVisible(
+  tx: Tx,
+  deps: Deps,
+  ctx: TenantContext,
+  view: { id: string; effectiveDate: string },
+  rows: PartTimeItem[],
+) {
+  if (!rows.length) return;
+  const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
+  const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
+  const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
+  const employmentScope = await resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT);
+  const viewer = { fields, orgScope, orgCreators, employmentScope };
+  const positions = await hiddenPositions(tx, ctx, view, viewer);
+  if ((await hiddenPartTimes(tx, ctx, view, viewer, deps, positions, rows)).length)
+    throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  return employmentScope;
 }
 
 /** `detail`：编制行只按申请单明细可见性判，不叠加编制读授权（删组织行的级联例外用，见 hiddenEstablishments）。 */

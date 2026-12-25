@@ -441,11 +441,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#lockEmploymentEmployee',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/offer/entry-link.ts#currentEntryIds',
+    '#linkedSignatureLock',
     'apps/api/src/modules/offer/sync-lock.ts#inboundEmploymentContext',
   ],
   'apps/api/src/modules/offer/linkage.ts#pushEditToEntry': [
     'apps/api/src/modules/employment/activation-checks.ts#ruleRejection',
     'apps/api/src/modules/employment/entry-actions.ts#pushOfferToPendingEntry',
+    'apps/api/src/modules/employment/exit-account-hooks.ts#withReplacementAccountLast',
     '#entryChange',
     '#liveEntry',
     'apps/api/src/modules/offer/sync.ts#assertContractDates',

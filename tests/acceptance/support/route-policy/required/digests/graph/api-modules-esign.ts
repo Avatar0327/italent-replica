@@ -292,6 +292,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/esign/service.ts#templateOptions': ['#ESIGN_TEMPLATE_LIMIT', '#ordered'],
   'apps/api/src/modules/esign/sign-events.ts#applySignEvent': [
     'apps/api/src/modules/employment/context.ts#auditEmployment',
+    'apps/api/src/modules/employment/exit-account-hooks.ts#afterReplacementAccount',
     'apps/api/src/modules/esign/provider.ts#simulatedProvider',
     '#terminalNotices',
     'apps/api/src/modules/esign/task-source.ts#signTaskSourceAudit',

@@ -1701,21 +1701,21 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/org-adjustment/routes.ts': {
     OBJECT: 'b007f3f6067a',
     authorizeStored: '2b7d029c4b38',
-    itemCommand: 'f5cc1e78a5fa',
+    itemCommand: '65655a13570d',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': 'ff98bd391e29',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id': '7b91e0bea590',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '2a63343ee85d',
     'route:POST /api/tenant/org-adjustment/adjustments': '234982b51da9',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/check': 'c1845cbb06c3',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': '60376b5457e8',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': 'efd71fd9aacd',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': 'f575fa6e55d6',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'c91764435b0d',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': '97944a5184eb',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'ba3dcef6fd55',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': 'b247af67311a',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
   },
   'apps/api/src/modules/org-adjustment/submission.ts': {
-    authorizeDetailRows: '9ac41167530b',
+    authorizeDetailRows: '59b49acaaefa',
     authorizeStoredOrgFields: '5109259ee153',
     authorizeSubmissionFields: '2a53acb86a62',
     authorizeSubmissionScope: 'b9d65d240c23',
@@ -3936,7 +3936,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '06879342edd3',
   'apps/api/src/modules/org-adjustment/routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/routes.ts#authorizeStored': '9acd0df6d5a6',
-  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': '4dce92643886',
+  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': 'ae2a5b17b421',
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
     '68a6201da194',
   'apps/api/src/modules/org-adjustment/routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id':
@@ -3947,18 +3947,18 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/check':
     '54e89ef7c260',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase':
-    'f2bd13fd5827',
+    '47cd373b89d2',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/org-items':
     'a5403cd166fb',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
-    '550c8e15b5ef',
+    '0e666cb01eac',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
-    'ae459c4bec16',
+    '7983cd4c3247',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/void':
     'b17c3833a45e',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':
     '6ff7710d5889',
-  'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows': 'fd2eac06592f',
+  'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows': '3643d885a4d8',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeStoredOrgFields': 'fb0a8abe6c34',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionFields': '6f97140cda22',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionScope': '56b4a45049ed',
