@@ -27,6 +27,9 @@ import {
 } from './modules/survey360/credential-maintenance.js';
 import { dummyDigest } from './modules/survey360/credentials.js';
 import { startAuthMaintenanceScheduler } from './modules/auth/maintenance.js';
+import { installRuntimeLog } from './runtime-log.js';
+
+installRuntimeLog();
 
 // 甲-6a-2：只检查已开启的调试监听，配置调试端口本身不会开启 Inspector。
 const debugUrl = inspectorUrl();

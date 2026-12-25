@@ -4,6 +4,7 @@
  * 引入，若它依赖的 calc-worker 又引 calc-contract 的登记表，就会回到各 kind 处理器，处理器作首个入口时登记表读到未初始化值。
  * 默认 handlers 由 calc-worker 注入。
  */
+import { logJobStepFailure } from '../../runtime-log.js';
 import {
   and,
   eq,
@@ -210,6 +211,7 @@ export async function runCalcPageWith(
       const run = await locked(tx, tenant, id);
       if (run.revision !== previous.revision) {
         // DEC-1466 / F-767：提交确认丢失后无法判定归属，保留原计数。
+        logJobStepFailure(`succession.${previous.kind}`, tenant, error);
         if (progress) progress.advanced = false;
         return run.status;
       }
