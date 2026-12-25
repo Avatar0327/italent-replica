@@ -518,3 +518,22 @@ it('AC-IMP-FW V17 锚点过期仍按批内位置续翻，跳过同样过期的�
   expect.soft(await next.json()).toEqual(x.rows.slice(2));
   expect(next.headers.has('X-Next-Cursor')).toBe(false);
 });
+
+for (const kind of ['onboard', 'tenant'] as const) {
+  const callback = kind === 'tenant' ? 'canReadTenantResults' : 'authorize';
+  it('AC-IMP-FW V19 ' + callback + ' 准入范围超限与未知批次同形', async () => {
+    const x = await fixture(kind);
+    const gate = vi.spyOn(x.kinds.get(kind), callback).mockRejectedValue(new AppError('PAYLOAD_TOO_LARGE', '范围超限'));
+    await x.denied(x.get('', x.userId));
+    expect(gate).toHaveBeenCalledTimes(1);
+  });
+}
+
+it('AC-IMP-FW V20 准入通过后目标投影的 413 保留完整错误体', async () => {
+  const x = await fixture();
+  const error = { code: 'PAYLOAD_TOO_LARGE', message: '合成投影超限', details: { reason: 'TEST_LIMIT' } };
+  x.hooks.error = new AppError('PAYLOAD_TOO_LARGE', error.message, error.details);
+  const response = await x.get('', x.userId);
+  expect(response.status).toBe(413);
+  expect(await response.json()).toEqual({ error });
+});
