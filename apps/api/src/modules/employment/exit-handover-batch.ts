@@ -5,12 +5,20 @@ import { HANDOVER_BATCH_SUBMIT_BUTTON, HANDOVER_ROW_SUBMIT_BUTTON } from '@itale
 import {
   auditedFailure,
   classifyCommandFailure,
+  exemptProjectionDenial,
   CommandFailureError,
   failureResponse,
   isDefiniteFailure,
   recordCommandFailure,
 } from '../../audit/failures.js';
-import { commandHash, replayAfterFailure, runCommand, type CommandGuard, type CommandResult } from '../../commands.js';
+import {
+  commandHash,
+  projectBatchReceipt,
+  replayAfterFailure,
+  runCommand,
+  type CommandGuard,
+  type CommandResult,
+} from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { commandContext, requireEmploymentWrite } from './context.js';
@@ -63,9 +71,12 @@ export async function submitHandoverBatch(
 ): Promise<CommandResult> {
   if (key === undefined) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
   if (!/^[A-Za-z0-9:_-]{1,100}$/.test(key)) throw new AppError('VALIDATION_FAILED', 'Idempotency-Key 格式不合法');
+  let completed: CommandResult | undefined;
   try {
-    return await runHandoverBatch(deps, ctx, key, fingerprint, items);
+    completed = await runHandoverBatch(deps, ctx, key, fingerprint, items);
+    return { status: completed.status, body: await visibleBatchReceipt(deps, ctx, completed.body) };
   } catch (error) {
+    if (completed && exemptProjectionDenial(error)) throw error;
     // 子命令可能已独立提交；裸回查 / 裁剪连接错误不能视为整批确定失败。
     // runCommand 已分类的执行失败仍沿用其分类（含 storage_unwritable）。
     const failure = classifyCommandFailure(error, 'commit');
@@ -138,12 +149,12 @@ async function runHandoverBatch(
       execute: async () => ({ status: 200, body: { items: receipts } }),
     });
   }
-  return { status: completed.status, body: await visibleBatchReceipt(deps, ctx, completed.body) };
+  return completed;
 }
 
 /** 不返回旧权限下缓存的 requestId / 状态 / 原因；无权项只回显用户提供的离职 ID 与拒绝原因。 */
 async function visibleBatchReceipt(deps: TenantRouteDeps, ctx: EmploymentContext, body: unknown) {
-  return withTenant(deps.db, ctx.tenantId, async (tx) => {
+  return projectBatchReceipt(deps.db, ctx, async (tx) => {
     const scoped = await commandContext(tx, deps, ctx);
     const result: Receipt[] = [];
     for (const receipt of (body as { items: Receipt[] }).items) {

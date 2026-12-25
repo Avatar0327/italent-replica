@@ -9,6 +9,7 @@
  * 受控接收器沿用同一个事件编号；默认进程日志只记分类和错误码。同一请求只记一次：执行器记过的，入口兜底不再记。
  */
 import {
+  classifyCommandFailure,
   type CommandFailure,
   type CommandFailureInput,
   connectionCode,
@@ -22,7 +23,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { AppError, errorLogCode } from '../errors.js';
 import { auditActor } from '../system-actor.js';
-import { currentAuditRequest } from './request-context.js';
+import { currentAuditRequest, exemptFromFailureAudit } from './request-context.js';
 
 export { classifyCommandFailure, type CommandFailure, type CommandPhase } from '@italent/db';
 
@@ -52,6 +53,16 @@ function storageFailureMessage(unknown: boolean, voided: boolean) {
 /** 确定的业务失败（可据此记“失败”）；存储不可写、结果未知与非应用错误都不是。 */
 export function isDefiniteFailure(error: unknown): error is AppError {
   return error instanceof AppError && !(error instanceof CommandFailureError);
+}
+
+/** 只用于已经取得成功台账的独立投影。明确的披露拒绝不应触发批量入口或 HTTP 兜底的失败审计。 */
+export function exemptProjectionDenial(error: unknown): boolean {
+  const failure = classifyCommandFailure(error, 'commit');
+  const status = failure.httpStatus;
+  if (failure.outcome !== 'business_failed' || typeof status !== 'number' || status < 400 || status >= 500)
+    return false;
+  exemptFromFailureAudit();
+  return true;
 }
 
 /** 返回给客户端的错误：业务失败保持原错误；另两类统一 503，带机器可读的原因（AGENTS.md §10「错误」）。 */
