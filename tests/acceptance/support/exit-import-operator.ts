@@ -45,26 +45,27 @@ export async function importOperator(
     asAdmin: { user: user.id, tenant: tenant.id },
   };
   const profile = await createProfile(pw, `${prefix}-${uniqueSuffix()}`, { apps: ['TenantBase'] });
+  /** 各对象上次写入的权限；内容没变就不再写一遍。 */
+  const written = new Map<string, string>();
   const configure = async (missing: OperatorRevoke) => {
     const hidden = (object: string, field: string) => missing.noView?.some(([o, f]) => o === object && f === field);
     for (const definition of OBJECTS) {
-      const response = await setObjectPermission(
-        pw,
-        profile,
-        {
-          dataOperations: { create: true, update: true, delete: true },
-          fields: definition.fields.map((f) => ({
-            fieldCode: f.code,
-            view: !hidden(definition.code, f.code),
-            edit: !f.system && !hidden(definition.code, f.code),
-          })),
-          buttons: definition.buttons
-            .filter((b) => !(missing.noButton && b.code === IMPORT_BUTTON))
-            .map((b) => ({ buttonCode: b.code, level: b.level })),
-        },
-        definition.code,
-      );
+      const input = {
+        dataOperations: { create: true, update: true, delete: true },
+        fields: definition.fields.map((f) => ({
+          fieldCode: f.code,
+          view: !hidden(definition.code, f.code),
+          edit: !f.system && !hidden(definition.code, f.code),
+        })),
+        buttons: definition.buttons
+          .filter((b) => !(missing.noButton && b.code === IMPORT_BUTTON))
+          .map((b) => ({ buttonCode: b.code, level: b.level })),
+      };
+      const body = JSON.stringify(input);
+      if (written.get(definition.code) === body) continue;
+      const response = await setObjectPermission(pw, profile, input, definition.code);
       expect(response.status, `${definition.code} ${await response.clone().text()}`).toBe(200);
+      written.set(definition.code, body);
     }
   };
   await configure(revoke);

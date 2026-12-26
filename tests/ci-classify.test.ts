@@ -128,8 +128,8 @@ beforeAll(() => {
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('scripts/ci-classify.sh', () => {
-  it('非 pull_request（push main、定时、手动派发）一律完整', () => {
-    expect(classify({ EVENT_NAME: 'push', BASE_REF: '' })).toBe('mode=full');
+  it('定时、手动派发一律完整', () => {
+    expect(classify({ EVENT_NAME: 'schedule', BASE_REF: '' })).toBe('mode=full');
     expect(classify({ EVENT_NAME: 'workflow_dispatch', BASE_REF: '' })).toBe('mode=full');
   });
 
