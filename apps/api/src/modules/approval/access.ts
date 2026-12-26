@@ -22,7 +22,8 @@ import {
 } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import { requirePermission } from '../../authorization.js';
-import type { CommandGuard } from '../../commands.js';
+import { holdFailClosed, type CommandGuard } from '../../commands.js';
+import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { requireAssessmentResubmitRight } from '../employment/assessment-access.js';
@@ -187,7 +188,7 @@ async function orgAdjustmentOwner(
   lock = true,
 ) {
   const { authorizeOwnerOf } = await import('../org-adjustment/submission.js');
-  await authorizeOwnerOf(tx, deps, ctx, instance.businessId, mode, lock);
+  return authorizeOwnerOf(tx, deps, ctx, instance.businessId, mode, lock);
 }
 
 /**
@@ -222,7 +223,9 @@ export function resubmitGuard(
   instanceId: string,
   corrections: Readonly<Record<string, unknown>> = {},
   whole = false,
-): WholeGuard {
+): WholeGuard & { checkAdjustmentRevision(): Promise<void> } {
+  let snapshotRevision: number | undefined;
+  let lockedRevision: number | undefined;
   return {
     whole,
     before: async (tx, lock = true) => {
@@ -235,8 +238,17 @@ export function resubmitGuard(
         if (!lock && !mayResubmit(instance.initiatorUserId, ctx.userId)) {
           throw approvalError('FORBIDDEN', 'APPROVAL_NOT_INITIATOR', '只有原发起人可以重新提交');
         }
-        await orgAdjustmentOwner(tx, deps, ctx, instance, 'resubmit', lock);
+        const revision = await orgAdjustmentOwner(tx, deps, ctx, instance, 'resubmit', lock);
+        if (lock) lockedRevision = revision;
+        else snapshotRevision = revision;
       }
+    },
+    checkAdjustmentRevision: async () => {
+      if (snapshotRevision !== undefined && snapshotRevision === lockedRevision) return;
+      const error = new AppError('REVISION_CONFLICT', '申请单已被修改，请刷新后重试');
+      // 已判完锁内权限且台账未命中。保留本次拒绝，避免失败回查时再次变化的字段权将 409 改成 403。
+      await holdFailClosed(error);
+      throw error;
     },
   };
 }

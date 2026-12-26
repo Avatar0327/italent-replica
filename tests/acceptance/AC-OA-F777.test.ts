@@ -408,7 +408,7 @@ async function rejectedPosition() {
   return { ...(await request(w, id, 'resubmit', instance)), w, instance, revision };
 }
 
-it('重提期间申请单未变，首次成功增版后同键重放返回原回执', async () => {
+it('DEC-1495 重提期间申请单未变，首次成功增版后同键重放返回原回执', async () => {
   const call = await rejectedPosition();
   const first = await success(await call.send());
   expect(await call.w.stored(call.id)).toMatchObject({ revision: call.revision + 1, approval_status: 1 });
@@ -417,7 +417,7 @@ it('重提期间申请单未变，首次成功增版后同键重放返回原回�
   expect(await state(call)).toEqual(written);
 });
 
-describe.skipIf(!process.env.TEST_DATABASE_URL)('F-777 PG 双连接重提与并发重放', () => {
+describe.skipIf(!process.env.TEST_DATABASE_URL)('DEC-1495 PG 双连接重提与并发重放', () => {
   it('重提快照后互换字段写权并新增组织改名，命令判完组织后换回，申请单增版须拒绝', async () => {
     const call = await rejectedPosition();
     const { w, id, instance, revision } = call;

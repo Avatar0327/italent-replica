@@ -852,13 +852,17 @@ function registerInstanceRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
     const input = c.req.header('content-type') ? await parseBody(c, z.strictObject({ fields: fields.optional() })) : {};
     // DEC-113 / F3：只有原发起人能重提，并按首次提交复核其当前的自助权限与本人绑定。
     const type = await requireResubmitRight(deps, ctx, id, input.fields);
+    // 试用期考核重提：事务内（首次与同键重放）按当前权限与范围复核，与发起 / 修改共用一个入口
+    const guard = resubmitGuard(deps, ctx, id, input.fields, type === 'org_adjustment');
     const result = await command(
       c,
       deps,
       ctx,
       { id, input },
-      (tx, context) =>
-        resubmit(
+      async (tx, context) => {
+        // 只有首次执行才比较申请单版本。同键重放时，赢家已把申请单增版。
+        if (guard.whole) await guard.checkAdjustmentRevision();
+        return resubmit(
           tx,
           {
             ...context,
@@ -867,9 +871,9 @@ function registerInstanceRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
           },
           id,
           input.fields,
-        ),
-      // 试用期考核重提：事务内（首次与同键重放）按当前权限与范围复核，与发起 / 修改共用一个入口
-      resubmitGuard(deps, ctx, id, input.fields, type === 'org_adjustment'),
+        );
+      },
+      guard,
     );
     return respondOutcome(c, deps, result);
   });
