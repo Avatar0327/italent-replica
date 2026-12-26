@@ -18,6 +18,7 @@ import { StatSheet, statWorkbook } from '../../apps/api/src/modules/analytics/st
 import { purgeExpiredImports } from '../../apps/api/src/modules/employment/exit-import-worker.js';
 import { ImportAuthorities } from '../../apps/api/src/modules/employment/import-authority.js';
 import { ImportKindRegistry, type ImportKind } from '../../apps/api/src/modules/employment/import-kind.js';
+import { REASON_DISCLOSURE } from '../../apps/api/src/modules/employment/import-reasons.js';
 import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
@@ -93,10 +94,10 @@ async function world(kind: ImportKind = 'onboard', names = ['Z人员', 'A任职'
       return new Set(rights.email ? ['name', 'email'] : ['name']);
     },
   });
-  function api(registry = kinds, auth = authorize, objects = authorities) {
+  function api(registry = kinds, auth = authorize, objects = authorities, method = 'GET') {
     const { request } = tenantApi(db, { authorize: auth, clock, imports: { kinds: registry, authorities: objects } });
     return (file: FileOp, batch: string = id, user = userId, tenant = tenantId) =>
-      request('GET', '/api/tenant/imports/batches/' + batch + '/' + file, { tenant, user });
+      request(method, '/api/tenant/imports/batches/' + batch + '/' + file, { tenant, user });
   }
   const get = api();
   const seed = { tenantId, batchId: id, sheet };
@@ -187,6 +188,7 @@ async function world(kind: ImportKind = 'onboard', names = ['Z人员', 'A任职'
   }
   return {
     get,
+    head: api(kinds, authorize, authorities, 'HEAD'),
     api,
     id,
     userId,
@@ -216,6 +218,7 @@ async function denied(request: Promise<Response>) {
   const headers: string[][] = [];
   res.headers.forEach((value, name) => headers.push([name, value]));
   expect(JSON.stringify(headers)).not.toMatch(/xlsx|filename/i);
+  return headers.filter(([name]) => name !== 'x-trace-id');
 }
 
 async function download(request: Promise<Response>) {
@@ -313,6 +316,8 @@ it('AC-IMP-FW V3 D-05 撤权后有值、空值、无定义和漏登记列逐格�
     const book = await download(x.get(op));
     expect(book.xml).not.toMatch(/private@example|无定义值|漏登记值|INVALID_EMAIL/);
     expect(valueAt(book, letter + '1')).toBe('邮箱');
+    const tail = String.fromCharCode(letter.charCodeAt(0) + 2);
+    expect(book.cells.has(tail + '1')).toBe(false);
     for (const n of rows)
       expect(
         rowValues(
@@ -320,7 +325,7 @@ it('AC-IMP-FW V3 D-05 撤权后有值、空值、无定义和漏登记列逐格�
           n,
           [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].slice(letter.charCodeAt(0) - 65, letter.charCodeAt(0) - 62),
         ),
-      ).toEqual([hidden, hidden, hidden]);
+      ).toEqual([hidden, hidden, undefined]);
     if (op !== 'source-file') expect(valueAt(book, op === 'error-file' ? 'A2' : 'B3')).toContain(hidden);
     const noFields = await download(x.api(x.kinds, () => true)(op));
     expect(noFields.xml).not.toContain('合成失败');
@@ -364,34 +369,38 @@ it('AC-IMP-FW V6 S-11/S-13/T-01 不可达、无权、未登记、不可用一律
   const noColumns = new ImportKindRegistry();
   const { fileColumns: _columns, ...rest } = x.handler;
   noColumns.register(rest);
+  const expectedHeaders = await denied(x.get('error-file', randomUUID()));
+  async function same404(request: Promise<Response>) {
+    expect(await denied(request)).toEqual(expectedHeaders);
+  }
   for (const op of files) {
-    await denied(x.get(op, randomUUID()));
-    await denied(x.get(op, 'bad'));
-    await denied(x.get(op, x.id, x.userId, x.other));
-    await denied(x.get(op, x.id, x.peer));
-    await denied(x.api(new ImportKindRegistry())(op));
-    await denied(x.api(noColumns)(op));
-    await denied(x.api(x.kinds, undefined, new ImportAuthorities())(op));
-    await denied(exit.get(op));
+    await same404(x.get(op, randomUUID()));
+    await same404(x.get(op, 'bad'));
+    await same404(x.get(op, x.id, x.userId, x.other));
+    await same404(x.get(op, x.id, x.peer));
+    await same404(x.api(new ImportKindRegistry())(op));
+    await same404(x.api(noColumns)(op));
+    await same404(x.api(x.kinds, undefined, new ImportAuthorities())(op));
+    await same404(exit.get(op));
     x.rights.allow = false;
-    await denied(x.get(op));
+    await same404(x.get(op));
     x.rights.allow = true;
   }
   for (const status of ['uploading', 'prechecking', 'expired']) {
     await x.update(sql`status=${status}`);
-    for (const op of files) await denied(x.get(op));
+    for (const op of files) await same404(x.get(op));
   }
   await x.update(sql`status='completed', expires_at=now()`);
-  for (const op of files) await denied(x.get(op));
+  for (const op of files) await same404(x.get(op));
   await x.update(sql`expires_at=NULL, purged_at=now()`);
-  for (const op of files) await denied(x.get(op));
+  for (const op of files) await same404(x.get(op));
   await x.update(sql`purged_at=NULL`);
   await x.editRows(sql`errors='[]',status='succeeded' WHERE true`);
-  await denied(x.get('error-file'));
+  await same404(x.get('error-file'));
   await withTenant(x.db, x.tenantId, (tx) =>
     tx.execute(sql`UPDATE import_sheet_chunks SET rows=NULL WHERE ${x.where}`),
   );
-  for (const op of files) await denied(x.get(op));
+  for (const op of files) await same404(x.get(op));
   expect(await x.logs()).toEqual([]);
 });
 
@@ -518,3 +527,138 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
     }
   },
 );
+
+for (const location of ['null', '缺失'] as const) {
+  it('AC-IMP-FW R1 P2-1 DEC-1537 邮箱列号' + location + '时本行和回滚归因都隐藏', async () => {
+    const x = await world();
+    x.rights.email = false;
+    const error = location === 'null' ? { column: null, reason: 'INVALID_EMAIL' } : { reason: 'INVALID_EMAIL' };
+    await x.editRows(sql`errors=${JSON.stringify([error])}::jsonb WHERE row_no=6`);
+    for (const op of ['error-file', 'receipt-file'] as const) {
+      const book = await download(x.get(op));
+      const errorFile = op === 'error-file';
+      expect.soft(valueAt(book, errorFile ? 'A2' : 'B3')).toBe((errorFile ? '失败：' : '') + hidden);
+      expect
+        .soft(valueAt(book, errorFile ? 'A3' : 'B6'))
+        .toBe((errorFile ? '回滚：' : '') + '原因-EMPLOYEE_GROUP_ROLLED_BACK；' + hidden);
+      expect.soft(book.xml.includes('INVALID_EMAIL')).toBe(false);
+    }
+  });
+}
+
+it('AC-IMP-FW R1 P2-1 DEC-1537 无列号的文件、引用及三个指定原因隐藏，保留整行原因', async () => {
+  const x = await world();
+  x.handler.referencesVisible = async () => true;
+  const reasons = [...REASON_DISCLOSURE]
+    .filter(([, group]) => group === 'file' || group === 'reference')
+    .map(([reason]) => reason);
+  reasons.push('REF_NOT_FOUND', 'FIELD_WRITE_FORBIDDEN', 'IGNORED_ON_OVERWRITE');
+  const errors = reasons.flatMap((reason) => [{ column: null, reason }, { reason }]);
+  await x.editRows(sql`errors=${JSON.stringify(errors)}::jsonb WHERE row_no=6`);
+  await x.editRows(sql`errors='[{"reason":"MANAGER_ROW_FAILED"}]' WHERE row_no=13`);
+  for (const op of ['error-file', 'receipt-file'] as const) {
+    const book = await download(x.get(op));
+    const errorFile = op === 'error-file';
+    expect(valueAt(book, errorFile ? 'A2' : 'B3')).toBe(
+      (errorFile ? '失败：' : '') + errors.map(() => hidden).join('；'),
+    );
+    expect(valueAt(book, errorFile ? 'A4' : 'B7')).toContain('原因-MANAGER_ROW_FAILED');
+  }
+});
+
+async function setTail(x: Awaited<ReturnType<typeof world>>, value?: string) {
+  const patch = JSON.stringify({ E: value });
+  await withTenant(x.db, x.tenantId, (tx) =>
+    tx.execute(sql`UPDATE import_sheet_chunks SET rows=(
+      SELECT jsonb_agg(jsonb_set(item,'{values}',((item->'values') - 'E') || ${patch}::jsonb) ORDER BY n)
+      FROM jsonb_array_elements(rows) WITH ORDINALITY AS line(item,n)
+    ) WHERE ${x.where}`),
+  );
+}
+
+it('AC-IMP-FW R1 P2-2 DEC-1537 尾列缺失、空、有值的三份工作簿逐字节相同', async () => {
+  const x = await world();
+  const baseline = new Map<FileOp, Buffer>();
+  for (const value of [undefined, '', '不可见尾格']) {
+    await setTail(x, value);
+    for (const op of files) {
+      const res = await x.get(op);
+      expect(res.status).toBe(200);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (value === undefined) baseline.set(op, bytes);
+      else expect.soft(bytes.equals(baseline.get(op)!), op).toBe(true);
+    }
+  }
+});
+
+it('AC-IMP-FW R1 P2-2 DEC-1537 登记到 F，未登记的中间 E 列有值、空、缺格一律填隐藏文案', async () => {
+  const x = await world();
+  x.handler.fileColumns = () => [...columns, { letter: 'F', title: '末列', object: null, field: null }];
+  for (const value of ['合成中间格', '', undefined]) {
+    await setTail(x, value);
+    for (const [op, gap, end, line] of [
+      ['error-file', 'G', 'H', 2],
+      ['receipt-file', 'J', 'K', 3],
+      ['source-file', 'E', 'F', 6],
+    ] as const) {
+      const file = await download(x.get(op));
+      expect(valueAt(file, gap + '1')).toBe('E');
+      expect(valueAt(file, end + '1')).toBe('末列');
+      expect(valueAt(file, gap + line)).toBe(hidden);
+      expect(file.xml).not.toContain('合成中间格');
+    }
+  }
+});
+
+it('AC-IMP-FW R1 P2-3 非法字符清理后避开 History 和重名', async () => {
+  const x = await world('onboard', ['Hi/storY', 'HISTORY-2']);
+  for (const op of files) {
+    const book = await download(x.get(op));
+    const names = book.sheetNames.map((name) => name.toUpperCase());
+    expect(names).not.toContain('HISTORY');
+    expect(new Set(names).size).toBe(2);
+    for (const name of names) {
+      expect(name.length).toBeGreaterThan(0);
+      expect(name.length).toBeLessThanOrEqual(31);
+      expect(name).not.toContain('/');
+    }
+  }
+});
+
+it('AC-IMP-FW R1 P2-4 原始 XFD 有值时各文件只写模板与辅助列', async () => {
+  const x = await world();
+  x.blocked.add(x.lost);
+  await x.editRows(sql`target_id=${x.lost} WHERE row_no<>6`);
+  await withTenant(x.db, x.tenantId, (tx) =>
+    tx.execute(sql`UPDATE import_sheet_chunks SET rows=
+    jsonb_set(rows,'{1,values,XFD}','"合成边界格"') WHERE ${x.where} AND sheet='Z人员' AND chunk_no=1`),
+  );
+  for (const [op, expected, line] of [
+    ['error-file', 'ABCDEF', 2],
+    ['receipt-file', 'ABCDEFGHI', 2],
+    ['source-file', 'ABCD', 6],
+  ] as const) {
+    const file = await download(x.get(op));
+    expect(file.sheetNames).toEqual(['Z人员']);
+    expect.soft(file.cells.size, op).toBe(expected.length * 2);
+    for (const letter of expected) {
+      expect(file.cells.has(letter + '1')).toBe(true);
+      expect(file.cells.has(letter + line)).toBe(true);
+    }
+    expect.soft(file.xml.includes('合成边界格')).toBe(false);
+  }
+});
+
+it('AC-IMP-FW R1 P2-5 三个下载的 HEAD 无正文不记日志，同批 GET 各记一条', async () => {
+  const x = await world();
+  for (const op of files) {
+    const before = (await x.logs()).length;
+    const response = await x.head(op);
+    expect(response.status).toBe(200);
+    expect((await response.arrayBuffer()).byteLength).toBe(0);
+    const afterHead = (await x.logs()).length;
+    expect.soft(afterHead - before, op).toBe(0);
+    await download(x.get(op));
+    expect((await x.logs()).length - afterHead, op).toBe(1);
+  }
+});
