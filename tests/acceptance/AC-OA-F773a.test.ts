@@ -22,7 +22,7 @@ async function success(res: Response, status = 200) {
   return (await res.json()) as Record<string, unknown>;
 }
 
-async function start(w: TransferWorld, id: string, route: Route) {
+async function start(w: TransferWorld | EstWorld, id: string, route: Route) {
   if (route === 'resubmit') {
     await w.submitted(id);
     await w.acted(id, w.hrbp, 'reject');
@@ -46,7 +46,7 @@ async function start(w: TransferWorld, id: string, route: Route) {
   const replay = async () => {
     const before = await state();
     const body = await success(await send());
-    expect(body).toEqual(instance ? await w.detail(instance.id) : first);
+    expect(body).toEqual(instance ? await w.instance(id) : first);
     expect(await state()).toEqual(before);
     return body;
   };
@@ -206,8 +206,11 @@ it.each(routes)('a7 %s 台账缺依据、条数不符或串单均按申请不存
     '{transfers}',
     '{transfers,rows,0}',
     '{transfers,rows,0,adjustmentId}',
+    '{transfers,rows,0,reasonCode}',
     '{authorized}',
     '{partTime}',
+    '{partTime,effectiveDate}',
+    '{partTime,approvalSubjectOrgId}',
   ]) {
     const incomplete = randomUUID();
     await w.inTenant((tx) =>
@@ -218,18 +221,28 @@ it.each(routes)('a7 %s 台账缺依据、条数不符或串单均按申请不存
     const res = await send(incomplete);
     expect([res.status, await res.json()], path).toEqual([404, missing]);
   }
+  const other = randomUUID();
+  await w.inTenant((tx) =>
+    tx.execute(sql`INSERT INTO command_ledger (tenant_id,command_id,request_hash,response_status,response_body)
+      SELECT tenant_id,${other},request_hash,response_status,
+        jsonb_set(response_body,'{transfers,rows,0,adjustmentId}',to_jsonb(${randomUUID()}::text))
+      FROM command_ledger WHERE command_id=${key}`),
+  );
+  const res = await send(other);
+  expect([res.status, await res.json()]).toEqual([404, missing]);
 });
 
 it.each(routes)('a8 %s 首次、重放和命令回查均不暴露首次授权依据', async (route) => {
-  const { w, key, first, replay } = await transferCase(route);
+  const { w, key, first, replay, id } = await transferCase(route);
   const summary = await success(await w.call('GET', `/api/tenant/commands/${key}/result`));
   expect(summary).toEqual({
     commandId: key,
     status: 'succeeded',
-    commandType: expect.anything(),
-    businessType: expect.toSatisfy((v) => v === null || typeof v === 'string'),
-    businessId: expect.toSatisfy((v) => v === null || typeof v === 'string'),
-    revision: expect.toSatisfy((v) => v === null || typeof v === 'number'),
+    commandType:
+      route === 'resubmit' ? 'POST /api/tenant/approval/instances/:id/resubmit' : `POST ${BASE}/:id/${route}`,
+    businessType: null,
+    businessId: route === 'submit' ? id : null,
+    revision: route === 'resubmit' ? null : first.revision,
     httpStatus: 200,
     completedAt: expect.any(String),
   });
