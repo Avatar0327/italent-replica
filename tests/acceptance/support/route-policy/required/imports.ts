@@ -225,7 +225,47 @@ function writeObligations(method: 'PUT' | 'POST', op: 'decisions' | 'execute'): 
   });
 }
 
+function fileObligations(op: 'error-file' | 'receipt-file' | 'source-file'): Obligation[] {
+  const path = batches + '/:id/' + op;
+  const unit = source + '/import-download.ts#';
+  const checks = readObligations(path, `downloadImport(deps, reader(c), c.req.param('id'), '${op}')`);
+  const download: Evidence[] = [
+    { role: 'impl', unit: unit + 'downloadImport', anchor: 'const bound = tenantDepsInTransaction(deps, tx)' },
+    { role: 'impl', unit: unit + 'loadFileBatch', anchor: 'await requireImportBatch(tx, ctx, id, op)' },
+    { role: 'scope', unit: unit + 'loadFileBatch', anchor: "if (kind === 'exit' || !registered(ctx, kind))" },
+    {
+      role: 'scope',
+      unit: unit + 'generateFile',
+      anchor: 'await projectImportResults(tx, ctx, id, undefined, { file: true })',
+    },
+    {
+      role: 'scope',
+      unit: unit + 'columnPlan',
+      anchor: 'await getModuleViewableFieldsInTransaction(ctx, ctx, object, tx)',
+    },
+    { role: 'impl', unit: unit + 'columnPlan', anchor: 'if (rights.get(object)?.has(field)) visible.add(letter)' },
+  ];
+  if (op === 'receipt-file')
+    download.push(
+      { role: 'impl', unit: unit + 'overwriteNames', anchor: 'await auditViewer(bound, ctx)' },
+      {
+        role: 'scope',
+        unit: unit + 'overwriteNames',
+        anchor: 'await overwritePage(tx, ctx, handler, id, viewer, undefined, Number.MAX_SAFE_INTEGER)',
+      },
+    );
+  // 静态探测在下载路径只观测到 admin.*，离职准入仍保留 requireImportBatch 的完整证据。
+  return checks.map((check) => ({
+    ...check,
+    facts: check.perm === 'admin:other_settings' ? ['admin:admin.*'] : [],
+    at: [...check.at, ...download],
+  }));
+}
+
 export const IMPORTS: RequiredTable = {
+  'GET /api/tenant/imports/batches/:id/error-file': fileObligations('error-file'),
+  'GET /api/tenant/imports/batches/:id/receipt-file': fileObligations('receipt-file'),
+  'GET /api/tenant/imports/batches/:id/source-file': fileObligations('source-file'),
   'PUT /api/tenant/imports/batches/:id/decisions': writeObligations('PUT', 'decisions'),
   'POST /api/tenant/imports/batches/:id/execute': writeObligations('POST', 'execute'),
   'GET /api/tenant/imports/batches/:id/overwrites': overwriteObligations(),

@@ -64,6 +64,9 @@ const IMPORT_POLICIES = defineTable('imports', {
   'PUT /api/tenant/imports/batches/:id/decisions': importCommand(['revision', 'decisions', 'fillRemaining']),
   'POST /api/tenant/imports/batches/:id/execute': importCommand(['revision']),
   'GET /api/tenant/imports/batches': member('仅列本人当前可读的批次', fields, { optional: { batch: submitter } }),
+  'GET /api/tenant/imports/batches/:id/error-file': submitter,
+  'GET /api/tenant/imports/batches/:id/receipt-file': submitter,
+  'GET /api/tenant/imports/batches/:id/source-file': submitter,
   'GET /api/tenant/imports/batches/:id/rows': submitter,
   'GET /api/tenant/imports/batches/:id/overwrites': any([
     own({ predicate: 'imports.submitter', guards: ['imports.kind'], denied: NOT_FOUND, fields: overwriteFields }),

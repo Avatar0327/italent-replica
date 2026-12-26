@@ -86,7 +86,7 @@ async function projectRowResult(viewer: Viewer, row: Row) {
 }
 
 type Query = { offset?: number; limit?: number; status?: string; overwrites?: boolean };
-type ReadQuery = Query & { totals?: boolean; conflictKind?: string };
+type ReadQuery = Query & { totals?: boolean; conflictKind?: string; file?: boolean };
 const rollback = 'EMPLOYEE_GROUP_ROLLED_BACK';
 
 // §8.0：只接受批次号，整批投影并解析跨页归因后，才能筛选、计数和切页。
@@ -143,7 +143,7 @@ async function projectRows(
   const page = await projectFacts(viewer, facts, query);
   const items = [];
   for (const { fact, overwrite: _overwrite, ...row } of page.items) {
-    if (!row.conflictKind || !handler?.conflict) items.push(row);
+    if (query.file || !row.conflictKind || !handler?.conflict) items.push(row);
     else {
       const { key, summary, overwriteFields } = await handler.conflict(tx, ctx, fact);
       items.push({ ...row, key, summary, overwriteFields, decision: fact.decision });
@@ -154,7 +154,7 @@ async function projectRows(
 
 async function projectFacts(viewer: Viewer, facts: Row[], query: ReadQuery) {
   const projected = [];
-  const reasons = new Map<string, string>();
+  const reasons = new Map<string, Row['errors'][number]>();
   const groups = new Map<string, number>();
   for (const fact of facts) {
     const result = await projectRowResult(viewer, fact);
@@ -162,7 +162,7 @@ async function projectFacts(viewer: Viewer, facts: Row[], query: ReadQuery) {
     const { masked, ...row } = result;
     const { sheet, rowNo, errors } = row;
     const group = fact.unitKey === null ? null : JSON.stringify([sheet, fact.unitKey]);
-    const reason = errors[0]?.reason;
+    const reason = errors[0];
     if (reason) reasons.set(`${sheet}:${rowNo}`, reason);
     // DEC-1457 事实按行号升序，取本次实际遮蔽的最小行号，不能从历史原因码反推。
     if (group && masked && !groups.has(group)) groups.set(group, rowNo);
@@ -180,8 +180,12 @@ async function projectFacts(viewer: Viewer, facts: Row[], query: ReadQuery) {
         row = { ...row, ...failure(rollback) };
         cause = denied;
       }
-      const causeReason = cause ? (reasons.get(`${row.sheet}:${cause}`) ?? null) : null;
-      return { ...row, causeReason, fact, overwrite };
+      const origin = cause ? reasons.get(`${row.sheet}:${cause}`) : undefined;
+      // 下载要按投影后的归因列裁剪文案。行接口不增加列信息或目标类型。
+      const file = query.file
+        ? { causeColumn: origin?.column ?? null, targetType: row.targetId ? viewer.object(fact) : null }
+        : {};
+      return { ...row, causeReason: origin?.reason ?? null, ...file, fact, overwrite };
     })
     .filter((row) => !query.conflictKind || row.conflictKind === query.conflictKind)
     .filter((row) => !query.status || row.status === query.status);

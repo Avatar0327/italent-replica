@@ -72,7 +72,8 @@ async function world(kind: ImportKind = 'onboard', names = ['Z人员', 'A任职'
     overwriteObject: (type) => (type === profile ? 'profile' : undefined),
     targetCode: async (_tx, _reader, type, target) => {
       if (!rights.code || (type !== 'profile' && type !== profile)) return null;
-      return target === main ? '目标甲' : target === lost ? '目标乙' : '目标丙';
+      if (target === main) return '目标甲';
+      return target === lost ? '目标乙' : '目标丙';
     },
     async purge(tx, tenant, ids) {
       for (const batch of ids)
@@ -87,8 +88,10 @@ async function world(kind: ImportKind = 'onboard', names = ['Z人员', 'A任职'
   registerScopeProvider(authorize, {
     authorize: async (request) => authorize(request),
     scope: async () => ({ ...EMPTY_SCOPE, all: true, hasDataPermission: true }),
-    fields: async (_tenant, _user, object) =>
-      new Set(object === profile ? ['name', ...(rights.email ? ['email'] : [])] : []),
+    fields: async (_tenant, _user, object) => {
+      if (object !== profile) return new Set<string>();
+      return new Set(rights.email ? ['name', 'email'] : ['name']);
+    },
   });
   function api(registry = kinds, auth = authorize, objects = authorities) {
     const { request } = tenantApi(db, { authorize: auth, clock, imports: { kinds: registry, authorities: objects } });
@@ -210,7 +213,9 @@ async function denied(request: Promise<Response>) {
   expect(res.status).toBe(404);
   expect(await res.text()).toBe(missing);
   for (const name of ['Content-Disposition', 'Location', 'Link']) expect(res.headers.get(name)).toBeNull();
-  expect(JSON.stringify([...res.headers])).not.toMatch(/xlsx|filename/i);
+  const headers: string[][] = [];
+  res.headers.forEach((value, name) => headers.push([name, value]));
+  expect(JSON.stringify(headers)).not.toMatch(/xlsx|filename/i);
 }
 
 async function download(request: Promise<Response>) {
@@ -224,7 +229,7 @@ async function download(request: Promise<Response>) {
   return { ...book, xml, name };
 }
 
-it('V1 两页三份文件按清单、原行号和投影结果写出，行号也是文本', async () => {
+it('AC-IMP-FW V1 两页三份文件按清单、原行号和投影结果写出，行号也是文本', async () => {
   const x = await world();
   const [error, receipt, source] = [
     await download(x.get('error-file')),
@@ -277,7 +282,7 @@ it('V1 两页三份文件按清单、原行号和投影结果写出，行号也�
   expect(source.xml).not.toContain('原因-');
 });
 
-it('V2 F-04 只有失败页签，单页统计工作簿与基线逐字节一致', async () => {
+it('AC-IMP-FW V2 F-04 只有失败页签，单页统计工作簿与基线逐字节一致', async () => {
   const x = await world();
   await x.editRows(sql`errors='[]', status='succeeded' WHERE sheet='A任职'`);
   const file = await download(x.get('error-file'));
@@ -296,7 +301,7 @@ it('V2 F-04 只有失败页签，单页统计工作簿与基线逐字节一致',
   expect(bytes).toEqual(zipFiles(entries.map(([name, xml]) => ({ name, data: Buffer.from(xml) }))));
 });
 
-it('V3 D-05 撤权后有值、空值、无定义和漏登记列逐格同文，错误及回滚归因一起隐藏', async () => {
+it('AC-IMP-FW V3 D-05 撤权后有值、空值、无定义和漏登记列逐格同文，错误及回滚归因一起隐藏', async () => {
   const x = await world();
   for (const op of files) expect((await download(x.get(op))).xml).toContain('private@example.com');
   x.rights.email = false;
@@ -323,7 +328,7 @@ it('V3 D-05 撤权后有值、空值、无定义和漏登记列逐格同文，�
   }
 });
 
-it('V4 出口⑤ 移出范围的目标不下发、不计数，整页消失', async () => {
+it('AC-IMP-FW V4 出口⑤ 移出范围的目标不下发、不计数，整页消失', async () => {
   const x = await world();
   x.blocked.add(x.lost);
   x.blocked.add(x.last);
@@ -335,7 +340,7 @@ it('V4 出口⑤ 移出范围的目标不下发、不计数，整页消失', asy
   expect((await x.logs()).map((r) => r.n).sort()).toEqual([2, 5, 5]);
 });
 
-it('V5 表 3 授权收窄后只显示投影原因，组回滚用同一个投影码', async () => {
+it('AC-IMP-FW V5 表 3 授权收窄后只显示投影原因，组回滚用同一个投影码', async () => {
   const x = await world();
   x.rights.full = false;
   x.blocked.add(x.lost);
@@ -353,7 +358,7 @@ it('V5 表 3 授权收窄后只显示投影原因，组回滚用同一个投影�
   }
 });
 
-it('V6 S-11/S-13/T-01 不可达、无权、未登记、不可用一律同形 404', async () => {
+it('AC-IMP-FW V6 S-11/S-13/T-01 不可达、无权、未登记、不可用一律同形 404', async () => {
   const x = await world();
   const exit = await world('exit');
   const noColumns = new ImportKindRegistry();
@@ -390,7 +395,7 @@ it('V6 S-11/S-13/T-01 不可达、无权、未登记、不可用一律同形 404
   expect(await x.logs()).toEqual([]);
 });
 
-it('V7 S-12/D-11～13/S-31 一键审计员无下载豁免，执行例外不扩大读取', async () => {
+it('AC-IMP-FW V7 S-12/D-11～13/S-31 一键审计员无下载豁免，执行例外不扩大读取', async () => {
   const x = await world('tenant');
   for (const op of files) {
     await denied(x.get(op, x.id, x.peer));
@@ -412,7 +417,7 @@ it('V7 S-12/D-11～13/S-31 一键审计员无下载豁免，执行例外不扩�
   for (const op of files) await download(x.get(op));
 });
 
-it('V8 目标编码与覆盖字段名按现权裁剪，无前后值', async () => {
+it('AC-IMP-FW V8 目标编码与覆盖字段名按现权裁剪，无前后值', async () => {
   const x = await world();
   const full = await download(x.get('receipt-file'));
   expect(valueAt(full, 'D2')).toBe('目标甲');
@@ -426,7 +431,7 @@ it('V8 目标编码与覆盖字段名按现权裁剪，无前后值', async () =
   expect(trimmed.xml).not.toMatch(/目标甲|前名|后名|before@example|after@example/);
 });
 
-it('V9 成功下载才记一条 export，404、生成失败、压缩前超限均无日志', async () => {
+it('AC-IMP-FW V9 成功下载才记一条 export，404、生成失败、压缩前超限均无日志', async () => {
   const x = await world();
   for (const [i, op] of files.entries()) {
     await download(x.get(op));
@@ -455,7 +460,7 @@ it('V9 成功下载才记一条 export，404、生成失败、压缩前超限均
   expect(await x.logs()).toHaveLength(3);
 });
 
-it('V10 非法字、截断重名、XML 转义与公式样文本', async () => {
+it('AC-IMP-FW V10 非法字、截断重名、XML 转义与公式样文本', async () => {
   const prefix = '[]:*?/\\&"<>' + '字'.repeat(35);
   const x = await world('onboard', [prefix + '甲', prefix + '乙']);
   await withTenant(x.db, x.tenantId, (tx) =>
@@ -477,7 +482,7 @@ it('V10 非法字、截断重名、XML 转义与公式样文本', async () => {
   }
 });
 
-it('V11 预检完到执行中仅原文件可下载，三种终态全部可下', async () => {
+it('AC-IMP-FW V11 预检完到执行中仅原文件可下载，三种终态全部可下', async () => {
   const x = await world();
   for (const status of ['prechecked', 'queued', 'running', 'completed', 'failed', 'stopped']) {
     await x.update(sql`status=${status}`);
@@ -489,24 +494,27 @@ it('V11 预检完到执行中仅原文件可下载，三种终态全部可下', 
   }
 });
 
-it.skipIf(!process.env.TEST_DATABASE_URL)('V12 PG16 双连接，授权中途清理，当前快照完整，下一次同形拒绝', async () => {
-  for (const op of files) {
-    const x = await world();
-    const before = await download(x.get(op));
-    let purged = 0;
-    x.hooks.admit = async (tx) => {
-      if (purged) return;
-      const [settings] = rowsOf(
-        await tx.execute(sql`SELECT current_setting('transaction_isolation') AS level,
+it.skipIf(!process.env.TEST_DATABASE_URL)(
+  'AC-IMP-FW V12 PG16 双连接，授权中途清理，当前快照完整，下一次同形拒绝',
+  async () => {
+    for (const op of files) {
+      const x = await world();
+      const before = await download(x.get(op));
+      let purged = 0;
+      x.hooks.admit = async (tx) => {
+        if (purged) return;
+        const [settings] = rowsOf(
+          await tx.execute(sql`SELECT current_setting('transaction_isolation') AS level,
         current_setting('transaction_read_only') AS readonly`),
-      );
-      expect(settings).toEqual({ level: 'repeatable read', readonly: 'off' });
-      await x.update(sql`expires_at=now() - interval '1 second'`);
-      purged = await purgeExpiredImports(x.db, x.tenantId, x.kinds);
-    };
-    const during = await download(x.get(op));
-    expect(purged).toBe(1);
-    expect(during.xml).toBe(before.xml);
-    await denied(x.get(op));
-  }
-});
+        );
+        expect(settings).toEqual({ level: 'repeatable read', readonly: 'off' });
+        await x.update(sql`expires_at=now() - interval '1 second'`);
+        purged = await purgeExpiredImports(x.db, x.tenantId, x.kinds);
+      };
+      const during = await download(x.get(op));
+      expect(purged).toBe(1);
+      expect(during.xml).toBe(before.xml);
+      await denied(x.get(op));
+    }
+  },
+);

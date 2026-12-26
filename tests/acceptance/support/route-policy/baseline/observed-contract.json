@@ -9504,6 +9504,34 @@
         ]
       }
     },
+    "GET /api/tenant/imports/batches/:id/error-file": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "imports",
+      "primitives": {
+        "admin": [
+          "admin.*"
+        ],
+        "fieldsOut": [
+          "audit views"
+        ],
+        "scope": [
+          "auditViewer"
+        ]
+      }
+    },
     "GET /api/tenant/imports/batches/:id/overwrites": {
       "edge": {
         "anonymous": {
@@ -9538,6 +9566,34 @@
         ]
       }
     },
+    "GET /api/tenant/imports/batches/:id/receipt-file": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "imports",
+      "primitives": {
+        "admin": [
+          "admin.*"
+        ],
+        "fieldsOut": [
+          "audit views"
+        ],
+        "scope": [
+          "auditViewer"
+        ]
+      }
+    },
     "GET /api/tenant/imports/batches/:id/rows": {
       "edge": {
         "anonymous": {
@@ -9560,6 +9616,34 @@
         ],
         "object": [
           "object.* 动作"
+        ]
+      }
+    },
+    "GET /api/tenant/imports/batches/:id/source-file": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "imports",
+      "primitives": {
+        "admin": [
+          "admin.*"
+        ],
+        "fieldsOut": [
+          "audit views"
+        ],
+        "scope": [
+          "auditViewer"
         ]
       }
     },
