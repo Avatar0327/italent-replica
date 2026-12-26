@@ -166,7 +166,27 @@ export const COMMAND_RESULT: RequiredTable = {
             '...INTEGRATION_COMMAND_RESULTS, ' +
             '...INTEGRATION_SCHEME_COMMAND_RESULTS, INTEGRATION_FORM_RESULT, ' +
             '...PREPARATION_COMMAND_RESULTS, ...WELCOME_COMMAND_RESULTS, ' +
-            '...MATERIAL_WORK_COMMAND_RESULTS,])',
+            '...MATERIAL_WORK_COMMAND_RESULTS, ...IMPORT_COMMAND_RESULTS,])',
+        },
+        {
+          role: 'impl',
+          unit: `${EMPLOYMENT}/import-command-result.ts#IMPORT_COMMAND_RESULTS`,
+          anchor: "[registration('decisions'), registration('execute')]",
+        },
+        {
+          role: 'scope',
+          unit: `${EMPLOYMENT}/import-command-result.ts#registration`,
+          anchor: 'await requireImportBatch(tx, viewer, ref, op)',
+        },
+        {
+          role: 'impl',
+          unit: `${EMPLOYMENT}/import-command-result.ts#registration`,
+          anchor: 'return recheck(tx, deps, ctx, receipt.safeParse(body).data?.batchId)',
+        },
+        {
+          role: 'impl',
+          unit: `${EMPLOYMENT}/import-command-result.ts#registration`,
+          anchor: 'authorizeVoided: recheck, voidedPayload: voidedSchema({ ref: voidedRef })',
         },
         {
           role: 'impl',

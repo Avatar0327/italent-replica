@@ -7,6 +7,7 @@ import { commandExecutionKey, voidedCommandHttpStatus } from '../../commands.js'
 import { AppError, ERROR_STATUS, type ErrorCode } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { OFFER_EDIT_COMMAND } from '../offer/command-result.js';
+import { IMPORT_COMMAND_RESULTS } from '../employment/import-command-result.js';
 import { ESIGN_COMMAND_RESULTS } from '../esign/source-command-result.js';
 import { INTEGRATION_COMMAND_RESULTS } from '../onboarding/integration-commands-result.js';
 import { INTEGRATION_POOL_COMMAND_RESULTS } from '../onboarding/integration-pool-result.js';
@@ -32,6 +33,7 @@ const commandResultRegistry = createCommandResultRegistry([
   ...PREPARATION_COMMAND_RESULTS,
   ...WELCOME_COMMAND_RESULTS,
   ...MATERIAL_WORK_COMMAND_RESULTS,
+  ...IMPORT_COMMAND_RESULTS,
 ]);
 type RegisteredResult = Awaited<ReturnType<CommandResultRegistration['project']>>;
 

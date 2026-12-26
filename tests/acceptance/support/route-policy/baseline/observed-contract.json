@@ -27732,6 +27732,37 @@
         ]
       }
     },
+    "POST /api/tenant/imports/batches/:id/execute": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "imports",
+      "primitives": {
+        "admin": [
+          "admin.*"
+        ],
+        "command": [
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireEmploymentWrite"
+        ],
+        "object": [
+          "object.* 动作"
+        ]
+      }
+    },
     "POST /api/tenant/job/:kind": {
       "edge": {
         "anonymous": {
@@ -36093,6 +36124,37 @@
         "scope": [
           "requestScope",
           "resolveModuleScope"
+        ]
+      }
+    },
+    "PUT /api/tenant/imports/batches/:id/decisions": {
+      "edge": {
+        "anonymous": {
+          "code": "UNAUTHENTICATED",
+          "status": 401
+        },
+        "member": {
+          "code": "NOT_FOUND",
+          "status": 404
+        },
+        "nonMember": {
+          "code": "TENANT_NOT_MEMBER",
+          "status": 403
+        }
+      },
+      "module": "imports",
+      "primitives": {
+        "admin": [
+          "admin.*"
+        ],
+        "command": [
+          "runCommand / runWrite"
+        ],
+        "fieldsIn": [
+          "requireEmploymentWrite"
+        ],
+        "object": [
+          "object.* 动作"
         ]
       }
     },

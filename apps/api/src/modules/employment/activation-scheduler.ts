@@ -50,6 +50,7 @@ import { dueLinkageEmployees, runDuePartTimeLinkage } from './part-time/linkage.
 import { rowsOf } from './record-store.js';
 import type { EmploymentContext } from './types.js';
 import { drainExitAccounts, startExitAccountScheduler } from './exit-account-worker.js';
+import type { ImportKindRegistry } from './import-kind.js';
 import { startExitImportScheduler } from './exit-import-worker.js';
 import { runDueExitDutyTransfers } from './exit-duty-due.js';
 import { runDueMenuDutyTransfers, runErrorCode, type DutyTransferRun } from '../duty-transfer/scheduler.js';
@@ -281,6 +282,7 @@ export function startEmploymentActivationScheduler(
     readonly intervalMs?: number;
     readonly clock?: () => Date;
     readonly onError?: (error: unknown) => void;
+    readonly imports?: ImportKindRegistry;
     readonly integrationAuthorize?: Authorizer;
     readonly monitor?: JobMonitor;
     /** 测试替身：替换定时生效入口。 */
@@ -304,7 +306,7 @@ export function startEmploymentActivationScheduler(
       });
   };
   const accounts = startExitAccountScheduler(db, { clock, onError, intervalMs, monitor });
-  const imports = startExitImportScheduler(db, { clock, onError, intervalMs, monitor });
+  const imports = startExitImportScheduler(db, { clock, onError, intervalMs, monitor, registry: options.imports });
   const timer = setInterval(tick, intervalMs);
   tick();
   return {

@@ -4,6 +4,7 @@ import { AppError } from '../../errors.js';
 import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
 import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT } from './context.js';
 import { requireExitImportButton } from './exit-import-file.js';
+import type { ImportViewer } from './import-authority.js';
 import type { ImportKind, ImportReader } from './import-kind.js';
 import { rowsOf } from './record-store.js';
 
@@ -21,7 +22,15 @@ async function authorizeExit(tx: Tx, ctx: ImportReader) {
   return true;
 }
 
-export async function requireImportBatch(tx: Tx, ctx: ImportReader, batchId: string, op: Operation) {
+// DEC-1485：准入只取决于类型登记，不探测本批次有哪些行。
+export function registered(ctx: ImportReader | ImportViewer, kind: ImportKind) {
+  if (kind === 'exit') return true;
+  const { object, readObjects } = ctx.kinds.get(kind);
+  if (!('authorities' in ctx) || !object || !readObjects?.length) return false;
+  return readObjects.every((key) => ctx.authorities.has(key));
+}
+
+export async function requireImportBatch(tx: Tx, ctx: ImportReader | ImportViewer, batchId: string, op: Operation) {
   const missing = new AppError('NOT_FOUND', '导入批次不存在');
   if (!isUuid(batchId)) throw missing;
   const { tenantId, userId, kinds } = ctx;
@@ -33,6 +42,10 @@ export async function requireImportBatch(tx: Tx, ctx: ImportReader, batchId: str
   if (!batch) throw missing;
   const { kind, submittedBy } = batch;
   if (kind !== 'exit' && !kinds.kinds().includes(kind)) throw missing;
+  // DEC-1518：写入口及其回查在触发类型授权之前排除不支持的批次。
+  if (op === 'decisions' || op === 'execute') {
+    if (kind === 'exit' || !registered(ctx, kind)) throw missing;
+  }
   const authorize = authorizeInTransaction(ctx.authorize, tx);
   try {
     const audit = op === 'overwrites' && (await authorize({ ...ctx, action: 'admin.audit_log' }));

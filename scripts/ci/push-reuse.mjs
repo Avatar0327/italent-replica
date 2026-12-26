@@ -1,4 +1,4 @@
-// DEC-1515：只输出模式。诊断不回显命令错误、查询内容或作业日志。
+// DEC-1515：标准输出只写模式。取日志失败只附脱敏的标准错误首行，不回显作业日志。
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -53,9 +53,21 @@ function evidenceSteps(log) {
   return { checkout: lines.slice(checkout, classify), generated: lines.slice(generated, cleanup) };
 }
 
+function logFailureDetail(stderr) {
+  if (!stderr?.length) return '';
+  let line = stderr
+    .toString()
+    .split(/[\r\n\u2028\u2029]/, 1)[0]
+    .replace(/\p{Cc}/gu, '');
+  const tokens = [process.env.GH_TOKEN, process.env.GITHUB_TOKEN].filter(Boolean);
+  // 先遮盖长令牌，避免共用前缀或截断时留下令牌片段。
+  for (const token of tokens.sort((a, b) => b.length - a.length)) line = line.replaceAll(token, '***');
+  return [...line.trim()].slice(0, 200).join('');
+}
+
 function decide({ GITHUB_SHA: m, BEFORE: before, GITHUB_REPOSITORY: repo }, execute) {
   const git = (...args) => execute('git', args).trim();
-  const api = (path) => execute('gh', ['api', `repos/${repo}/actions/${path}`]);
+  const api = (path, ...flags) => execute('gh', ['api', `repos/${repo}/actions/${path}`, ...flags]);
   let reason = '[a] 未取得两个父提交、before 或推送涉及 .github/';
   try {
     requireProof(sha.test(m) && sha.test(before) && git('rev-parse', '--is-shallow-repository') === 'false');
@@ -92,7 +104,15 @@ function decide({ GITHUB_SHA: m, BEFORE: before, GITHUB_REPOSITORY: repo }, exec
       reason = '[c] 分类日志不可用、合并记录不唯一、头或基线不符';
       const job = jobs.find((j) => j.name === 'classify changes');
       requireProof(Number.isSafeInteger(job.id));
-      const steps = evidenceSteps(api(`jobs/${job.id}/logs`));
+      let log;
+      try {
+        log = api(`jobs/${job.id}/logs`, '--allow-escape-sequences');
+      } catch (error) {
+        const detail = logFailureDetail(error.stderr);
+        if (detail) reason += `：${detail}`;
+        throw error;
+      }
+      const steps = evidenceSteps(log);
       const pattern = /^HEAD is now at [a-f0-9]+ Merge ([a-f0-9]{40}) into ([a-f0-9]{40})$/;
       const records = steps.checkout.map((line) => pattern.exec(line)).filter(Boolean);
       const base = records[0]?.[2];
@@ -119,7 +139,7 @@ function decide({ GITHUB_SHA: m, BEFORE: before, GITHUB_REPOSITORY: repo }, exec
       return { mode: 'reuse', note: `M=${m} M^2=${head} B=${base} PR 运行 ${id} ${link} 29/29 差异：${detail}` };
     }
   } catch {
-    // 包括子进程超时、无效 JSON、日志不可读。只报告当前校验步骤。
+    // 包括子进程超时、无效 JSON、日志不可读，均回退到完整测试。
   }
   return { mode: 'full', note: reason };
 }
