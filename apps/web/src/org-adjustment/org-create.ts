@@ -1,4 +1,5 @@
 import { flushSync } from 'react-dom';
+import { useSearchParams } from 'react-router';
 import { useLayoutEffect, useMemo, useState } from 'react';
 import { ApiError, rejectionMessage, type ApiClient } from '../foundation/client.js';
 import { useApiClient } from '../foundation/Session.js';
@@ -52,6 +53,14 @@ export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) 
   }, [editor, state, row, current, refresh]);
   const instance = useMemo(() => (editor ? { ...current } : current), [editor, current]);
   useLayoutEffect(() => () => cancelRead.get(instance)?.(messages.failedRead), [instance]);
+  const [params] = useSearchParams();
+  const view = params.get('view');
+  // 切分区时终止这次调动重读，仍由同一命令槽提供手动重读和核对。
+  useLayoutEffect(() => {
+    if (!state?.reading || state.context?.section !== 'transfer') return;
+    const cancel = cancelRead.get(instance);
+    return () => cancel?.(messages.failedRead);
+  }, [instance, view, state?.reading, state?.context?.section]);
   const path = !editor && current === row ? detailPath(row.id) + '/items/' : null;
   const orgs = useRemote<{ items: OrgItem[] }>(path && row.sections.org?.count ? path + 'org' : null);
   const positions = useRemote<{ items: OrgItem[] }>(path && row.sections.position?.count ? path + 'position' : null);
