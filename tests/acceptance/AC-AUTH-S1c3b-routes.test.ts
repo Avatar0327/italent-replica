@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { tenantLocalDate } from '@italent/domain';
+import { addDays, STANDARD_PROFILES, tenantLocalDate } from '@italent/domain';
 import { runCommand } from '../../apps/api/src/commands.js';
 import { AppError } from '../../apps/api/src/errors.js';
 import * as jobs from '../../apps/api/src/modules/succession/calc-jobs.js';
@@ -8,7 +8,7 @@ import * as populations from '../../apps/api/src/modules/succession/config-store
 import { platformGuard } from '../../apps/api/src/modules/succession/platform-routes.js';
 import { configWorld } from './AC-SC-config-support.js';
 import { bootstrapTenantAdmin } from '@italent/api';
-import { getUser, setUserStatus, sql, withTenant, type PlatformCommandContext } from '@italent/db';
+import { getUser, setUserStatus, sql, withTenant, type Db, type Tx, type PlatformCommandContext } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import * as platform from '../../apps/api/src/modules/platform/context.js';
@@ -19,7 +19,14 @@ import { makeOperator, member, newTenant, newUser, rowsOf } from './support/auth
 import { plantSession, SAME_ORIGIN, sessionApp } from './support/auth-session.js';
 import { pendingOf } from './support/f048.js';
 import { settledOrBlocked, waitForBlocked } from './support/pg-interleave.js';
-import { cmd } from './support/tenant-api.js';
+import { cmd, pinExitGate } from './support/tenant-api.js';
+import { downstreamWorld } from './AC-EXIT-downstream-support.js';
+import { dayAt } from './AC-EXIT-activation-support.js';
+import { installProfile } from '../../apps/api/src/modules/permission/standard-profiles.js';
+import { overrideSetting } from '../../apps/api/src/modules/tenant-settings/service.js';
+import * as provisioning from '../../apps/api/src/modules/permission/user-provisioning.js';
+import * as risk from '../../apps/api/src/modules/succession/risk-store.js';
+import * as calc from '../../apps/api/src/modules/succession/calc-enqueue.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
@@ -509,4 +516,225 @@ it.skipIf(testDbMode() !== 'pg')('DEC-1521 R1 停用等待成员行时已锁 use
   });
   expect((await pending).status).toBe('disabled');
   expect(free).toEqual([0, 2, 1]);
+});
+
+async function rehireWorld(db: Db, today: string) {
+  const now = dayAt(today);
+  const w = await downstreamWorld(db, uniqueSuffix(), today);
+  const tenantId = w.session.tenant.id;
+  const hr = w.session.user.id;
+  const x = await w.applicantAccount(w.employee.id);
+  const membership = () =>
+    w.sqlRows<{ status: string; revision: number }>(
+      sql`SELECT status,revision FROM tenant_memberships WHERE user_id=${x}`,
+    );
+  const previous = pinExitGate('enforce');
+  try {
+    await w.directLeave(addDays(today, -2), { exitTypeCode: 'voluntary' });
+  } finally {
+    pinExitGate(previous);
+  }
+  await w.runScheduler(addDays(today, -1) + 'T01:00:00Z');
+  const employee = await w.session.getEmployee(w.employee.id);
+  const account = (await getUser(db, x))!;
+  await w.sqlRows(sql`INSERT INTO personnel_employee_versions
+    (tenant_id,employee_id,revision,command_id,created_by,name,email)
+    SELECT e.tenant_id,e.id,coalesce(max(v.revision),0)+1,${cmd().commandId},${hr},e.name,${account.email}
+    FROM employment_employees e LEFT JOIN personnel_employee_versions v
+    ON v.tenant_id=e.tenant_id AND v.employee_id=e.id WHERE e.id=${employee.id}
+    GROUP BY e.tenant_id,e.id,e.name`);
+  // 离职任务可停用全局账号。运营 X 在此次派发前已重新启用，仍是 S 的有效成员。
+  if (account.status === 'disabled') {
+    await setUserStatus(db, { userId: x, status: 'active', expectedRevision: account.revision }, cmd());
+  }
+  const { revision } = (await membership())[0]!;
+  expect(await membership()).toEqual([{ status: 'active', revision }]);
+  await makeOperator(db, x);
+  await bootstrapTenantAdmin(db, { tenantId, userId: hr }, cmd());
+  await withTenant(db, tenantId, async (tx) => {
+    await installProfile(
+      tx,
+      { tenantId, actorUserId: null, now, commandId: randomUUID() },
+      STANDARD_PROFILES.find((p) => p.code === 'standard_succession_runner')!,
+    );
+    await tx.execute(sql`INSERT INTO permission_grants(tenant_id,user_id,profile_id)
+      SELECT ${tenantId},${x},id FROM permission_profiles WHERE code='standard_succession_runner'`);
+    await tx.execute(sql`INSERT INTO permission_identity_scopes
+      (tenant_id,profile_id,app_code,target_kind,target_code,see_all)
+      SELECT ${tenantId},id,'SuccessionAndDevelopment','entity','Succession.RiskResult',true
+      FROM permission_profiles WHERE code='standard_succession_runner'
+      ON CONFLICT (tenant_id,profile_id,app_code,target_kind,target_code) DO UPDATE SET see_all=true`);
+    await overrideSetting(
+      tx,
+      {
+        tenantId,
+        userId: hr,
+        key: 'succession.system_principal_user_id',
+        expectedRevision: 0,
+        now,
+        commandId: randomUUID(),
+      },
+      x,
+    );
+  });
+  const api = await sessionApp(db, { clock: { now: now.getTime() } });
+  const login = (id: string) => plantSession(db, id, { createdAt: now.getTime() });
+  const admin = await login(hr);
+  const op = await login(x);
+  const job = async (kind: string, fields = {}) => {
+    const res = await post(
+      api,
+      admin.token,
+      '/api/tenant/job/' + kind,
+      { code: 'J' + uniqueSuffix(), name: '合成' + kind, startDate: today, ...fields },
+      tenantId,
+      0,
+    );
+    expect(res.status, await res.clone().text()).toBe(201);
+    return ((await res.json()) as { id: string }).id;
+  };
+  const position = await job('positions', { postId: await job('posts'), orgId: w.from.id, isKey: true });
+  return {
+    x,
+    membership,
+    revision,
+    dispatch: () =>
+      post(api, op.token, '/api/platform/succession/jobs/run', { tenantId, kind: 'position_risk' }, '', 0),
+    remove: () => post(api, admin.token, '/api/tenant/permission/users/' + x + '/remove', {}, tenantId, revision),
+    rehire: () =>
+      post(
+        api,
+        admin.token,
+        '/api/tenant/employment/employees/' + employee.id + '/businesses',
+        { kind: 'rehire', mode: 'direct', effectiveDate: today, fields: { departmentId: w.from.id } },
+        tenantId,
+        employee.revision,
+      ),
+    runs: () =>
+      w.sqlRows(sql`SELECT r.status,r.block_reason,r.principal_user_id,r.owner_user_id,o.outcome
+      FROM succession_calc_runs r LEFT JOIN succession_calc_run_objects o
+      ON o.run_id=r.id AND o.tenant_id=r.tenant_id AND o.object_id=${position}
+      WHERE r.kind='position_risk'`),
+  };
+}
+
+function signal() {
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => (release = resolve));
+  return { release, ready };
+}
+
+async function backend(tx: Tx) {
+  return rowsOf<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() AS pid`))[0]!.pid;
+}
+
+// 只认指定两端、同一事务号的等待。升级已持锁时 PG 可能不再显示 tuple，
+// 页末按 auth_hold_platform 的首个 FOR SHARE 定位（尚未进入 platform_operators）。
+async function lockEdge(db: Db, waiter: number, holder: number) {
+  const [edge] = rowsOf<{ relation: string }>(
+    await db.execute(sql`
+    SELECT CASE WHEN a.query ILIKE '%auth_hold_platform%' AND EXISTS (
+        SELECT FROM pg_locks WHERE pid=a.pid AND relation='users'::regclass AND mode='RowShareLock'
+      ) AND NOT EXISTS (
+        SELECT FROM pg_locks WHERE pid=a.pid AND relation='platform_operators'::regclass AND mode='RowShareLock'
+      ) THEN 'users' ELSE t.relation::regclass::text END AS relation
+    FROM pg_stat_activity a
+    JOIN pg_locks w ON w.pid=a.pid AND NOT w.granted AND w.locktype='transactionid'
+    JOIN pg_locks h ON h.transactionid=w.transactionid AND h.granted AND h.pid=${holder}
+    LEFT JOIN pg_locks t ON t.pid=a.pid AND t.locktype='tuple' AND t.granted
+    WHERE a.pid=${waiter} AND ${holder}::int=ANY(pg_blocking_pids(a.pid))`),
+  );
+  return edge?.relation;
+}
+
+describe.skipIf(testDbMode() !== 'pg')('DEC-1527 B9a 继任任务页与重聘恢复成员', () => {
+  it.each(['任务页先', '重聘先'])('%s持成员行锁，派发与直接重聘均能提交', async (order) => {
+    const { db } = database();
+    const w = await rehireWorld(db, tenantLocalDate(new Date(), 'Asia/Shanghai'));
+    const pageFirst = order === '任务页先';
+    const checked = signal();
+    const write = signal();
+    const referenced = signal();
+    const finish = signal();
+    const resumeHr = signal();
+    let pagePid = 0;
+    let hrPid = 0;
+    let locked = false;
+    const { storeRisk } = risk;
+    const { audit } = calc;
+    const { lockBoundAccount } = provisioning;
+    const storeSpy = vi.spyOn(risk, 'storeRisk').mockImplementation(async (...args) => {
+      pagePid = await backend(args[0]);
+      checked.release();
+      await write.ready;
+      return storeRisk(...args);
+    });
+    const auditSpy = vi.spyOn(calc, 'audit').mockImplementation(async (...args) => {
+      const run = args[1];
+      if (run.status === 'succeeded' && run.principalUserId === w.x && run.ownerUserId === w.x) {
+        referenced.release();
+        await finish.ready;
+      }
+      return audit(...args);
+    });
+    const hrSpy = vi.spyOn(provisioning, 'lockBoundAccount').mockImplementation(async (tx, id, ctx) => {
+      hrPid = await backend(tx);
+      await lockBoundAccount(tx, id, ctx);
+      locked = true;
+      await resumeHr.ready;
+    });
+    const page = w.dispatch();
+    let hr: Promise<Response> | undefined;
+    try {
+      const early = page.then(async (res) => {
+        throw new Error(`派发提前返回 ${res.status} ${JSON.stringify(await w.runs())}`);
+      });
+      await Promise.race([checked.ready, early]);
+      const removed = await w.remove();
+      expect(removed.status, await removed.clone().text()).toBe(200);
+      expect(await w.membership()).toEqual([{ status: 'revoked', revision: w.revision + 1 }]);
+      if (pageFirst) {
+        write.release();
+        await Promise.race([referenced.ready, early]);
+      }
+      hr = w.rehire();
+      // 旧函数在任务页先到时会卡在成员行，必须放行页末复核，让 PG 裁决真实互等。
+      let hrWait: string | undefined;
+      await vi.waitFor(
+        async () => {
+          if (!locked && hrPid) hrWait = await lockEdge(db, hrPid, pagePid);
+          expect(locked || (pageFirst && hrWait === 'tenant_memberships')).toBe(true);
+        },
+        { timeout: 5000, interval: 10 },
+      );
+      write.release();
+      finish.release();
+      let pageWait: string | undefined;
+      await vi.waitFor(
+        async () => {
+          pageWait = await lockEdge(db, pagePid, hrPid);
+          expect(pageWait).toBeTruthy();
+        },
+        { timeout: 5000, interval: 10 },
+      );
+      resumeHr.release();
+      const [sent, hired] = await Promise.all([page, hr]);
+      console.info('B9a', order, { pagePid, hrPid, hrWait, pageWait, page: sent.status, hr: hired.status });
+      expect([sent.status, hired.status]).toEqual([200, 201]);
+      expect(await w.membership()).toEqual([{ status: 'active', revision: w.revision + 2 }]);
+      expect(await w.runs()).toEqual([
+        { status: 'succeeded', block_reason: null, principal_user_id: w.x, owner_user_id: w.x, outcome: 'written' },
+      ]);
+      expect(hrWait).toBeUndefined();
+      expect(pageFirst ? ['users'] : ['users', 'tenant_memberships']).toContain(pageWait);
+    } finally {
+      write.release();
+      finish.release();
+      resumeHr.release();
+      await Promise.allSettled([page, hr]);
+      hrSpy.mockRestore();
+      auditSpy.mockRestore();
+      storeSpy.mockRestore();
+    }
+  });
 });
