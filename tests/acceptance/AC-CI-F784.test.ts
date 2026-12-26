@@ -69,10 +69,26 @@ beforeAll(() => {
     join(dir, 'gh'),
     `#!/bin/sh
 [ "$1" = api ] || exit 2
+[ "$2" = "repos/demo/repo/actions/jobs/42/logs" ] || [ "$#" = 2 ] || exit 2
 case "$2" in
 "repos/demo/repo/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100") printf %s "$RUNS" ;;
   "repos/demo/repo/actions/runs/77/attempts/1/jobs?per_page=100") printf %s "$JOBS" ;;
-  "repos/demo/repo/actions/jobs/42/logs") [ -n "$LOG" ] || exit 3; printf %s "$LOG" ;;
+  "repos/demo/repo/actions/jobs/42/logs")
+    if [ "\${LOG_ERROR+x}" = x ]; then
+      printf %s "$LOG"
+      printf %s "$LOG_ERROR" >&2
+      exit 1
+    fi
+    if [ "$3" != --allow-escape-sequences ]; then
+      [ -z "$REQUIRE_LOG_FLAG" ] || exit 2
+      case "$LOG" in
+        *"$(printf '\\033')"*)
+          echo 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2
+          exit 1 ;;
+      esac
+    fi
+    [ -n "$LOG" ] || exit 3
+    printf %s "$LOG" ;;
   *) exit 4 ;;
 esac
 `,
@@ -154,6 +170,7 @@ function classify(data = fixture(), overrides: Record<string, string> = {}) {
   return {
     mode: /^mode=(.*)$/m.exec(readFileSync(output, 'utf8'))?.[1],
     summary: readFileSync(summary, 'utf8'),
+    transcript: result.stdout + result.stderr,
     notice: (result.stdout + result.stderr)
       .split('\n')
       .filter((l) => l.includes('::notice'))
@@ -174,6 +191,49 @@ function reuse(m: string, files = ['完全相同']) {
     expect(result.notice).toContain(part);
   }
 }
+
+describe('AC-CI-F784 / F-791 分类日志', () => {
+  const reason = '[c] 分类日志不可用、合并记录不唯一、头或基线不符';
+  function logFailure(LOG_ERROR: string, tokens: Record<string, string> = {}) {
+    const result = classify(fixture(), { LOG: 'private-log-body', LOG_ERROR, ...tokens });
+    expect(result.mode).toBe('full');
+    expect(result.summary + result.transcript).not.toContain('private-log-body');
+    const summary = /^<pre>(.*)<\/pre>$/m.exec(result.summary)?.[1];
+    const notice = /^::notice title=main push::(.*)$/m.exec(result.notice)?.[1];
+    expect(summary).toContain(reason);
+    expect(notice).toBe(summary);
+    return { note: summary!, output: result.summary + result.transcript };
+  }
+
+  it('V1 gh 2.106.0 遇到带颜色的分类日志仍能复用', () => {
+    const data = fixture();
+    expect(classify(data, { LOG: jobLog(data.line, ['\x1b[32mapp.ts\x1b[0m']) }).mode).toBe('reuse');
+  });
+  it('V2 只有取日志带 --allow-escape-sequences，运行和作业清单拒绝附加参数', () => {
+    expect(classify(fixture(), { REQUIRE_LOG_FLAG: '1' }).mode).toBe('reuse');
+  });
+  it('V3 取日志失败只附标准错误首行，摘要和 notice 均保留 [c]', () => {
+    const first = 'gh: Not Found (HTTP 404)';
+    const { note, output } = logFailure(first + '\r\nprivate-second-line');
+    expect(note).toContain(first);
+    expect(output).not.toContain('private-second-line');
+    expect(output).not.toContain('Command failed');
+  });
+  it('V4 去控制字符，两个令牌都在截到 200 字前整体遮盖', () => {
+    const GH_TOKEN = 'fake-alpha';
+    const GITHUB_TOKEN = 'fake-bravo-cross-boundary';
+    const prefix = 'gh:\x1b\t拒绝\x7f\x80 ' + GH_TOKEN + ' ';
+    const line = prefix.padEnd(191, '.') + GITHUB_TOKEN + ' ' + '尾'.repeat(220);
+    const { note, output } = logFailure(line, { GH_TOKEN, GITHUB_TOKEN });
+    expect(output).not.toMatch(/fake-|alpha|bravo|boundary/);
+    expect(note).not.toMatch(/\p{Cc}/u);
+    expect(note).toContain('gh:拒绝 ');
+    expect(note.slice(note.indexOf('gh:'))).toHaveLength(200);
+  });
+  it('V5 标准错误为空时原样保留 [c]', () => {
+    expect(logFailure('').note).toBe(reason);
+  });
+});
 
 describe('AC-CI-F784 push 复用', () => {
   it('P2-1 真实步骤次序和输出与工作流绑定，正常日志可复用', () => {
