@@ -1,13 +1,14 @@
 name: CI
 
 # Actions 分钟按 job 向上取整计费，以下配置均为控制消耗：
-# - 三种模式（changes job 判定，输出 mode）：
+# - 四种模式（changes job 判定，输出 mode）：
 #   docs  目标分支为 main 的纯文档 PR（DEC-344）：必需检查照常触发但快速通过、不跑分片；
 #         目标分支不是 main 的 PR 一律 light（DEC-454① 第 2 轮 P2-1，判定在 scripts/ci-classify.sh）；
 #   light 在途 PR（DEC-454①）：只跑轻量检查 job（lint / typecheck / build / 纯函数单测，约 4 分钟），
 #         两个必需检查改名为“待队首运行”报告，必需检查本身保持“等待中”，PR 合不进去；
-#   full  队首 PR（打 queue-head 标签触发的 pull_request 运行）、push 到 main、每周定时、手动触发：完整测试，
+#   full  队首 PR（打 queue-head 标签触发的 pull_request 运行）、未复用的 main push、每周定时、手动触发：完整测试，
 #         两个汇总 job 以必需检查名报告，要求轻量检查与全部分片成功
+#   reuse main push 经 DEC-1515 逐项核实 PR 已测 29/29，只跑轻量检查和审计，汇总要求分片全部跳过
 # - 纯文档判定：PR 相对 base 的完整改动文件必须全部是文档——任意目录的 *.md，或 docs/ reference/ .claude/ 下的
 #   图片（png jpg jpeg gif svg webp）与纯文本资料（txt tsv）；其余扩展名（py mjs js ts json yml sh html 等）
 #   不论在哪个目录都不算文档，.github/ 下任何文件也不算
@@ -18,7 +19,7 @@ name: CI
 # - 分片（DEC-454①、F-716、DEC-1371、F-746）：PGlite 10 片、PG 超级用户 9 片、app_owner 9 片（F-753）。清单由 scripts/ci/shard-plan.mjs
 #   按 scripts/ci/test-durations.*.json 的耗时用 LPT 装箱得出（不再用 vitest 的路径哈希 --shard），
 #   lint/typecheck/build 在轻量检查 job 里跑，与分片并行；刷新耗时与片数取舍见 scripts/ci/README.md
-# - 必需检查名称由汇总 job 保留：纯文档时要求分片被跳过，完整模式要求分片全部成功；
+# - 必需检查名称由汇总 job 保留：纯文档时要求分片被跳过，复用时要求轻量与审计成功且分片跳过，完整模式要求分片全部成功；
 #   分片失败/取消、或分类 job 失败（导致分片被连带跳过）都不放行；轻量模式不以必需检查名报告（见 check job 注释）
 on:
   push:
@@ -74,8 +75,11 @@ env:
 
 concurrency:
   # 无关标签独占运行组：即使 job 全跳过，也不能取消同 PR 正在运行的完整 CI（DEC-694②）。
+  # DEC-1519：定时和手动完整运行各自独立，避免被 main push 取消。
   group: >-
-    ci-${{ github.event_name == 'pull_request' && github.event.action == 'labeled'
+    ci-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    && format('run-{0}', github.run_id)
+    || github.event_name == 'pull_request' && github.event.action == 'labeled'
     && github.event.label.name != 'queue-head' && format('ignored-label-{0}', github.run_id)
     || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -91,7 +95,10 @@ jobs:
       github.event.pull_request.draft != true &&
       (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'queue-head')
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: ${{ github.event_name == 'push' && 6 || 2 }}
     outputs:
       mode: ${{ steps.classify.outputs.mode }}
       evidence_check: ${{ steps.classify.outputs.evidence_check }}
@@ -102,9 +109,20 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
-      # 判定逻辑在脚本里（有回归测试）；非 pull_request 不检出代码，直接完整
+      # push 单独限时取全历史，给失败后的 full 分类和 generated 留足时间。定时和手动不检出。
+      - id: history
+        if: github.event_name == 'push'
+        uses: actions/checkout@v4
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - id: classify
         env:
+          HISTORY: ${{ steps.history.outcome }}
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
           EVENT_LABEL: ${{ github.event.label.name }}
@@ -117,11 +135,25 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = pull_request ]; then
             result=$(bash scripts/ci-classify.sh)
+          elif [ "$EVENT_NAME" = push ]; then
+            result=mode=full
+            fallback="[a] 未取得全历史"
+            if [ "$HISTORY" = success ]; then
+              fallback="复用脚本调用失败或输出无效"
+              if candidate=$(node scripts/ci/push-reuse.mjs) && [[ "$candidate" =~ ^mode=(full|reuse)$ ]]; then
+                result=$candidate
+                fallback=
+              fi
+            fi
+            if [ -n "$fallback" ]; then
+              echo "::notice title=main push::$fallback"
+              echo "$fallback" >> "${GITHUB_STEP_SUMMARY:-}" || true
+            fi
           else
             result=mode=full
           fi
           mode=${result##*=}
-          # F-573：脚本先输出 evidence_check=true|false，再输出 mode；缺省按 false（非 pull_request 都是完整模式）
+          # F-573：脚本先输出 evidence_check=true|false，再输出 mode；缺省按 false（仅在途 PR 可能开启）
           evidence_check=$(printf '%s\n' "$result" | sed -n 's/^evidence_check=//p' | tail -n 1)
           evidence_check=${evidence_check:-false}
           echo "mode=$mode" | tee -a "$GITHUB_OUTPUT"
@@ -129,10 +161,11 @@ jobs:
           case "$mode" in
             docs) note="纯文档：必需检查快速通过" ;;
             light) note="在途 PR：只跑轻量检查，必需检查保持等待，排到队首（打 queue-head 标签触发）后跑完整测试；F090b 证据快检=$evidence_check" ;;
+            reuse) note="复用 PR 分片，轻量检查与审计照跑" ;;
             full) note="完整测试" ;;
           esac
           echo "::notice title=CI 模式::$mode（$note）"
-          echo "CI 模式（DEC-454①）：$mode，$note" >> "$GITHUB_STEP_SUMMARY"
+          echo "CI 模式（DEC-454①）：$mode，$note" >> "${GITHUB_STEP_SUMMARY:-}" || [ "$EVENT_NAME" = push ]
       # DEC-430①：生成物（F-039 冻结基准 / 发现探测 / 证据登记、端点计数）的新鲜度只在 main、定时 / 手动运行
       # 和“PR 头已包含最新 main”时判红（GENERATED_STRICT=1），其余 PR 只警告。
       # P4 例外：完整模式下即使 GENERATED_STRICT=0，F-039 证据登记差异仍因 ROUTE_POLICY_EVIDENCE_STRICT=1 判红。
@@ -160,7 +193,8 @@ jobs:
           mode=$([ "$strict" = 1 ] && echo "严格（不一致判红）" || echo "仅警告")
           echo "strict=$strict" | tee -a "$GITHUB_OUTPUT"
           echo "::notice title=生成物新鲜度::GENERATED_STRICT=$strict，$mode：$reason"
-          echo "生成物新鲜度（DEC-430①）：GENERATED_STRICT=$strict，$mode；$reason" >> "$GITHUB_STEP_SUMMARY"
+          echo "生成物新鲜度（DEC-430①）：GENERATED_STRICT=$strict，$mode；$reason" >> "${GITHUB_STEP_SUMMARY:-}" ||
+            [ "$EVENT_NAME" = push ]
   audit-prod:
     name: >-
       ${{ format('{0}pnpm audit --prod', github.event_name == 'pull_request' && github.event.action == 'labeled'
@@ -268,7 +302,7 @@ jobs:
           GRANT_BASE_REV: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
 
   # 必需检查 1（分支保护按名称匹配）。DEC-454① 的安全性在于名称：
-  # - 完整 / 纯文档模式，以及分类失败（mode 为空）时，用必需检查名报告，并按下面的规则判定成败；
+  # - 完整 / 复用 / 纯文档模式，以及分类失败（mode 为空）时，用必需检查名报告，并按下面的规则判定成败；
   # - 只有分类成功判为 light 时才换成“待队首运行”的名称：PR 头提交上就没有这个名称的检查结果，
   #   分支保护显示“等待中”，PR 合不进去，直到队首的完整运行在同一提交上以必需名称报告成功。
   # 不能用 if 跳过本 job 代替改名：被 if 跳过的 job 报 skipped，分支保护会当作通过。
@@ -280,7 +314,7 @@ jobs:
       || needs.changes.outputs.mode == 'light'
       && format('PGlite 完整测试待队首运行（Node {0}，DEC-454）', matrix.node)
       || format('lint / typecheck / test (PGlite, Node {0})', matrix.node) }}
-    needs: [changes, light, check-shards]
+    needs: [changes, light, audit-prod, check-shards]
     if: >-
       always() && github.event.pull_request.draft != true &&
       (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'queue-head')
@@ -292,10 +326,11 @@ jobs:
           ${{ fromJSON((github.event_name == 'schedule' ||
           (github.event_name == 'workflow_dispatch' && inputs.node_22)) && '[22, 24]' || '[24]') }}
     steps:
-      - name: Require light checks and every PGlite shard to succeed (docs-only skips both; light mode skips shards)
+      - name: Require light checks and every PGlite shard to succeed (docs-only skips both; light and reuse skip shards)
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           MODE: ${{ needs.changes.outputs.mode }}
+          AUDIT_RESULT: ${{ needs.audit-prod.result }}
           LIGHT_RESULT: ${{ needs.light.result }}
           SHARDS_RESULT: ${{ needs.check-shards.result }}
         run: |
@@ -305,6 +340,11 @@ jobs:
             # 每个 test 单独一行：set -e 不会因 && 链中间的失败退出
             docs)
               test "$LIGHT_RESULT" = skipped
+              test "$SHARDS_RESULT" = skipped
+              ;;
+            reuse)
+              test "$LIGHT_RESULT" = success
+              test "$AUDIT_RESULT" = success
               test "$SHARDS_RESULT" = skipped
               ;;
             full)
@@ -485,17 +525,19 @@ jobs:
       || needs.changes.outputs.mode == 'light'
       && 'PostgreSQL 完整测试待队首运行（DEC-454）'
       || 'test (PostgreSQL 16)' }}
-    needs: [changes, test-pg-shards, test-pg-app-role-shards, test-pg-race]
+    needs: [changes, light, audit-prod, test-pg-shards, test-pg-app-role-shards, test-pg-race]
     if: >-
       always() && github.event.pull_request.draft != true &&
       (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'queue-head')
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require every PostgreSQL shard (superuser and app_owner) and the F-043 race job to succeed (skipped for docs-only and light mode)
+      - name: Require every PostgreSQL shard (superuser and app_owner) and the F-043 race job to succeed (skipped for docs-only, light and reuse)
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           MODE: ${{ needs.changes.outputs.mode }}
+          AUDIT_RESULT: ${{ needs.audit-prod.result }}
+          LIGHT_RESULT: ${{ needs.light.result }}
           SHARDS_RESULT: ${{ needs.test-pg-shards.result }}
           APP_ROLE_SHARDS_RESULT: ${{ needs.test-pg-app-role-shards.result }}
           RACE_RESULT: ${{ needs.test-pg-race.result }}
@@ -503,6 +545,13 @@ jobs:
           set -eu
           test "$CHANGES_RESULT" = success
           case "$MODE" in
+            reuse)
+              test "$LIGHT_RESULT" = success
+              test "$AUDIT_RESULT" = success
+              test "$SHARDS_RESULT" = skipped
+              test "$APP_ROLE_SHARDS_RESULT" = skipped
+              test "$RACE_RESULT" = skipped
+              ;;
             docs | light)
               test "$SHARDS_RESULT" = skipped
               test "$APP_ROLE_SHARDS_RESULT" = skipped
