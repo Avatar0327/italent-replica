@@ -40,10 +40,15 @@ export interface Detail extends Head {
   revision: number;
   approvalInstanceId: string | null;
   contentView: { mode: string };
-  sections: Partial<Record<'org' | 'position', { count: number; hiddenRowCount: number }>>;
+  sections: Partial<Record<'org' | 'position' | 'transfer', { count: number; hiddenRowCount: number }>>;
 }
 export interface OrgItem {
   id: string;
+  employeeId?: string;
+  generatedByItemId?: string | null;
+  positionItemId?: string | null;
+  reasonCode?: string | null;
+  transferTypeCode?: string;
   baseVersionId?: string | null;
   orgId?: string | { itemRef: string } | null;
   adjustType?: number;
@@ -177,7 +182,8 @@ export function positionBody(values: Values, nodes: PreviewNode[], adjustType?: 
   const reference = org && !org.orgId ? { orgItemId: org.itemId } : orgId !== undefined && { orgId };
   return { ...body, ...reference, ...(adjustType !== undefined && { adjustType }) };
 }
-export function itemValues(item: OrgItem, section: 'org' | 'position' = 'org'): Values {
+export function itemValues(item: OrgItem, section: 'org' | 'position' | 'transfer' = 'org'): Values {
+  if (section === 'transfer') return { ...item };
   if (section === 'position') {
     const org = item.orgId;
     return org && typeof org === 'object' ? { ...item, orgId: org.itemRef } : { ...item };

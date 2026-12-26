@@ -39,10 +39,14 @@ export function useRoleColumns() {
   return [person(text.head, 'personInChargeId'), person(text.hrbp, 'hrbpId')];
 }
 
-export const outcomes: TableColumnsType<OrgItem> = [
-  { title: text.staged, dataIndex: 'stagedLabel', render: display },
+export const executionColumns: TableColumnsType<OrgItem> = [
   { title: text.result, dataIndex: 'executionResultLabel', render: display },
   { title: text.reason, render: (_, row) => display(row.executionMessage ?? row.executionReason) },
+];
+
+export const outcomes: TableColumnsType<OrgItem> = [
+  { title: text.staged, dataIndex: 'stagedLabel', render: display },
+  ...executionColumns,
   {
     title: text.employmentFailures,
     render: (_, row) =>

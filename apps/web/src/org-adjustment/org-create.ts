@@ -9,23 +9,24 @@ import type { Submission } from '../foundation/forms/store.js';
 import { useCommandForm } from '../foundation/forms/useCommandForm.js';
 import { sameValue, type Values } from '../foundation/forms/values.js';
 import { useRemote } from '../org/page-support.js';
-import { store } from './commands.js';
+import { store, useTransferVisible } from './commands.js';
 import { text } from './messages.js';
 import { collection, orgReceipt, itemValues, detailPath, type Detail, type OrgEntry, type OrgItem } from './model.js';
 
-// 发送与结果回查共用路径模板，两个分区的编辑都只发差异字段。
-function route(entry: unknown, partition: unknown, id = ':id') {
-  const section = partition === 'position' ? 'position' : 'org';
+// 发送与结果回查共用路径模板，按命令原分区回查。
+const partitionOf = (key: unknown) => (key === 'position' || key === 'transfer' ? key : 'org');
+export function route(entry: unknown, partition: unknown, id = ':id') {
+  const section = partitionOf(partition);
   if (entry === 'rebaseAll') return { method: 'POST', suffix: '/rebase', exact: true } as const;
   if (entry === 'rebase') return { method: 'POST', suffix: `/items/${section}/${id}/rebase`, exact: true } as const;
   if (entry === 'delete') return { method: 'DELETE', suffix: `/${section}-items/${id}`, exact: true } as const;
   if (entry === 'edit')
-    return { method: 'PATCH', suffix: `/${section}-items/${id}`, exact: section === 'position' } as const;
-  return { method: 'POST', suffix: `/${section}-items`, exact: section === 'position' } as const;
+    return { method: 'PATCH', suffix: `/${section}-items/${id}`, exact: section !== 'org' } as const;
+  return { method: 'POST', suffix: `/${section}-items`, exact: section !== 'org' } as const;
 }
 
 export interface OrgWrite {
-  section?: 'position';
+  section?: 'position' | 'transfer';
   entry: OrgEntry | 'position' | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
   itemId?: string;
   baseline?: Values;
@@ -33,7 +34,7 @@ export interface OrgWrite {
 }
 interface PreviewRefresh {
   data: unknown;
-  refresh(items?: OrgItem[], section?: string): void;
+  refresh(items?: OrgItem[], section?: string, latest?: Detail): void;
   loading: boolean;
 }
 
@@ -56,7 +57,10 @@ export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) 
   const positions = useRemote<{ items: OrgItem[] }>(path && row.sections.position?.count ? path + 'position' : null);
   useLayoutEffect(() => (path ? undefined : orgs.refresh()), [path]);
   useLayoutEffect(() => (path ? undefined : positions.refresh()), [path]);
-  return { current: instance, orgs, positions };
+  const showTransfers = useTransferVisible() && (row.sections.transfer?.count ?? 0) > 0;
+  const transfers = useRemote<{ items: OrgItem[] }>(path && showTransfers ? path + 'transfer' : null);
+  useLayoutEffect(() => (path ? undefined : transfers.refresh()), [path]);
+  return { current: instance, orgs, positions, transfers, showTransfers };
 }
 
 export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
@@ -143,7 +147,7 @@ export async function readItem(
   path: string,
   itemId: string,
   publish?: (rows: OrgItem[]) => void,
-  section: 'org' | 'position' = 'org',
+  section: 'org' | 'position' | 'transfer' = 'org',
 ) {
   const { items } = await api.request<{ items: OrgItem[] }>(path + '/items/' + section);
   publish?.(items);
@@ -160,15 +164,19 @@ async function latestOf(
   row: Detail,
 ) {
   const itemId = context?.entry === 'edit' && context.itemId;
-  const section = context?.section === 'position' ? 'position' : 'org';
+  const section = partitionOf(context?.section);
   const cancelled = new Promise<never>((_, reject) => cancelRead.set(row, reject));
   const active = <T>(read: Promise<T>) => Promise.race([read, cancelled]);
   const latest = await active(api.request<Detail>(path));
   // 先提交明细加载态，再让命令槽发布可核对的版本。
-  const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items, section));
+  const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items, section, latest));
   const item =
     typeof itemId === 'string' ? itemValues(await active(readItem(api, path, itemId, publish, section)), section) : {};
-  if (typeof itemId !== 'string') publish();
+  // 删除后允许行消失。等详情期间可能已切到别的分区，仍要重读原命令的调动列表。
+  if (section === 'transfer' && context?.entry === 'delete' && (latest.sections.transfer?.count ?? 0) > 0) {
+    const { items } = await active(api.request<{ items: OrgItem[] }>(path + '/items/transfer'));
+    publish(items);
+  } else if (typeof itemId !== 'string') publish();
   return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
 }
 
