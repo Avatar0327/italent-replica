@@ -1951,8 +1951,15 @@
     {
       "idx": 278,
       "version": "7",
-      "when": 1798214400000,
-      "tag": "0278_b01_s1c3b_platform_write",
+      "when": 1798227884089,
+      "tag": "0278_f787_member_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 279,
+      "version": "7",
+      "when": 1798227884090,
+      "tag": "0279_b01_s1c3b_platform_write",
       "breakpoints": true
     }
   ]

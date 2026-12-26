@@ -40,7 +40,7 @@ function readObligations(path: string, anchor: string): Obligation[] {
         kind,
         {
           role: 'scope',
-          unit: source + '/import-routes.ts#registered',
+          unit: source + '/import-access.ts#registered',
           anchor: 'readObjects.every((key) => ctx.authorities.has(key))',
         },
         {
@@ -187,7 +187,47 @@ function overwriteObligations(): Obligation[] {
   ];
 }
 
+function writeObligations(method: 'PUT' | 'POST', op: 'decisions' | 'execute'): Obligation[] {
+  const path = batches + '/:id/' + op;
+  const unit = source + '/import-writes.ts#writeBatch';
+  const decide = source + '/import-writes.ts#decide';
+  const route = source + '/import-routes.ts#route:' + method + ' ' + path;
+  const anchor = `writeBatch(c, deps.db, reader(c), c.req.param('id'), '${op}')`;
+  const common: Evidence[] = [
+    { role: 'call', unit: route, anchor },
+    { role: 'impl', unit, anchor: 'guard: { before: admit, replayed: admit, conflicted: admit }' },
+    { role: 'impl', unit, anchor: 'await requireImportBatch(tx, ctx, id, op)' },
+    { role: 'scope', unit: access, anchor: "if (op === 'decisions' || op === 'execute')" },
+    { role: 'scope', unit: access, anchor: "if (kind === 'exit' || !registered(ctx, kind)) throw missing" },
+    { role: 'impl', unit, anchor: 'voidRef: id' },
+  ];
+  // 与读取共用提交人、类型和对象登记校验。写入口在调用类型授权之前拒绝离职与缺登记批次。
+  return readObligations(path, anchor).map((check) => {
+    const at = [
+      ...common,
+      ...check.at.filter(
+        (e) =>
+          e.role !== 'call' && e.unit !== projection && (op === 'decisions' || !e.unit.endsWith('#projectRowResult')),
+      ),
+    ];
+    if (check.perm !== 'guard:imports.kind') return { ...check, at };
+    if (op === 'decisions')
+      at.push(
+        {
+          role: 'scope',
+          unit: decide,
+          anchor: "await projectImportResults(tx, ctx, id, undefined, { status: 'pending' })",
+        },
+        { role: 'impl', unit: decide, anchor: 'await handler.canOverwrite?.(tx, ctx, overwrites)' },
+        { role: 'scope', unit: decide, anchor: 'if (overwrites.some((row) => !permitted.has(key(row))))' },
+      );
+    return { ...check, at, note: '§8.2 仅提交人。勾选按投影与现权，执行只提交批次。' };
+  });
+}
+
 export const IMPORTS: RequiredTable = {
+  'PUT /api/tenant/imports/batches/:id/decisions': writeObligations('PUT', 'decisions'),
+  'POST /api/tenant/imports/batches/:id/execute': writeObligations('POST', 'execute'),
   'GET /api/tenant/imports/batches/:id/overwrites': overwriteObligations(),
   'GET /api/tenant/imports/batches': historyObligations(),
   'GET /api/tenant/imports/batches/:id/rows': readObligations(

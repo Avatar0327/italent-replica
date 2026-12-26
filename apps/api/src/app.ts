@@ -196,7 +196,8 @@ const BODY_LIMIT_EXCEPTIONS = [
     maxSize: 16 * 1024 * 1024,
   },
   { method: 'POST', path: /^\/api\/tenant\/contracts\/batch$/, maxSize: 1024 * 1024 },
-  // F-493 §5：历史离职导入最多 1000 行 JSON，放宽到 1 MiB；预览与其他导入接口仍为 32KB
+  { method: 'PUT', path: /^\/api\/tenant\/imports\/batches\/[^/]+\/decisions$/, maxSize: EXIT_IMPORT_BODY_LIMIT },
+  { method: 'POST', path: /^\/api\/tenant\/imports\/batches\/[^/]+\/execute$/, maxSize: EXIT_IMPORT_BODY_LIMIT },
   { method: 'POST', path: /^\/api\/tenant\/employment\/exits\/import$/, maxSize: EXIT_IMPORT_BODY_LIMIT },
 ];
 

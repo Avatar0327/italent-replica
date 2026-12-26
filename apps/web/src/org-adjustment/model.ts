@@ -40,7 +40,7 @@ export interface Detail extends Head {
   revision: number;
   approvalInstanceId: string | null;
   contentView: { mode: string };
-  sections: { org?: { count: number; hiddenRowCount: number } };
+  sections: Partial<Record<'org' | 'position', { count: number; hiddenRowCount: number }>>;
 }
 export interface OrgItem {
   id: string;
@@ -166,6 +166,12 @@ export function itemBody(
     for (const key of headLinks) if (writable.includes(key)) body[key] = null;
   }
   return body;
+}
+export function positionBody(values: Values, nodes: PreviewNode[], adjustType: number): Values {
+  const { orgId, ...body } = itemBody(values, nodes, false);
+  const org = nodes.find((node) => node.key === orgId);
+  const reference = org && !org.orgId ? { orgItemId: org.itemId } : orgId !== undefined && { orgId };
+  return { ...body, ...reference, adjustType };
 }
 export function itemValues(item: OrgItem): Values {
   const { parentOrgId, parentItemId, transferToOrgId, transferToItemId, ...rest } = item;

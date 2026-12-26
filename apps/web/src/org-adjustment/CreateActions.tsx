@@ -1,3 +1,4 @@
+import { MODULE_OBJECTS } from '@italent/domain';
 import { ORG_ADJUSTMENT_DETAIL_OBJECT_CODE, ORG_ADJUSTMENT_OBJECT_CODE, ORG_ITEM_ENTRY_BUTTONS } from '@italent/domain';
 import { Alert, Button, Input, Space } from 'antd';
 import { useState, type ChangeEventHandler } from 'react';
@@ -72,18 +73,26 @@ export function refField(
 
 // 同时受组织对象字段权的明细字段（与服务端 authorizeOrgFields 同表）；其余只看 `orgItems.*`。
 const ORG_FIELDS = ['name', 'code', 'shortName', 'displayOrder', 'parentOrgId', 'personInChargeId', 'hrbpId'];
-export function useCreateAccess() {
+export function useCreateAccess(position = false) {
   const main = usePermissions(ORG_ADJUSTMENT_OBJECT_CODE);
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
-  const org = usePermissions(orgObject);
+  const object = position ? MODULE_OBJECTS.jobPosition.code : orgObject;
+  const org = usePermissions(object);
   const field = (key: string) => {
-    const a = main.field('orgItems.' + key);
-    const b = ORG_FIELDS.includes(key) ? org.field(key === 'parentOrgId' ? 'parents' : key) : a;
+    const a = main.field((position ? 'positionItems.' : 'orgItems.') + key);
+    const shared = position ? ['name', 'postId', 'orgId', 'parentPositionId'] : ORG_FIELDS;
+    const b = shared.includes(key) ? org.field(key.startsWith('parent') ? 'parents' : key) : a;
     return { visible: a.visible && b.visible, editable: a.editable && b.editable };
   };
   const write = (create: boolean) =>
     !!main.snapshot.objects[ORG_ADJUSTMENT_OBJECT_CODE]?.dataOperations.update &&
-    !!org.snapshot.objects[orgObject]?.dataOperations[create ? 'create' : 'update'];
+    !!org.snapshot.objects[object]?.dataOperations[create ? 'create' : 'update'];
+  function positionAllowed(type?: number) {
+    if (type === undefined || type === null) return true; // 行类型被裁剪时交给服务端判断。
+    const create = type === 1 || type === 4;
+    if (!write(create) || !org.field(create ? 'startDate' : 'effectiveDate').editable) return false;
+    return type !== 3 || org.field('enabled').editable;
+  }
   const allowed = (entry: OrgEntry) => {
     const { objectCode, code, level, adjustType } = ORG_ITEM_ENTRY_BUTTONS[entry];
     const create = adjustType === 1;
@@ -96,10 +105,10 @@ export function useCreateAccess() {
   };
   const dateVisible = main.field('effectiveDate').visible;
   function peopleDate(row: Detail, form: CreateForm) {
-    const date = form.state?.latest ? form.state.latest.values.effectiveDate : row.effectiveDate;
+    const date = form.state?.latest && !form.state.latest.values.effectiveDate ? '' : row.effectiveDate;
     return dateVisible && typeof date === 'string' ? date : '';
   }
-  return { field, allowed, write, dateVisible, peopleDate };
+  return { field, allowed, write, positionAllowed, dateVisible, peopleDate };
 }
 
 type CreateForm = ReturnType<typeof useOrgCreate>['form'];

@@ -1,3 +1,7 @@
+import { ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
+import { useAdjustmentAccess } from './commands.js';
+import { useOrgCreate } from './org-create.js';
+import { PositionEditor, type Items } from './PositionItems.js';
 import { Button, Col, Row, Space, Table, Tree, type TreeDataNode } from 'antd';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -46,16 +50,23 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
       <div className="oa-section-heading">
         <h2>{text.editorTitle}</h2>
         <Space>
-          <Button type={list ? 'default' : 'primary'} onClick={() => switchView(false)}>
+          <Button type={list || views.position ? 'default' : 'primary'} onClick={() => switchView(false)}>
             {text.previewView}
           </Button>
           <Button type={list ? 'primary' : 'default'} onClick={() => switchView(true)}>
             {text.listView}
           </Button>
+          {views.visible && (
+            <Button type={views.position ? 'primary' : 'default'} onClick={() => switchView(true, 'position')}>
+              {text.positionView}
+            </Button>
+          )}
         </Space>
         <Button onClick={back}>{text.back}</Button>
       </div>
-      {list ? <OrgList {...props} views={views} /> : renderPreview()}
+      {views.position && <PositionEditor {...props} remote={views.remote} />}
+      {list && <OrgList {...props} views={views} />}
+      {!list && !views.position && renderPreview()}
     </div>
   );
 
@@ -99,32 +110,42 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
 
 function useViews(id: string) {
   const [params, setParams] = useSearchParams();
+  const { field } = useAdjustmentAccess();
+  const visible = ORG_ADJUSTMENT_SECTION_FIELDS.positionItems.some((key) => field(key).visible);
+  const position = visible && params.get('view') === 'position';
   const list = params.get('view') === 'org';
   const tree = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(detailPath(id) + '/preview');
-  const remote = useRemote<{ items: OrgItem[] }>(list ? detailPath(id) + '/items/org' : null);
-  const switchView = (show: boolean) => {
-    if (show && !list) remote.refresh();
+  // 编辑冲突时核对区已读取整张组织列表，直接共用该响应。
+  const [edited, setEdited] = useState<Items>();
+  const rows = useRemote<Items>(position || (list && !edited) ? detailPath(id) + '/items/' + params.get('view') : null);
+  const remote = list && edited ? { ...rows, data: edited } : rows;
+  const switchView = (show: boolean, target = 'org') => {
+    setEdited(undefined);
+    if (show && params.get('view') !== target) remote.refresh();
     const next = new URLSearchParams(params);
-    if (show) next.set('view', 'org');
+    if (show) next.set('view', target);
     else next.delete('view');
     setParams(next, { replace: true });
   };
   const preview = {
     // 列表返回前无法排除暂存明细的目标。
-    data: list && !remote.data ? undefined : tree.data,
+    data: (list || position) && !remote.data ? undefined : tree.data,
     loading: remote.loading || tree.loading,
     error: remote.error ?? tree.error,
-    refresh() {
+    refresh(items?: OrgItem[]) {
+      setEdited(Array.isArray(items) ? { items } : undefined);
       remote.refresh();
       tree.refresh();
     },
   };
-  return { list, switchView, preview, tree, remote };
+  return { list, visible, position, switchView, preview, tree, remote };
 }
 
 function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {
   const [changing, setChanging] = useState(false);
   const { remote, tree } = props.views;
+  const { form } = useOrgCreate(props.row, props.refresh, props.preview, false);
+  const retry = form.status === 'conflict' ? form.reload : tree.refresh;
   const roles = useRoleColumns();
   const list = remote.data?.items ?? [];
   const { buttons, editButton } = useChangeActions({ ...props, list, onOpen: setChanging });
@@ -140,7 +161,7 @@ function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {
         <CreateActions {...props} list={list} hideStatus={changing} />
         {buttons}
       </Space>
-      {!!tree.error && <PageState kind="error" error={tree.error} retry={tree.refresh} />}
+      {!!tree.error && <PageState kind="error" error={tree.error} retry={retry} />}
       <RemoteContent state={remote}>
         <Table<OrgItem>
           rowKey="id"

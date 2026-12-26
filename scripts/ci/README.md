@@ -94,8 +94,8 @@ DEC-1250：PG 两组保持 5 片，只换成按耗时均衡分片。曾评估 6 
 按第 4 节口径，单次 Node 24 完整运行的同时就绪作业从 22 个增至 24 个。接受额外两个作业的启动开销和排队风险，
 给慢分片留出收尾时间。超级用户的实际用时以合并队列完整 CI 为准。
 
-要改片数，同时改 ci.yml 里的 `matrix.shard`、作业名 `shard N/M` 与 `shard-plan.mjs --of M` 三处；
-这三处一致性由 `tests/ci-shard-plan.test.ts` 的“工作流接线”核对。
+要改片数，同时改 ci.yml 里的 `matrix.shard`、作业名 `shard N/M`、`shard-plan.mjs --of M` 及 `push-reuse.mjs` 的预期作业名。
+前三处由 `tests/ci-shard-plan.test.ts` 核对，复用名单由 `AC-CI-F784` 按工作流矩阵核对。
 
 合并队列脚本把名称含 `shard` 的作业 ≥ 8 个且无一为 `skipped` 认作完整运行，PGlite 组始终保持 ≥ 8 片，作业名格式不变。
 
@@ -121,3 +121,23 @@ PGlite 由 8 片增至 10 片，PG16 超级用户与 app_owner 两组都由 7 �
 
 `test-durations.*.json` 本次不重刷：LPT 装箱对任意片数都适用。
 合并队列脚本“含 `shard` 的作业 ≥ 8 个且无一 `skipped`”的判定仍满足，作业名格式不变。
+
+## 7. main 推送复用 PR 分片（F-784，DEC-1515、DEC-1519）
+
+只有 main 的 push 可进入 `reuse`。分类作业限时 6 分钟，其中取全历史限时 3 分钟，
+`push-reuse.mjs` 的 Git 与只读查询合计限时 60 秒。失败、超时、证据不足都回到 `full`，不等在途运行。
+
+1. 推送提交 M 必须恰有两个父提交，且从推送前的 main 到 M 不能改动 `.github/`。
+2. 按第二父 M^2 查 ci.yml 的 pull_request 运行。核对成功运行同一次尝试的完整作业清单，
+   按名称逐一确认 Node 24 的 PGlite 10 片、PG 9 片、app_owner 9 片和 F-043 race 成功。
+3. 从该次 classify changes 的 checkout 日志取得唯一的 `Merge M^2 into B`，确认 B 是第一父的祖先。
+   用 `git merge-tree --write-tree B M^2` 无冲突重算 T。同一日志须确认 `GENERATED_STRICT=1`，T 必须等于 M^2 的树。
+4. T 与 M 相同，或差异全部通过 `ci-classify.sh --push-diff` 的文档判定才可复用。
+   该入口和 PR 共用 `--no-renames -z` 文件清单及扩展名规则。代码改名成文档仍计入旧路径。
+
+`reuse` 时轻量检查和生产依赖审计照跑。两项成功、各自负责的分片和竞态都为 skipped，两个汇总才通过。
+摘要和 notice 提供 M、M^2、B、PR 运行链接、29/29 及差异明细。push 成功本身不能证明执行过完整测试。
+只差文档时，手册或 TSV 引起的回归可能到下一次完整运行才发现。
+
+定时、手动运行始终完整，按运行 ID 单独分组。PR 和 push 延续原并发组及取消行为。
+封版前在 main 手动跑完一次完整 CI，结论只适用于该次测试的提交。
