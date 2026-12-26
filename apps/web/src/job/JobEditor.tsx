@@ -47,6 +47,7 @@ export function ReferenceSelect({
   value,
   onChange,
   exclude,
+  resolveName,
   placeholder = m.candidateHint,
 }: {
   kind: string;
@@ -54,16 +55,20 @@ export function ReferenceSelect({
   value?: string | null;
   onChange?: (value: string | null) => void;
   exclude?: string;
+  resolveName?: boolean;
   placeholder?: string;
 }) {
   const [query, setQuery] = useState('');
   const searchable = useNameSearchable(kind);
   const base = referencePath(kind);
   const remote = useRemote<{ items: JobRow[] }>(`${base}?${referenceQuery(date, query, searchable)}`);
-  const choices = (remote.data?.items ?? [])
+  const choices: { value: string; label: React.ReactNode }[] = (remote.data?.items ?? [])
     .filter((item) => item.id !== exclude)
-    .map((item) => ({ value: item.id, label: item.name ?? m.missing }));
-  if (value && !choices.some((item) => item.value === value)) choices.push({ value, label: value });
+    .map((item) => ({ value: item.id, label: item.name ?? (resolveName ? m.hiddenReference : m.missing) }));
+  if (value && !choices.some((item) => item.value === value)) {
+    const label = resolveName ? <ReferenceName kind={kind} id={value} date={date} /> : value;
+    choices.push({ value, label });
+  }
   return (
     <Select
       showSearch={searchable}

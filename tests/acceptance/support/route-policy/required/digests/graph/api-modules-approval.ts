@@ -139,9 +139,11 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/approval/access.ts#resubmitGuard': [
     '#orgAdjustmentOwner',
+    'apps/api/src/modules/approval/context.ts#approvalError',
     'apps/api/src/modules/approval/store.ts#loadInstance',
     'apps/api/src/modules/employment/assessment-access.ts#requireAssessmentResubmitRight',
     'apps/api/src/modules/employment/retirement-intention-access.ts#authorizeIntentionApproval',
+    'packages/domain/src/approval/policies.ts#mayResubmit',
   ],
   'apps/api/src/modules/approval/access.ts#withdrawGuard': [
     '#isOfferBusiness',
@@ -2302,6 +2304,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/approval/routes.ts#command': [
     'apps/api/src/audit/request-context.ts#mapErrors',
     '#lockConflict',
+    'apps/api/src/modules/org-adjustment/whole-command.ts#runWholeCommand',
   ],
   'apps/api/src/modules/approval/routes.ts#decision': ['#comment', '#exitReschedule', '#fields'],
   'apps/api/src/modules/approval/routes.ts#detailViewOf': [

@@ -262,10 +262,16 @@ it('A1 四种新增的精确体与组织引用，停用只选目标', async () =
     true,
   );
 });
-it('所有职位行只有删除，没有编辑或单行刷新', async () => {
+it('职位行按类型和基线依次提供编辑、删除、单行刷新', async () => {
   await open();
-  for (const id of ['add', 'change', 'stop', 'copy']) {
-    expect([...row(id).querySelectorAll('button')].map((b) => b.textContent?.replace(/\s/g, ''))).toEqual(['删除']);
+  const actions = {
+    add: ['编辑明细', '删除'],
+    change: ['编辑明细', '删除', '单行刷新基线'],
+    stop: ['删除', '单行刷新基线'],
+    copy: ['编辑明细', '删除', '单行刷新基线'],
+  };
+  for (const [id, expected] of Object.entries(actions)) {
+    expect([...row(id).querySelectorAll('button')].map((b) => b.textContent?.replace(/\s/g, ''))).toEqual(expected);
   }
 });
 it('A3 新建职位结果未知，回到组织页仍锁定，确认命令类型后才解锁', async () => {

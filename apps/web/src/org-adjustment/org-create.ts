@@ -13,13 +13,14 @@ import { store } from './commands.js';
 import { text } from './messages.js';
 import { collection, orgReceipt, itemValues, detailPath, type Detail, type OrgEntry, type OrgItem } from './model.js';
 
-// 发送与结果回查共用路径模板，只有路由 5 发送差异字段。
+// 发送与结果回查共用路径模板，两个分区的编辑都只发差异字段。
 function route(entry: unknown, partition: unknown, id = ':id') {
   const section = partition === 'position' ? 'position' : 'org';
   if (entry === 'rebaseAll') return { method: 'POST', suffix: '/rebase', exact: true } as const;
-  if (entry === 'rebase') return { method: 'POST', suffix: `/items/org/${id}/rebase`, exact: true } as const;
+  if (entry === 'rebase') return { method: 'POST', suffix: `/items/${section}/${id}/rebase`, exact: true } as const;
   if (entry === 'delete') return { method: 'DELETE', suffix: `/${section}-items/${id}`, exact: true } as const;
-  if (entry === 'edit') return { method: 'PATCH', suffix: `/org-items/${id}`, exact: false } as const;
+  if (entry === 'edit')
+    return { method: 'PATCH', suffix: `/${section}-items/${id}`, exact: section === 'position' } as const;
   return { method: 'POST', suffix: `/${section}-items`, exact: section === 'position' } as const;
 }
 
@@ -32,7 +33,7 @@ export interface OrgWrite {
 }
 interface PreviewRefresh {
   data: unknown;
-  refresh(items?: OrgItem[]): void;
+  refresh(items?: OrgItem[], section?: string): void;
   loading: boolean;
 }
 
@@ -65,7 +66,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const command = useCommandForm(slotKey(url), store);
   const reread = () => {
     const context = command.peek()?.context;
-    return command.reread(() => latestOf(api, path, context?.entry === 'edit' && context.itemId, preview, row));
+    return command.reread(() => latestOf(api, path, context, preview, row));
   };
   function done() {
     command.clear();
@@ -137,21 +138,36 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   return { form, save, readItem: (id: string) => readItem(api, path, id), notice: waiting ? undefined : notice };
 }
 
-export async function readItem(api: ApiClient, path: string, itemId: string, publish?: (rows: OrgItem[]) => void) {
-  const { items } = await api.request<{ items: OrgItem[] }>(path + '/items/org');
+export async function readItem(
+  api: ApiClient,
+  path: string,
+  itemId: string,
+  publish?: (rows: OrgItem[]) => void,
+  section: 'org' | 'position' = 'org',
+) {
+  const { items } = await api.request<{ items: OrgItem[] }>(path + '/items/' + section);
   publish?.(items);
   const item = items.find((row) => row.id === itemId);
   if (!item) throw new Error(text.itemGone);
   return item;
 }
 // 改已有明细时连同该行最新内容一起重读，核对区按行字段比较；新增行只核对原单生效日。
-async function latestOf(api: ApiClient, path: string, itemId: unknown, preview: PreviewRefresh, row: Detail) {
+async function latestOf(
+  api: ApiClient,
+  path: string,
+  context: Values | undefined,
+  preview: PreviewRefresh,
+  row: Detail,
+) {
+  const itemId = context?.entry === 'edit' && context.itemId;
+  const section = context?.section === 'position' ? 'position' : 'org';
   const cancelled = new Promise<never>((_, reject) => cancelRead.set(row, reject));
   const active = <T>(read: Promise<T>) => Promise.race([read, cancelled]);
   const latest = await active(api.request<Detail>(path));
   // 先提交明细加载态，再让命令槽发布可核对的版本。
-  const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items));
-  const item = typeof itemId === 'string' ? itemValues(await active(readItem(api, path, itemId, publish))) : {};
+  const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items, section));
+  const item =
+    typeof itemId === 'string' ? itemValues(await active(readItem(api, path, itemId, publish, section)), section) : {};
   if (typeof itemId !== 'string') publish();
   return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
 }

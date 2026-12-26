@@ -25,6 +25,7 @@ export const text = {
     parentPositionId: '上级职位',
   },
   positionDenied: '无权填写必填字段，无法保存职位明细',
+  clearParent: '改为无上级',
   listView: '明细调整（组织）',
   previewView: '预览',
   adjustType: '调整类型',

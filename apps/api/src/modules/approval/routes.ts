@@ -30,7 +30,8 @@ import {
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { mapErrors } from '../../audit/request-context.js';
-import { runCommand, type CommandGuard, type CommandResult } from '../../commands.js';
+import { runWholeCommand } from '../org-adjustment/whole-command.js';
+import { type CommandGuard, type CommandResult } from '../../commands.js';
 import { pauseDisclosureHandler } from '../org-adjustment/pause-disclosure.js';
 import type { TenantRouteDeps, TenantRouteModule } from '../../routes.js';
 import { tenantOf, type TenantContext, type TenantEnv } from '../../tenant-context.js';
@@ -178,7 +179,7 @@ async function command(
   guard?: CommandGuard,
 ) {
   return mapErrors(lockConflict, () =>
-    runCommand(deps.db, ctx, {
+    runWholeCommand(deps.db, ctx, {
       id: c.req.header('idempotency-key'),
       fingerprint: { method: c.req.method, path: c.req.path, revision: ctx.expectedRevision, input },
       ...(guard ? { guard } : {}),
@@ -850,14 +851,18 @@ function registerInstanceRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
     // DEC-099：员工信息变更可带修正内容在同一张单上重提。
     const input = c.req.header('content-type') ? await parseBody(c, z.strictObject({ fields: fields.optional() })) : {};
     // DEC-113 / F3：只有原发起人能重提，并按首次提交复核其当前的自助权限与本人绑定。
-    await requireResubmitRight(deps, ctx, id, input.fields);
+    const type = await requireResubmitRight(deps, ctx, id, input.fields);
+    // 试用期考核重提：事务内（首次与同键重放）按当前权限与范围复核，与发起 / 修改共用一个入口
+    const guard = resubmitGuard(deps, ctx, id, input.fields, type === 'org_adjustment');
     const result = await command(
       c,
       deps,
       ctx,
       { id, input },
-      (tx, context) =>
-        resubmit(
+      async (tx, context) => {
+        // 只有首次执行才比较申请单版本。同键重放时，赢家已把申请单增版。
+        if (guard.whole) await guard.checkAdjustmentRevision();
+        return resubmit(
           tx,
           {
             ...context,
@@ -866,9 +871,9 @@ function registerInstanceRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
           },
           id,
           input.fields,
-        ),
-      // 试用期考核重提：事务内（首次与同键重放）按当前权限与范围复核，与发起 / 修改共用一个入口
-      resubmitGuard(deps, ctx, id, input.fields),
+        );
+      },
+      guard,
     );
     return respondOutcome(c, deps, result);
   });
