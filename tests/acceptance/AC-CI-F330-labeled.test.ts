@@ -185,14 +185,14 @@ describe('AC-CI-F330 labeled 触发与隔离', () => {
     },
   );
 
-  it('DEC-344 / DEC-454①：Draft 不跑，main / 定时 / 手动仍用既有组与必需名', () => {
+  it('DEC-1519：Draft 不跑，push 保留原组，定时和手动按运行独立分组，必需名不变', () => {
     for (const id of ['changes', 'check', 'test-pg'])
       expect(enabled(id, context('labeled', 'queue-head', '', 'pull_request', true))).toBe(false);
     for (const event of ['push', 'schedule', 'workflow_dispatch']) {
       const ctx = context('', '', 'full', event);
       // 非 PR payload 没有 number；Actions 空属性以空串参与求值。
       Object.assign(ctx.github.event.pull_request, { number: '' });
-      expect(group(ctx)).toBe('ci-refs/heads/main');
+      expect(group(ctx)).toBe(event === 'push' ? 'ci-refs/heads/main' : `ci-run-${ctx.github.run_id}`);
       expect(checkNames(ctx)).toEqual(required);
       expect(enabled('changes', ctx)).toBe(true);
     }
