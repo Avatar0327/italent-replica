@@ -22,12 +22,14 @@ import {
 } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import { requirePermission } from '../../authorization.js';
-import type { CommandGuard } from '../../commands.js';
+import { holdFailClosed, type CommandGuard } from '../../commands.js';
+import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { requireAssessmentResubmitRight } from '../employment/assessment-access.js';
 import { employmentCreator } from '../employment/context.js';
 import { authorizeIntentionApproval } from '../employment/retirement-intention-access.js';
+import type { WholeGuard } from '../org-adjustment/whole-command.js';
 import type { ApproverEditRecord } from '../org-adjustment/transfer-access.js';
 import { isStageMentor, mentorSourcesOf } from '../idp/plan-mentor.js';
 import { registerObjectDefinition } from '../permission/catalog.js';
@@ -183,9 +185,10 @@ async function orgAdjustmentOwner(
   ctx: TenantContext,
   instance: { readonly businessId: string },
   mode: 'withdraw' | 'resubmit',
+  lock = true,
 ) {
   const { authorizeOwnerOf } = await import('../org-adjustment/submission.js');
-  await authorizeOwnerOf(tx, deps, ctx, instance.businessId, mode);
+  return authorizeOwnerOf(tx, deps, ctx, instance.businessId, mode, lock);
 }
 
 /**
@@ -219,15 +222,33 @@ export function resubmitGuard(
   ctx: TenantContext,
   instanceId: string,
   corrections: Readonly<Record<string, unknown>> = {},
-): CommandGuard {
+  whole = false,
+): WholeGuard & { checkAdjustmentRevision(): Promise<void> } {
+  let snapshotRevision: number | undefined;
+  let lockedRevision: number | undefined;
   return {
-    before: async (tx) => {
+    whole,
+    before: async (tx, lock = true) => {
       const instance = await loadInstance(tx, ctx.tenantId, instanceId);
       if (instance.businessType === 'probation_assessment')
         await requireAssessmentResubmitRight(tx, deps, ctx, instance.businessId, corrections);
       if (instance.businessType === 'retirement_intention')
         await authorizeIntentionApproval(tx, deps, ctx, instance.businessId, { fields: corrections });
-      if (instance.businessType === 'org_adjustment') await orgAdjustmentOwner(tx, deps, ctx, instance, 'resubmit');
+      if (instance.businessType === 'org_adjustment') {
+        if (!lock && !mayResubmit(instance.initiatorUserId, ctx.userId)) {
+          throw approvalError('FORBIDDEN', 'APPROVAL_NOT_INITIATOR', '只有原发起人可以重新提交');
+        }
+        const revision = await orgAdjustmentOwner(tx, deps, ctx, instance, 'resubmit', lock);
+        if (lock) lockedRevision = revision;
+        else snapshotRevision = revision;
+      }
+    },
+    checkAdjustmentRevision: async () => {
+      if (snapshotRevision !== undefined && snapshotRevision === lockedRevision) return;
+      const error = new AppError('REVISION_CONFLICT', '申请单已被修改，请刷新后重试');
+      // 已判完锁内权限且台账未命中。保留本次拒绝，避免失败回查时再次变化的字段权将 409 改成 403。
+      await holdFailClosed(error);
+      throw error;
     },
   };
 }
@@ -296,17 +317,20 @@ async function requireIdpOwnerRight(deps: TenantRouteDeps, ctx: TenantContext, t
   if (!covered) throw approvalError('FORBIDDEN', 'APPROVAL_SCOPE_DENIED', '该申请已不在您的数据范围内');
 }
 
+// 合同的事务内复核沿用 void；路由首判复用已读的业务类型，仅组织调整接快照。
+type ResubmitType<T> = T extends Tx ? never : 'org_adjustment';
+
 /**
  * DEC-113 / F3：重提只由原发起人进行，并按首次提交复核其当前权限——员工子集变更须仍持有自助申请按钮，且账号仍绑定
  * 异动本人（自助申请的范围就是本人）；发展计划按所有者当前的计划编辑权、按钮与 IDP 范围。任职申请经任职模块的“提交”重提，那里按任职权限校验，审批侧命令直接拒绝。
  */
-export async function requireResubmitRight(
+export async function requireResubmitRight<T extends Tx | undefined = undefined>(
   deps: TenantRouteDeps,
   ctx: TenantContext,
   instanceId: string,
   corrections: Readonly<Record<string, unknown>> = {},
-  transaction?: Tx,
-) {
+  transaction?: T,
+): Promise<void | ResubmitType<T>> {
   const read = async (tx: Tx) => ({
     instance: await loadInstance(tx, ctx.tenantId, instanceId),
     person: await personOfUser(tx, ctx.tenantId, ctx.userId),
@@ -315,6 +339,7 @@ export async function requireResubmitRight(
   if (!mayResubmit(instance.initiatorUserId, ctx.userId)) {
     throw approvalError('FORBIDDEN', 'APPROVAL_NOT_INITIATOR', '只有原发起人可以重新提交');
   }
+  if (!transaction && instance.businessType === 'org_adjustment') return instance.businessType as ResubmitType<T>;
   if (instance.businessType === 'idp') {
     const check = (tx: Tx) => requireIdpOwnerRight(deps, ctx, tx, instanceId);
     await (transaction ? check(transaction) : withTenant(deps.db, ctx.tenantId, check));
