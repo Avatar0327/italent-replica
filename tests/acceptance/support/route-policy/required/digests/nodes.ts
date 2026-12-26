@@ -3279,7 +3279,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/employment/import-command-result.ts#IMPORT_COMMAND_RESULTS': ['f4d20d14d293', '09429a14ba7d'],
   'apps/api/src/modules/employment/import-command-result.ts#registration': ['daa73b7f2661', '867fe9d8444c'],
   'apps/api/src/modules/employment/import-download.ts#columnPlan': ['f2d7a16a5a49', '73c4ae89fa62'],
-  'apps/api/src/modules/employment/import-download.ts#downloadImport': ['9d56c9d05fbf', '570f714b1abb'],
+  'apps/api/src/modules/employment/import-download.ts#downloadImport': ['e9b0b9e6f37c', '570f714b1abb'],
   'apps/api/src/modules/employment/import-download.ts#fieldReasons': ['58446869b171', '82583603a31b'],
   'apps/api/src/modules/employment/import-download.ts#generateFile': ['eb9a553e9661', '8ee874c32e16'],
   'apps/api/src/modules/employment/import-download.ts#headers': ['b6834fe2986d', 'e3b0c44298fc'],

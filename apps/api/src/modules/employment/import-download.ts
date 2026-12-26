@@ -181,15 +181,18 @@ async function generateFile(tx: Tx, bound: TenantRouteDeps, ctx: ImportViewer, i
   return { content, fileName };
 }
 
-export async function downloadImport(deps: TenantRouteDeps, actor: ImportViewer, id: string, op: FileOp) {
-  const { tenantId } = actor;
+export async function downloadImport(
+  deps: TenantRouteDeps,
+  actor: ImportViewer,
+  id: string,
+  op: FileOp,
+): Promise<Response> {
   const { content, fileName } = await withTenant(
     deps.db,
-    tenantId,
+    actor.tenantId,
     async (tx) => {
       const bound = tenantDepsInTransaction(deps, tx);
-      const ctx = { ...actor, authorize: bound.authorize };
-      return generateFile(tx, bound, ctx, id, op);
+      return generateFile(tx, bound, { ...actor, authorize: bound.authorize }, id, op);
     },
     { isolationLevel: 'repeatable read' },
   );
