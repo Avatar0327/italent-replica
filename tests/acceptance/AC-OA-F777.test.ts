@@ -26,7 +26,7 @@ const capacity = MODULE_OBJECTS.establishment.code;
 const { direct, edit } = PART_TIME_BUTTONS;
 const routes = ['submit', 'rebase', 'resubmit'] as const;
 type Route = (typeof routes)[number];
-type World = Pick<HeadWorld, 'tenant' | 'hr' | 'db' | 'authorize' | 'stored' | 'call'>;
+type World = Pick<HeadWorld, 'hr' | 'db' | 'authorize' | 'stored' | 'call'> & { tenant: { id: string } };
 const tenant = <T>(w: World, work: (tx: Tx) => Promise<T>) => withTenant(w.db, w.tenant.id, work);
 const pid = async (tx: Tx) => resultRows<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() pid`))[0]!.pid;
 const button = (req: AuthorizationRequest, name: string) => req.resource?.includes(`#${name}@`);
@@ -96,13 +96,14 @@ async function success(res: Response) {
   return text;
 }
 
-async function scene(route: Route) {
+async function scene(route: Route, withOrg = false) {
   const w = await ptCrudWorld(testDb().db, 'f777');
   const hrbp = await w.person('合成审批人', w.subject);
   const head = await w.person('合成负责人', w.subject);
   await w.setOrgRoles(w.subject, { hrbp: hrbp.employeeId, head: head.employeeId });
   await w.publishedProcess({ approvalType: 'org_adjustment', conditions: OA_CONDITIONS, nodes: oaNodes() });
   const id = await w.draft();
+  if (withOrg) await w.item(id, rename(w.a));
   const employeeId = w.employeeId;
   await w.added(id, { operation: 1, employeeId, departmentId: w.a });
   await w.added(id, { operation: 2, employeeId, partTimeRecordId: await w.record(w.b) });
@@ -158,20 +159,21 @@ async function refused(call: Call, expected = [403], before = state(call), respo
   return text;
 }
 
-it.each(routes)('%s 权限不变时首次与重放响应逐字一致', async (route) => {
-  const call = await scene(route);
+it.each(routes)('DEC-1495 %s 权限不变时首次与重放响应逐字一致', async (route) => {
+  const call = await scene(route, route === 'rebase');
   const first = await success(await call.send());
   expect(await success(await call.send())).toBe(first);
 });
 
-it.each(routes)('%s 首次和重放各用一个只读可重复读快照，无申请单行锁', async (route) => {
+it.each(routes)('DEC-1495 %s 首次和重放各用一个只读可重复读快照，无申请单行锁', async (route) => {
   const call = await scene(route);
   const load = service.loadAdjustment;
   const seen = new Map<Tx, { isolation: string; readonly: string; lock: boolean }>();
   vi.spyOn(service, 'loadAdjustment').mockImplementation(async (tx, tenantId, id, lock = false) => {
     const [settings] = resultRows<{ isolation: string; readonly: string }>(
       await tx.execute(sql`
-      SELECT current_setting('transaction_isolation') AS isolation, current_setting('transaction_read_only') AS readonly`),
+      SELECT current_setting('transaction_isolation') AS isolation,
+        current_setting('transaction_read_only') AS readonly`),
     );
     seen.set(tx, { ...settings!, lock: lock || !!seen.get(tx)?.lock });
     return load(tx, tenantId, id, lock);
@@ -189,7 +191,7 @@ it.each(routes)('%s 首次和重放各用一个只读可重复读快照，无申
   await send();
 });
 
-it.each(routes)('%s 拒绝仍写业务失败审计，缺键和坏键优先返回 400', async (route) => {
+it.each(routes)('DEC-1495 %s 拒绝仍写业务失败审计，缺键和坏键优先返回 400', async (route) => {
   const call = await scene(route);
   call.w.access.deniedButtons.add(edit);
   await refused(call);
@@ -203,14 +205,14 @@ it.each(routes)('%s 拒绝仍写业务失败审计，缺键和坏键优先返回
   for (const key of [null, 'bad key']) expect((await call.send(key)).status).toBe(400);
 });
 
-it('整单刷新在快照内也要求主对象 update，路由先判成功仍须复核', async () => {
+it('DEC-1495 整单刷新在快照内也要求主对象 update，路由先判成功仍须复核', async () => {
   const w = await transferWorld(testDb().db, 'f777-update');
   const { id } = await w.created();
   permissions(w, { allow: (r) => r.resource !== MAIN || r.action !== 'object.update' });
   await refused(await request(w, id, 'rebase'));
 });
 
-it('异内容和作废键按当前组织字段权复核，优先于台账冲突', async () => {
+it('DEC-1495 异内容和作废键按当前组织字段权复核，优先于台账冲突', async () => {
   const w = await transferWorld(testDb().db, 'f777-conflict');
   const { id } = await w.created();
   await w.item(id, rename(w.a));
@@ -258,7 +260,7 @@ async function move(w: PtCrudWorld, record: string, departmentId: string) {
   return (tx: Tx) => editPartTime(tx, ctx, record, { departmentId });
 }
 
-describe.skipIf(!process.env.TEST_DATABASE_URL)('PG 双连接', () => {
+describe.skipIf(!process.env.TEST_DATABASE_URL)('DEC-1491 PG 双连接', () => {
   it.each([false, true])('原兼职换部门，收 B、授编辑，目标 A=%s', async (toA) => {
     const w = await ptCrudWorld(testDb().db, 'f777-move');
     const id = await w.draft();
@@ -282,14 +284,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PG 双连接', () => {
     expect(gate.commits()).toBe(1);
   });
 
-  it.each(routes)('%s 兼职首行判完收直接新增、授编辑', async (route) => {
+  it.each(routes)('DEC-1495 %s 兼职首行判完收直接新增、授编辑', async (route) => {
     const call = await scene(route);
     const gate = toggleButtons(call.w);
     await refused(call);
     expect(gate.commits()).toBe(1);
   });
 
-  it.each(routes)('%s 重放收直接新增、授编辑，提交和刷新仅回执留行', async (route) => {
+  it.each(routes)('DEC-1495 %s 重放收直接新增、授编辑，提交和刷新仅回执留行', async (route) => {
     const call = await scene(route);
     await success(await call.send());
     if (route !== 'resubmit') await clearParts(call);

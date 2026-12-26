@@ -151,7 +151,7 @@ export const DIGESTS: Digests = {
     requireOfferOwnerRight: 'bf65fa2062d5',
     requireProcessButton: '782f172bb6ca',
     requireProcessView: '06663664d062',
-    requireResubmitRight: 'b40f94bd56fe',
+    requireResubmitRight: '7e0003e0e48e',
     requireWithdrawRight: 'b95cb7cf7782',
   },
   'apps/api/src/modules/approval/actions.ts': {
@@ -196,7 +196,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/approval/routes.ts': {
     detailViewOf: '31f421d8c4cd',
     fieldRights: '4ae7ecb6ac72',
-    registerInstanceRoutes: '42f2d6e8987e',
+    registerInstanceRoutes: 'b8738174734e',
     registerProcessLifecycleRoutes: '49b786c1786d',
     registerTaskRoutes: '2b411c550a18',
     respondAttachment: 'e9fa7cf40d32',
@@ -211,7 +211,7 @@ export const DIGESTS: Digests = {
     'route:GET /todos': 'fb1db58b7341',
     'route:GET /types': 'a86b96d10d99',
     'route:POST /exception-admins/handover': 'cff826218070',
-    'route:POST /instances/:id/resubmit': 'fe299bbefb97',
+    'route:POST /instances/:id/resubmit': '9ec64605cc65',
     'route:POST /presets/install': 'ac483250b9b8',
     'route:POST /processes': 'dbba10c155ac',
     'route:POST /processes/:id/publish': '00107af28b70',
@@ -1704,8 +1704,8 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/routes.ts': {
     OBJECT: 'b007f3f6067a',
-    authorizeStored: '2b7d029c4b38',
-    itemCommand: '65655a13570d',
+    authorizeStored: 'd69fc38713be',
+    itemCommand: 'ff9f20efcde4',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': 'ff98bd391e29',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id': '7b91e0bea590',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '2a63343ee85d',
@@ -1714,7 +1714,7 @@ export const DIGESTS: Digests = {
     'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': 'efd71fd9aacd',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': 'f575fa6e55d6',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'ba3dcef6fd55',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': 'b247af67311a',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': '5f48d041f53d',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
   },
@@ -3943,7 +3943,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '06879342edd3',
   'apps/api/src/modules/org-adjustment/routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/routes.ts#authorizeStored': '9acd0df6d5a6',
-  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': 'ae2a5b17b421',
+  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': 'bc36769df988',
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
     '68a6201da194',
   'apps/api/src/modules/org-adjustment/routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id':
@@ -3960,7 +3960,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
     '0e666cb01eac',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
-    '7983cd4c3247',
+    '3b66e3c35010',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/void':
     'b17c3833a45e',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':

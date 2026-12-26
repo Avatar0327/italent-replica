@@ -20,12 +20,18 @@ import {
 } from '@italent/domain';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
-import { runCommand } from '../../commands.js';
+import { runWholeCommand } from './whole-command.js';
+import { requireObjectWrite } from '../permission/object-write.js';
+import type { CommandResult } from '../../commands.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantEnv } from '../../tenant-context.js';
 import { parseBody, requireNew, revision, uuidParam } from '../job/context.js';
-import { getModuleViewableFields, getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
+import {
+  authorizeInTransaction,
+  getModuleViewableFields,
+  getModuleViewableFieldsInTransaction,
+} from '../permission/module-access.js';
 import type { FieldAccess } from '../approval/context.js';
 import { objectContext, button, trimModuleResponse, writeFields } from '../permission/module-route-access.js';
 import type { ScopeBusinessContext } from '../permission/module-contracts.js';
@@ -48,7 +54,7 @@ import { capIssues, foldHiddenError, foldHiddenRowIssues, trimIssues, trimError 
 import { hiddenAmong, hiddenEnvelopeIds, hiddenItemIds, hiddenTransferIds } from './hidden-rows.js';
 import { addItemSchema, assertEntryType, itemFieldCodes, patchItemSchema, toContent } from './item-validation.js';
 import { registerReadRoutes } from './read-routes.js';
-import { bumpRevision, loadItems, type ItemsResult, type OrgItem } from './items-store.js';
+import { CONTENT_KEYS, bumpRevision, loadItems, type ItemsResult, type OrgItem } from './items-store.js';
 import { addOrgItem, deleteOrgItem, patchOrgItem, type ItemWrite } from './org-items.js';
 import {
   checkAdjustment,
@@ -202,9 +208,16 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     let detailBasis: AuthorizedBasis = [];
     let partTime: PartTimeReceipt;
     return headCommand(c, deps, ctx, input, 200, {
-      before: async (tx) => {
-        const stored = await authorizeStored(tx, ctx, id, (subjectOrgId, rangeOrgIds) =>
-          authorizeOwnerAction(tx, deps, ctx, { subjectOrgId, rangeOrgIds, button: HEAD_BUTTONS.update }),
+      first: (tx) => authorizeSubmissionFields(tx, deps, ctx, orgScope),
+      before: async (tx, lock) => {
+        const stored = await authorizeStored(
+          tx,
+          ctx,
+          id,
+          (subjectOrgId, rangeOrgIds) =>
+            authorizeOwnerAction(tx, deps, ctx, { subjectOrgId, rangeOrgIds, button: HEAD_BUTTONS.update }),
+          undefined,
+          lock,
         );
         orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
         await authorizeTransferRows(tx, deps, ctx, stored);
@@ -462,8 +475,9 @@ async function authorizeStored(
   id: string,
   check: (subjectOrgId: string, rangeOrgIds: readonly string[]) => Promise<void>,
   next?: (stored: AdjustmentView) => readonly [string, readonly string[]],
+  lock = true,
 ): Promise<AdjustmentView> {
-  const stored = await loadAdjustment(tx, ctx.tenantId, id, true);
+  const stored = await loadAdjustment(tx, ctx.tenantId, id, lock);
   if (!stored) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
   // 现值的范围外与不存在同一错误（F-339 ③）；next 是请求里新给的值，不包
   const judge = (subjectOrgId: string, rangeOrgIds: readonly string[]) =>
@@ -476,7 +490,9 @@ async function authorizeStored(
 type HeadReceipt = AdjustmentView & { authorized?: AuthorizedBasis; partTime?: PartTimeReceipt };
 
 interface HeadCommand {
-  before(tx: Tx): Promise<unknown>;
+  before(tx: Tx, lock?: boolean): Promise<unknown>;
+  /** 仅提交：首次在 execute 才判的组织字段，快照未命中台账时同样要判。 */
+  first?(tx: Tx): Promise<unknown>;
   conflicted?(tx: Tx): Promise<unknown>;
   replayed?(tx: Tx, view: AdjustmentView, basis?: AuthorizedBasis, partTime?: PartTimeReceipt): Promise<void>;
   execute(tx: Tx, ctx: ScopeBusinessContext): Promise<HeadReceipt>;
@@ -494,12 +510,14 @@ async function headCommand(
   status: 200 | 201,
   command: HeadCommand,
 ) {
-  const result = await runCommand(deps.db, ctx, {
+  const result = await runWholeCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body },
     guard: {
-      before: async (tx) => {
-        await command.before(tx);
+      whole: !!command.first,
+      first: command.first,
+      before: async (tx, lock = true) => {
+        await command.before(tx, lock);
       },
       conflicted: async (tx) => {
         await command.conflicted?.(tx);
@@ -515,7 +533,9 @@ async function headCommand(
   });
   const { authorized: _authorized, partTime: _partTime, ...view } = result.body as HeadReceipt;
   c.header('ETag', `"${view.revision}"`);
-  return c.json(await trimModuleResponse(deps, ctx, OBJECT, view), result.status as 200 | 201);
+  const visible = await trimModuleResponse(deps, ctx, OBJECT, view);
+  if (command.first) return c.json(ordered(visible, HEAD_KEYS), result.status as 200);
+  return c.json(visible, result.status as 200 | 201);
 }
 
 type OrgIds = readonly (string | null | undefined)[];
@@ -591,12 +611,21 @@ async function itemCommand(
   body: unknown,
   command: ItemCommand,
 ) {
-  const result = await runCommand(deps.db, ctx, {
+  const result = await runWholeCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body },
     guard: {
-      before: async (tx) => {
-        const stored = await loadAdjustment(tx, ctx.tenantId, id, true);
+      whole: command.whole,
+      before: async (tx, lock = true) => {
+        // 整单刷新的 objectContext 在命令外，按钮由下方 authorizeItem 同步复核。
+        if (!lock) {
+          await requireObjectWrite(authorizeInTransaction(deps.authorize, tx), ctx, {
+            objectCode: OBJECT,
+            operation: 'update',
+            payload: {},
+          });
+        }
+        const stored = await loadAdjustment(tx, ctx.tenantId, id, lock);
         if (!stored) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         const items = await loadItems(tx, ctx.tenantId, id);
         const hidden = await hiddenAmong(tx, deps, ctx, items);
@@ -651,6 +680,16 @@ async function itemCommand(
       }
     },
   });
+  return itemResponse(c, deps, ctx, command, result);
+}
+
+async function itemResponse(
+  c: Context<TenantEnv>,
+  deps: TenantRouteDeps,
+  ctx: ScopeBusinessContext,
+  command: ItemCommand,
+  result: CommandResult,
+) {
   const { partTime, ...written } = result.body as ItemsResult & { partTime?: PartTimeReceipt };
   c.header('ETag', `"${written.revision}"`);
   if (command.partTimeId && partTime) {
@@ -659,7 +698,12 @@ async function itemCommand(
     const items = [{ ...projectPartTime(row, fields), baseRecordRevision }];
     return c.json({ ...written, items }, 200);
   }
-  return c.json(await trimItems(deps, ctx, written), result.status as 200 | 201);
+  const visible = await trimItems(deps, ctx, written);
+  if (command.whole) {
+    const { adjustmentId, revision, items } = visible;
+    return c.json({ adjustmentId, revision, items: items.map((row) => ordered(row, ITEM_KEYS)) }, result.status as 200);
+  }
+  return c.json(visible, result.status as 200 | 201);
 }
 
 /** 行的身份与基线列总是返回；内容列按 `orgItems.<字段>` 查看权，引用本单行的列随对应的组织列。 */
@@ -694,4 +738,35 @@ async function trimCheck<T extends { readonly errors: readonly object[] }>(
   const trimmed = trimIssues(folded, await getModuleViewableFields(deps, ctx, OBJECT));
   // 截断在折叠之后算：隐藏问题的条数不经 truncated 外露
   return { ...result, ...capIssues(trimmed) };
+}
+
+// jsonb 回读会重排键。提交和整单刷新按首次查询的列序输出，只处理已裁剪的字段。
+const HEAD_KEYS = [
+  'id',
+  'code',
+  'subject',
+  'effectiveDate',
+  'content',
+  'approvalSubjectOrgId',
+  'approvalStatus',
+  'executionStatus',
+  'createdBy',
+  'revision',
+  'adjustmentRange',
+];
+const ITEM_KEYS = [
+  'id',
+  'seq',
+  'adjustType',
+  'targetOrgId',
+  'baseVersionId',
+  'baseOrgRevision',
+  'cascadedFromItemId',
+  'isStaged',
+  ...CONTENT_KEYS,
+];
+
+function ordered(value: object, keys: readonly string[]) {
+  const entries = Object.entries(value);
+  return Object.fromEntries(entries.sort(([a], [b]) => keys.indexOf(a) - keys.indexOf(b)));
 }

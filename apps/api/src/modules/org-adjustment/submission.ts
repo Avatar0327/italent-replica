@@ -271,8 +271,9 @@ export async function authorizeOwnerOf(
   ctx: TenantContext,
   adjustmentId: string,
   mode: 'withdraw' | 'resubmit',
+  lock = true,
 ) {
-  const stored = await loadAdjustment(tx, ctx.tenantId, adjustmentId, true);
+  const stored = await loadAdjustment(tx, ctx.tenantId, adjustmentId, lock);
   if (!stored) throw new AppError('NOT_FOUND', NOT_FOUND);
   await (mode === 'withdraw' ? authorizeWithdrawal : authorizeSubmission)(tx, deps, ctx, stored);
 }
