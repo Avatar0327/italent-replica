@@ -326,3 +326,18 @@ it.each(routes)('DEC-1540 %s 删行后表单停用部门输入，原键报 400�
   const summary = await success(await w.call('GET', `/api/tenant/commands/${key}/result`));
   expect(summary).toMatchObject({ commandId: key, status: 'succeeded', httpStatus: 200 });
 });
+
+it('DEC-1539 a7 整单刷新缺首次组织行或范围字段也按申请不存在处理', async () => {
+  const w = await transferWorld(testDb().db, 'f773a-rebase-org');
+  const { id } = await w.draft(rename(w.a));
+  const call = await start(w, id, 'rebase');
+  await call.replay();
+  for (const path of ['{items}', '{items,0}', '{items,0,targetOrgId}', '{items,0,parentOrgId}']) {
+    await expectIncomplete(w, call, path);
+  }
+});
+
+it('DEC-1539 a7 重提缺首次审批实例标识按申请不存在处理', async () => {
+  const call = await transferCase('resubmit');
+  await expectIncomplete(call.w, call, '{instanceId}');
+});
