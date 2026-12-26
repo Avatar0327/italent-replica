@@ -41,16 +41,18 @@ export function useOfferAccess() {
   return { update, editable, ensure: p.ensure };
 }
 
-export function offerField(name: string) {
-  return { name, label: labels[name]!, control: control(name), access: { visible: true, editable: true } };
+/** deny：候选读取 403 时的整页拒权出口（a1 编辑传入，对齐新建的 CandidateSelect，F-735）。 */
+export function offerField(name: string, deny?: () => void) {
+  return { name, label: labels[name]!, control: control(name, deny), access: { visible: true, editable: true } };
 }
 
-function control(name: string) {
+function control(name: string, deny?: () => void) {
   if (name === 'hasProbation' || name === 'syncPendingEntry') {
     const options = Object.entries(readEnums.hasProbation!).map(([key, label]) => ({ value: key === 'true', label }));
     return <Radio.Group options={options} />;
   }
-  if (offerRefPaths[name]) return <RefSelect path={offerRefPaths[name]} ariaLabel={labels[name]} />;
+  const denied = deny && ((failure: string) => failure === 'forbidden' && deny());
+  if (offerRefPaths[name]) return <RefSelect path={offerRefPaths[name]} ariaLabel={labels[name]} onFailure={denied} />;
   if (/Months$|^salary|Base$/.test(name)) return <InputNumber min={0} />;
   return <Input type={name.endsWith('Date') ? 'date' : 'text'} />;
 }
@@ -146,6 +148,8 @@ export function useOfferEditor(refresh: () => void, notice?: ReactNode) {
     deny(command?: string) {
       if (live.current !== instance) return;
       refused.current = command;
+      // 作废本实例：迟到的回查成功不得经 close→reset 自行解除整页拒权（F-735 r1 P2-1），只能由用户刷新。
+      live.current = {};
       deny(true);
     },
     issue(command: string) {
@@ -257,7 +261,7 @@ function OfferEditor({ target, row, close, deny, issue, notice }: Props) {
   const leave = () => close(cmd.form.status === 'unknown', sent.current);
   if (!update || cmd.invalid || !names.length) return <PageState kind="forbidden" refresh={leave} />;
   if (sync) names.push('syncPendingEntry');
-  const fields = names.map(offerField);
+  const fields = names.map((name) => offerField(name, refuse));
   const send = async ({ command }: Sending) => {
     sent.current = command.id;
     issue(command.id);
