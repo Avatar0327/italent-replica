@@ -22,11 +22,13 @@ export async function readCandidates(api: Api, path: string) {
 
 type Value = string | null;
 type Props = { path: string; ariaLabel: string; deny(): void; value?: Value; onChange?(next: Value): void };
+// 再次点选当前已选项：值不变、不触发 onChange，单独通知（F-736 r1，部门核验据此作废缓存）。
+type Reselect = { onReselect?(): void };
 /**
  * 新建表单的候选下拉，显示与 RefSelect 一致（contracts 不改）。区别只在实际候选请求（含分页）返回 403 时
  * 走统一拒权出口，而不是局部报“读取失败”（F-650a2 P2-3(a)）；其余失败仍局部报错。
  */
-export function CandidateSelect({ path, ariaLabel, deny, value, onChange }: Props) {
+export function CandidateSelect({ path, ariaLabel, deny, value, onChange, onReselect }: Props & Reselect) {
   const api = useApiClient();
   const refused = useRef(deny);
   refused.current = deny;
@@ -56,6 +58,7 @@ export function CandidateSelect({ path, ariaLabel, deny, value, onChange }: Prop
       value={value ?? undefined}
       disabled={lock.disabled}
       onChange={lock.guard((next?: string) => onChange?.(next ?? null))}
+      onSelect={(next: string) => next === value && onReselect?.()}
       placeholder={m.choose}
       status={state.error ? 'error' : undefined}
       notFoundContent={state.error ? m.optionsError : m.empty}
