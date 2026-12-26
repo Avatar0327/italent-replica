@@ -1,5 +1,6 @@
 import { sql, withTenant, type Tx } from '@italent/db';
 import { recordOperationLog } from '../../audit/record.js';
+import { currentAuditRequest } from '../../audit/request-context.js';
 import { auditViewer } from '../../audit/visibility.js';
 import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
@@ -10,7 +11,7 @@ import { registered, requireImportBatch } from './import-access.js';
 import type { ImportViewer } from './import-authority.js';
 import { overwritePage } from './import-overwrites.js';
 import type { ImportFileColumn, ImportKindHandler, ImportSourceRow } from './import-kind.js';
-import { projectImportResults } from './import-projection.js';
+import { projectImportResults, REASON_DISCLOSURE } from './import-projection.js';
 import { importWorkbook } from './import-workbook.js';
 import { rowsOf } from './record-store.js';
 
@@ -32,32 +33,30 @@ const headers = {
   'error-file': ['结果与失败原因', '原文件行号'],
   'receipt-file': ['结果', '失败原因', '原文件行号', '目标编码', '覆盖字段名清单'],
 };
+const fieldReasons = new Set(['REF_NOT_FOUND', 'FIELD_WRITE_FORBIDDEN', 'IGNORED_ON_OVERWRITE']);
 const missing = () => new AppError('NOT_FOUND', '导入批次不存在');
 
 function write(sheet: StatSheet, row: number, cells: string[]) {
   cells.forEach((cell, i) => sheet.set(columnLetters(i + 1) + row, String(cell)));
 }
 
-async function columnPlan(tx: Tx, ctx: ImportViewer, columns: readonly ImportFileColumn[], rows: ImportSourceRow[]) {
+async function columnPlan(tx: Tx, ctx: ImportViewer, columns: readonly ImportFileColumn[], op: FileOp) {
   const titles = new Map(columns.map((c) => [c.letter, c.title]));
   const visible = new Set<string>();
   const rights = new Map<string, ReadonlySet<string> | undefined>();
+  // DEC-1537② 只按登记列定宽，原始行中的尾格不能改变布局。
+  let width = 0;
   for (const { letter, object, field } of columns) {
+    if (!/^[A-Z]{1,3}$/.test(letter)) continue;
+    const index = [...letter].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
+    width = Math.max(width, index);
     if (object === null && field === null) visible.add(letter);
     else if (object && field) {
       if (!rights.has(object)) rights.set(object, await getModuleViewableFieldsInTransaction(ctx, ctx, object, tx));
       if (rights.get(object)?.has(field)) visible.add(letter);
     }
   }
-  // 未登记列也保留位置。只从本次可返回的行推导宽度，避免暴露消失行的列。
-  let width = 0;
-  function include(letter: string) {
-    if (!/^[A-Z]{1,3}$/.test(letter)) return;
-    const index = [...letter].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
-    if (index <= 16384) width = Math.max(width, index);
-  }
-  titles.forEach((_, letter) => include(letter));
-  for (const row of rows) Object.keys(row.values).forEach(include);
+  if (width + headers[op].length > 16384) throw missing();
   const letters = Array.from({ length: width }, (_, i) => columnLetters(i + 1));
   return { letters, visible, headers: letters.map((letter) => titles.get(letter) ?? letter) };
 }
@@ -129,9 +128,15 @@ async function generateFile(tx: Tx, bound: TenantRouteDeps, ctx: ImportViewer, i
       if (!values || 'exit' in row) throw missing();
       return { ...row, values };
     });
-    const cols = await columnPlan(tx, ctx, columns(sheet), rows);
-    const text = (reason: string, column?: string | null) =>
-      column === null || (column !== undefined && cols.visible.has(column)) ? handler.reasonText(reason) : hidden;
+    const cols = await columnPlan(tx, ctx, columns(sheet), op);
+    // DEC-1537① 无列号时，本行和回滚归因按同一规则隐藏字段相关原因。
+    function text(reason: string, column?: string | null) {
+      if (column !== null && column !== undefined)
+        return cols.visible.has(column) ? handler.reasonText(reason) : hidden;
+      const rule = REASON_DISCLOSURE.get(reason);
+      if (rule === 'file' || rule === 'reference' || fieldReasons.has(reason)) return hidden;
+      return handler.reasonText(reason);
+    }
     const output = new StatSheet();
     sheets.set(sheet, output);
     write(output, 1, [...headers[op], ...cols.headers]);
@@ -159,18 +164,20 @@ async function generateFile(tx: Tx, bound: TenantRouteDeps, ctx: ImportViewer, i
   if (count !== items.length) throw missing();
   const content = importWorkbook(sheets);
   const fileName = source ? batch.fileName.replace(/\.[^./\\]+$/, '') + '.xlsx' : '导入' + labels[op] + '.xlsx';
-  await recordOperationLog(tx, {
-    tenantId,
-    actorUserId: ctx.userId,
-    behavior: 'export',
-    objectType: 'import',
-    objectId: id,
-    successCount: count,
-    failureCount: 0,
-    summary: `下载导入${labels[op]}（${count}行）`,
-    attachment: { fileName },
-    occurredAt: ctx.clock(),
-  });
+  if (currentAuditRequest()?.method !== 'HEAD') {
+    await recordOperationLog(tx, {
+      tenantId,
+      actorUserId: ctx.userId,
+      behavior: 'export',
+      objectType: 'import',
+      objectId: id,
+      successCount: count,
+      failureCount: 0,
+      summary: `下载导入${labels[op]}（${count}行）`,
+      attachment: { fileName },
+      occurredAt: ctx.clock(),
+    });
+  }
   return { content, fileName };
 }
 

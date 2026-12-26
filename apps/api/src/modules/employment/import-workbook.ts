@@ -19,7 +19,7 @@ function sheetName(name: string, used: Set<string>) {
       .replace(/[\uD800-\uDBFF]$/, '')
       .replace(/'+$/, '');
     const title = short + suffix;
-    if (used.has(title.toUpperCase())) continue;
+    if (title.toUpperCase() === 'HISTORY' || used.has(title.toUpperCase())) continue;
     used.add(title.toUpperCase());
     return title.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
   }

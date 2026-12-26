@@ -4977,6 +4977,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-download.ts#columnPlan': [
     'apps/api/src/modules/analytics/stat-xlsx.ts#columnLetters',
+    '#headers',
+    '#missing',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
   ],
   'apps/api/src/modules/employment/import-download.ts#downloadImport': [
@@ -4987,8 +4989,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-download.ts#generateFile': [
     'apps/api/src/audit/record.ts#recordOperationLog',
+    'apps/api/src/audit/request-context.ts#currentAuditRequest',
     'apps/api/src/modules/analytics/stat-xlsx.ts#StatSheet',
     '#columnPlan',
+    '#fieldReasons',
     '#headers',
     '#labels',
     '#loadFileBatch',
@@ -4997,6 +5001,7 @@ export const GRAPH: Graph = {
     '#results',
     '#write',
     'apps/api/src/modules/employment/import-projection.ts#projectImportResults',
+    'apps/api/src/modules/employment/import-reasons.ts#REASON_DISCLOSURE',
     'apps/api/src/modules/employment/import-workbook.ts#importWorkbook',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
