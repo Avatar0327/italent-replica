@@ -32,15 +32,16 @@ type RefProps = {
   nodes: PreviewNode[];
   value?: string;
   disabled?: boolean;
+  fallback?: string;
   onChange?: ChangeEventHandler<HTMLSelectElement>;
 };
-function RefSelect({ label, nodes, value, disabled, onChange }: RefProps) {
+function RefSelect({ label, nodes, value, disabled, onChange, fallback }: RefProps) {
   return (
     <select aria-label={label} value={value ?? ''} disabled={disabled} onChange={onChange}>
       <option value="" />
       {!!value && !nodes.some((n) => n.key === value) && (
         <option value={value} disabled>
-          {text.refGoneOption}
+          {fallback ?? text.refGoneOption}
         </option>
       )}
       {nodes.map((n) => (
@@ -63,11 +64,12 @@ export function refField(
   required = false,
   kept?: unknown,
   onChange?: RefProps['onChange'],
+  fallback?: string,
 ) {
   const validator = async (_: unknown, value: unknown) => {
     if (value && value !== kept && !nodes.some((n) => n.key === value)) throw new Error(text.refGone);
   };
-  const control = <RefSelect label={label} nodes={nodes} onChange={onChange} />;
+  const control = <RefSelect label={label} nodes={nodes} onChange={onChange} fallback={fallback} />;
   return { name, label, access, control, rules: [{ required }, { validator }] } satisfies FormField;
 }
 
@@ -143,7 +145,7 @@ export interface Props {
   roots: PreviewNode[];
   selected?: string;
   refresh(): void;
-  preview: { refresh(): void; loading: boolean; data: unknown; error?: unknown };
+  preview: { editRead: { current: number }; refresh(): void; loading: boolean; data: unknown; error?: unknown };
   list?: OrgItem[];
   hideStatus?: boolean; // 变更 / 停用弹窗打开时由弹窗显示命令状态
 }
@@ -159,6 +161,7 @@ export function CreateActions({ row, roots, selected, refresh, preview, hideStat
   const fields = [...createFields(nodes, pick, field), ...roles.fields, ...dateField(form, dateVisible)];
   const find = (key: unknown) => nodes.find((n) => n.key === key);
   const close = () => {
+    preview.editRead.current++;
     form.clear();
     open(undefined);
   };
@@ -171,6 +174,7 @@ export function CreateActions({ row, roots, selected, refresh, preview, hideStat
               key={key}
               disabled={form.locked || !nodes.length || (!list && key !== 'editor.create' && !find(selected))}
               onClick={() => {
+                preview.editRead.current++;
                 form.clear();
                 open(key);
               }}

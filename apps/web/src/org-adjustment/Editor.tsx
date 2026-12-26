@@ -3,7 +3,7 @@ import { useAdjustmentAccess } from './commands.js';
 import { useOrgCreate } from './org-create.js';
 import { PositionEditor, type Items } from './PositionItems.js';
 import { Button, Col, Row, Space, Table, Tree, type TreeDataNode } from 'antd';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { allColumns, outcomes, useRoleColumns } from './DetailSections.js';
 import { ChangeActions, useChangeActions } from './ChangeActions.js';
@@ -115,10 +115,12 @@ function useViews(id: string) {
   const position = visible && params.get('view') === 'position';
   const list = params.get('view') === 'org';
   const tree = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(detailPath(id) + '/preview');
-  // 编辑冲突时核对区已读取整张组织列表，直接共用该响应。
-  const [edited, setEdited] = useState<Items>();
-  const rows = useRemote<Items>(position || (list && !edited) ? detailPath(id) + '/items/' + params.get('view') : null);
-  const remote = list && edited ? { ...rows, data: edited } : rows;
+  // 仅当前分区可以复用核对区重读的整张列表，避免切换视图后串行。
+  const [edited, setEdited] = useState<Items & { section: string }>();
+  const view = params.get('view');
+  const matching = edited?.section === view ? edited : undefined;
+  const rows = useRemote<Items>((position || list) && !matching ? detailPath(id) + '/items/' + view : null);
+  const remote = matching ? { ...rows, data: matching } : rows;
   const switchView = (show: boolean, target = 'org') => {
     setEdited(undefined);
     if (show && params.get('view') !== target) remote.refresh();
@@ -127,13 +129,15 @@ function useViews(id: string) {
     else next.delete('view');
     setParams(next, { replace: true });
   };
+  const editRead = useRef(0);
   const preview = {
+    editRead,
     // 列表返回前无法排除暂存明细的目标。
     data: (list || position) && !remote.data ? undefined : tree.data,
     loading: remote.loading || tree.loading,
     error: remote.error ?? tree.error,
-    refresh(items?: OrgItem[]) {
-      setEdited(Array.isArray(items) ? { items } : undefined);
+    refresh(items?: OrgItem[], section = 'org') {
+      setEdited(Array.isArray(items) ? { items, section } : undefined);
       remote.refresh();
       tree.refresh();
     },
