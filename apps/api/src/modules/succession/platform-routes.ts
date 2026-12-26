@@ -7,7 +7,12 @@ import { defaultAuthorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import { defineTable } from '../../route-policy/index.js';
 import { none, platform, write } from '../../route-policy/presets.js';
-import { operatorOf, type PlatformEnv } from '../platform/context.js';
+import {
+  checkPlatformSession,
+  operatorOf,
+  type PlatformEnv,
+  type PlatformOperatorContext,
+} from '../platform/context.js';
 import { requireTenant } from '../platform/operations.js';
 import { dispatchCalcJobs, SUCCESSION_PRODUCERS } from './calc-jobs.js';
 import { recompilePopulations } from './config-write.js';
@@ -42,10 +47,19 @@ const input = z.strictObject({
     .optional(),
 });
 
+type Session = PlatformOperatorContext['platformSession'];
+
+export function platformGuard(userId: string, session: Session) {
+  const before = (tx: Tx) => recheckPlatform(tx, userId, session);
+  if (!session) return { before };
+  return { before, hold: (tx: Tx) => recheckPlatform(tx, userId, session, true) };
+}
+
 /** #199：首次执行、直接重放、失败回查共用此事务内的平台身份复核。角色在同一事务内恢复，不另开嵌套事务。 */
-export async function recheckPlatform(tx: Tx, userId: string) {
+export async function recheckPlatform(tx: Tx, userId: string, session?: Session, hold = false) {
   await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.platform}`));
   try {
+    if (session) return await checkPlatformSession(tx, session, hold ? [] : undefined);
     const [row] = rowsOf<{ active: boolean }>(
       await tx.execute(sql`SELECT true AS active FROM platform_operators p
       JOIN users u ON u.id = p.user_id WHERE p.user_id = ${userId}::uuid
@@ -59,7 +73,7 @@ export async function recheckPlatform(tx: Tx, userId: string) {
 const platformResults: ResultAdapter<ConfigView> = {
   object: 'population',
   async load(tx, _deps, ctx, ids) {
-    await recheckPlatform(tx, ctx.userId);
+    await recheckPlatform(tx, ctx.userId, (ctx as PlatformOperatorContext).platformSession);
     const views = await populationViews(tx, ctx.tenantId, ids);
     return { views, revisions: new Map(views.map((view) => [view.id, view.revision])) };
   },
@@ -87,7 +101,7 @@ export function registerSuccessionPlatformRoutes(router: Hono<PlatformEnv>, deps
     return c.json(
       await dispatchCalcJobs(
         deps,
-        { ...parsed.data, userId: operatorOf(c).userId, commandId: c.req.header('idempotency-key') },
+        { ...parsed.data, ...operatorOf(c), commandId: c.req.header('idempotency-key') },
         SUCCESSION_PRODUCERS,
       ),
     );
@@ -100,6 +114,7 @@ export function registerSuccessionPlatformRoutes(router: Hono<PlatformEnv>, deps
     const ctx = {
       tenantId: tenant.id,
       userId: operatorOf(c).userId,
+      platformSession: operatorOf(c).platformSession,
       timezone: tenant.timezone,
       now: deps.clock(),
       expectedRevision: 0,
@@ -110,7 +125,7 @@ export function registerSuccessionPlatformRoutes(router: Hono<PlatformEnv>, deps
       id: c.req.header('idempotency-key'),
       fingerprint: { path: PATH, body },
       guard: {
-        before: (tx) => recheckPlatform(tx, ctx.userId),
+        ...platformGuard(ctx.userId, ctx.platformSession),
         replayed: async (tx, replay) => {
           const result = replay.body as StoredResult;
           const loaded = await platformResults.load(tx, resultDeps, ctx, result.ids, { includeDeleted: false });

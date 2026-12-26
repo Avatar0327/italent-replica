@@ -93,6 +93,19 @@ export async function setTenantStatus(db: Db, change: TenantStatusChange, meta: 
     // NO KEY UPDATE 而非 UPDATE（B-01 §5.5.3，P2-1）：与成员写入的 FOR SHARE 互斥即可，
     // 不挡其他事务写引用租户的外键（审计、outbox 的 KEY SHARE），否则与持账号行锁的离职结算互等成环。
     const [before] = await ctx.tx.select().from(tenants).where(eq(tenants.id, change.tenantId)).for('no key update');
+    if (meta.recheck && before && (before.status === 'active') !== (change.status === 'active')) {
+      // 0262 的状态变更触发器会写全部有效成员的资格，租户行已锁定成员集合。
+      const members = await ctx.inTenant(change.tenantId, (tx) =>
+        tx
+          .select({ id: tenantMemberships.userId })
+          .from(tenantMemberships)
+          .where(eq(tenantMemberships.status, 'active')),
+      );
+      await meta.recheck(
+        ctx,
+        members.map((m) => m.id),
+      );
+    }
     const [row] = await ctx.tx
       .update(tenants)
       .set({ status: change.status, revision: change.expectedRevision + 1, updatedAt: sql`now()` })
@@ -196,6 +209,7 @@ export async function setUserStatus(
         for (const { id } of ordered) await ctx.inTenant(id, lockTenantAdmins);
       }
     }
+    if (meta.recheck) await lockPlatformChange(ctx, meta, change.userId, 'user');
     const [before] = await ctx.tx.select().from(users).where(eq(users.id, change.userId)).for('no key update');
     if (before && before.revision !== change.expectedRevision) {
       throw new RevisionConflictError('user', change.expectedRevision);
@@ -222,12 +236,13 @@ export async function setUserStatus(
             .for('share'),
         );
       }
+      if (meta.recheck) await meta.recheck(ctx, [change.userId]);
       for (const { id } of tenantsNow) await ctx.inTenant(id, (tx) => assertAdminRemains(tx, change.userId));
       if (membershipRevokeHook) {
         for (const tenant of tenantsNow)
           await runInTenant(ctx, tenant, change.userId, meta, 'user_disabled', membershipRevokeHook);
       }
-    }
+    } else if (meta.recheck) await meta.recheck(ctx, [change.userId]);
     const [row] = await ctx.tx
       .update(users)
       .set({ status: change.status, revision: change.expectedRevision + 1, updatedAt: sql`now()` })
@@ -322,7 +337,9 @@ export function grantMembershipIn(
   meta: PlatformCommandMeta,
   registration?: MembershipRegistration,
 ): Promise<TenantMembership> {
-  return applyMembershipChange(ctx, change, meta, 'active', registration);
+  // 开通已合锁全部管理员，不在新租户内重复调用平台准入。
+  const { actorUserId, commandId } = meta;
+  return applyMembershipChange(ctx, change, { actorUserId, commandId }, 'active', registration);
 }
 
 const lockTenantShare = (ctx: PlatformCommandContext, tenantId: string) =>
@@ -362,6 +379,33 @@ async function assertAdminRemains(tx: Tx, userId: string) {
   if (active.length === 1 && active[0]?.target) throw new LastTenantAdminError('必须保留至少一名租户管理员');
 }
 
+function accountIds(meta: PlatformCommandMeta, target: string) {
+  if (!meta.recheck || !meta.actorUserId) return [target];
+  return [...new Set([target.toLowerCase(), meta.actorUserId.toLowerCase()])].sort();
+}
+
+// users 与运营关系分别排序，目标一次取得所需强度；停用要等成员行锁齐后才合锁 state。
+async function lockPlatformChange(
+  ctx: PlatformCommandContext,
+  meta: PlatformCommandMeta,
+  userId: string,
+  kind: 'user' | 'operator',
+) {
+  const ids = accountIds(meta, userId);
+  const target = userId.toLowerCase();
+  for (const id of ids) {
+    const mode = kind === 'user' && id === target ? 'no key update' : 'share';
+    await ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, id)).for(mode);
+  }
+  if (kind === 'operator') {
+    for (const id of ids) {
+      const mode = id === target ? 'update' : 'share';
+      await ctx.tx.select().from(platformOperators).where(eq(platformOperators.userId, id)).for(mode);
+    }
+    await meta.recheck?.(ctx, [target]);
+  }
+}
+
 const lockUserShare = (ctx: PlatformCommandContext, userId: string) =>
   ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('share');
 
@@ -377,12 +421,16 @@ async function applyMembershipChange(
   // 锁序（B-01 §5.5.3）：租户行 FOR SHARE → users 行 → 状态行；成员触发器沿用同一顺序，入口先取齐，不在写入后才补锁。
   await lockTenantShare(ctx, change.tenantId);
   // 授予 / 重新激活与全局停用串行：先以 FOR SHARE 锁住 users 行（与停用的 NO KEY UPDATE 互斥，R1-T07 R5-2）。
-  if (status === 'active') await lockUserShare(ctx, change.userId);
+  const ids = accountIds(meta, change.userId);
+  if (status === 'active') {
+    for (const id of ids) await lockUserShare(ctx, id);
+  }
   // DEC-1469：无成员行时双方都先锁状态再插入，拿锁后只普通重读，不反向等成员行。
   const missing =
     status === 'active' &&
     change.expectedRevision === 0 &&
     !(await ctx.inTenant(change.tenantId, () => findMembership(ctx, change)));
+  if (missing && meta.recheck) await meta.recheck(ctx, [change.userId]);
   if (missing) await ctx.tx.execute(sql`SELECT auth_lock_accounts(ARRAY[${change.userId}::uuid])`);
   return ctx.inTenant(change.tenantId, async () => {
     // 撤销先经挂接点接管（不持成员行锁），最后才锁成员行改状态：持成员行锁期间不再等任何业务锁（R1-T07 R5-1）。
@@ -397,11 +445,12 @@ async function applyMembershipChange(
     // 撤销也在锁成员行之前取 users 锁：对已撤销成员再次撤销时，触发器不再先锁成员行、后等被重聘持有的账号
     if (status === 'revoked') {
       await lockTenantAdmins(ctx.tx);
-      await ctx.tx.execute(sql`SELECT tenant_lock_account(${change.userId}::uuid)`);
+      for (const id of ids) await ctx.tx.execute(sql`SELECT tenant_lock_account(${id}::uuid)`);
     }
     const before = missing ? current : await findMembership(ctx, change, true);
     assertMembershipRevision(before, change, status);
     if (status === 'revoked' && before?.status === 'active') await assertAdminRemains(ctx.tx, change.userId);
+    if (!missing && meta.recheck) await meta.recheck(ctx, [change.userId]);
     const after = before
       ? await updateMembership(ctx, before, status)
       : await insertMembership(ctx, change, registration);
@@ -624,6 +673,7 @@ async function changePlatformOperator(
 ): Promise<PlatformOperator> {
   const op = status === 'active' ? 'platform_operator.grant' : 'platform_operator.revoke';
   return runPlatformCommand(db, meta, op, change, async (ctx) => {
+    if (meta.recheck) await lockPlatformChange(ctx, meta, change.userId, 'operator');
     const [before] = await ctx.tx
       .select()
       .from(platformOperators)

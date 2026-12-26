@@ -46,6 +46,8 @@ export interface CommandResult {
  */
 export interface CommandGuard {
   before(tx: Tx): Promise<void>;
+  /** 使用租户台账的平台命令在执行后或披露前保护平台会话。 */
+  hold?(tx: Tx): Promise<void>;
   replayed?(tx: Tx, result: CommandResult): Promise<void>;
   /**
    * 命中台账但要报 409 之前调用（同键异内容 IDEMPOTENCY_CONFLICT、原命令已作废 COMMAND_VOIDED），入参是台账里的原结果
@@ -244,6 +246,7 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       if (replay) return replay;
       const result = await executeFailClosed(tx, command, failClosed);
       // DEC-1474：复核锁超时仍允许同键重提，取齐锁之后才进入回执阶段。
+      if (command.guard?.hold) await command.guard.hold(tx);
       if (ctx.session) await holdTenant(tx, ctx);
       startedLedgerWrite = true;
       await tx.insert(commandLedger).values({
@@ -358,7 +361,7 @@ export async function replayAfterFailure(
   error: unknown,
   guard?: CommandGuard,
 ): Promise<CommandResult> {
-  const replay = await withTenant(db, tenantId, (tx) => ledgerExit(tx, key, guard));
+  const replay = await withTenant(db, tenantId, (tx) => ledgerExit(tx, key, guard, true));
   if (!replay) throw error;
   return replay;
 }
@@ -367,11 +370,17 @@ export async function replayAfterFailure(
  * 返回台账结果的唯一出口：先按当前权限复核，再查台账，命中则复核结果可见性后才交出。新增任何回查分支都必须走这里，
  * 不得直接调用 findReplay 返回结果（DEC-385③：同类问题曾两次换出口重现）。
  */
-async function ledgerExit(tx: Tx, key: LedgerKey, guard?: CommandGuard): Promise<CommandResult | undefined> {
+async function ledgerExit(tx: Tx, key: LedgerKey, guard?: CommandGuard, afterFailure = false) {
   if (key.ctx?.session) await recheckTenant(tx, key.ctx);
   await guard?.before(tx);
   const replay = await findReplay(tx, key, guard);
-  if (replay) await guard?.replayed?.(tx, replay);
+  try {
+    if (replay) await guard?.replayed?.(tx, replay);
+  } catch (error) {
+    if (error instanceof AppError && guard?.hold) await guard.hold(tx);
+    throw error;
+  }
+  if ((replay || afterFailure) && guard?.hold) await guard.hold(tx);
   if (replay && key.ctx?.session) await holdTenant(tx, key.ctx);
   return replay;
 }
@@ -402,6 +411,7 @@ async function findReplay(
   const voided = voidedCommandHttpStatus(entry) !== undefined;
   if (conflict || voided) {
     await guard?.conflicted?.(tx, original, voided);
+    if (guard?.hold) await guard.hold(tx);
     if (ctx?.session) await holdTenant(tx, ctx);
   }
   if (conflict) throw new AppError('IDEMPOTENCY_CONFLICT', '同一命令 ID 已用于不同内容的请求');
