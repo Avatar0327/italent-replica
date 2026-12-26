@@ -646,6 +646,13 @@ export const DIGESTS: Digests = {
     IMPORT_COMMAND_RESULTS: 'f4d20d14d293',
     registration: 'daa73b7f2661',
   },
+  'apps/api/src/modules/employment/import-download.ts': {
+    columnPlan: 'f2d7a16a5a49',
+    downloadImport: 'e9b0b9e6f37c',
+    generateFile: 'eb9a553e9661',
+    loadFileBatch: '2eca0052ae5f',
+    overwriteNames: 'cbd6ba5d0e6c',
+  },
   'apps/api/src/modules/employment/import-overwrites.ts': {
     overwritePage: '9f5afdf59b67',
   },
@@ -656,8 +663,11 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/employment/import-routes.ts': {
     history: 'c0d627873a86',
     'route:GET /api/tenant/imports/batches': '32c2c9280d5f',
+    'route:GET /api/tenant/imports/batches/:id/error-file': '19a67ae677c2',
     'route:GET /api/tenant/imports/batches/:id/overwrites': 'edada9989369',
+    'route:GET /api/tenant/imports/batches/:id/receipt-file': 'cdfe1dcaad60',
     'route:GET /api/tenant/imports/batches/:id/rows': 'c0ad80a2b971',
+    'route:GET /api/tenant/imports/batches/:id/source-file': 'f2e94368e654',
     'route:POST /api/tenant/imports/batches/:id/execute': '13fe4dc5f6d7',
     'route:PUT /api/tenant/imports/batches/:id/decisions': '351e8bd23ff9',
   },
@@ -3193,14 +3203,25 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/import-access.ts#requireImportBatch': 'a40a908ba21b',
   'apps/api/src/modules/employment/import-command-result.ts#IMPORT_COMMAND_RESULTS': '09429a14ba7d',
   'apps/api/src/modules/employment/import-command-result.ts#registration': '867fe9d8444c',
+  'apps/api/src/modules/employment/import-download.ts#columnPlan': '73c4ae89fa62',
+  'apps/api/src/modules/employment/import-download.ts#downloadImport': '570f714b1abb',
+  'apps/api/src/modules/employment/import-download.ts#generateFile': '8ee874c32e16',
+  'apps/api/src/modules/employment/import-download.ts#loadFileBatch': 'af0578ebc814',
+  'apps/api/src/modules/employment/import-download.ts#overwriteNames': 'fbb02d7b78b0',
   'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': 'a16300653a5a',
   'apps/api/src/modules/employment/import-projection.ts#projectImportResults': '54e7aecd0ccb',
   'apps/api/src/modules/employment/import-projection.ts#projectRowResult': '9584610d42ae',
   'apps/api/src/modules/employment/import-routes.ts#history': 'b0f0590c617b',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': '329931267bee',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/error-file':
+    '6af952f73ab2',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/overwrites':
     'eafc1f08d6c4',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/receipt-file':
+    '6af952f73ab2',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': '2aa78339439e',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/source-file':
+    '6af952f73ab2',
   'apps/api/src/modules/employment/import-routes.ts#route:POST /api/tenant/imports/batches/:id/execute': 'e9a9417a2fcf',
   'apps/api/src/modules/employment/import-routes.ts#route:PUT /api/tenant/imports/batches/:id/decisions':
     'e9a9417a2fcf',

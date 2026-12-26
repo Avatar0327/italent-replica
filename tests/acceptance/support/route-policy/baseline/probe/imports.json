@@ -7,6 +7,24 @@
     "scopeQueries": [],
     "trace": []
   },
+  "GET /api/tenant/imports/batches/:id/error-file": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "not-found"
+    },
+    "invalidId": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
   "GET /api/tenant/imports/batches/:id/overwrites": {
     "all": {
       "code": "NOT_FOUND",
@@ -25,7 +43,43 @@
     "scopeQueries": [],
     "trace": []
   },
+  "GET /api/tenant/imports/batches/:id/receipt-file": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "not-found"
+    },
+    "invalidId": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
   "GET /api/tenant/imports/batches/:id/rows": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "not-found"
+    },
+    "invalidId": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "GET /api/tenant/imports/batches/:id/source-file": {
     "all": {
       "code": "NOT_FOUND",
       "error": "9ea95ece4f2b",

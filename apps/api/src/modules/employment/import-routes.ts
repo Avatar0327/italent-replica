@@ -14,6 +14,7 @@ import {
   publicStatus,
   type ExitImportHistoryItem,
 } from './exit-import-history.js';
+import { downloadImport } from './import-download.js';
 import { writeBatch } from './import-writes.js';
 import { registered, requireImportBatch } from './import-access.js';
 import { ImportAuthorities, type ImportViewer } from './import-authority.js';
@@ -96,6 +97,15 @@ export const registerImportRoutes: TenantRouteModule = (router, deps) => {
     const ctx = reader(c);
     return c.json(await withTenant(deps.db, ctx.tenantId, (tx) => history(tx, ctx, c)));
   });
+  router.get('/api/tenant/imports/batches/:id/error-file', (c) =>
+    downloadImport(deps, reader(c), c.req.param('id'), 'error-file'),
+  );
+  router.get('/api/tenant/imports/batches/:id/receipt-file', (c) =>
+    downloadImport(deps, reader(c), c.req.param('id'), 'receipt-file'),
+  );
+  router.get('/api/tenant/imports/batches/:id/source-file', (c) =>
+    downloadImport(deps, reader(c), c.req.param('id'), 'source-file'),
+  );
   router.get('/api/tenant/imports/batches/:id/rows', async (c) => {
     const ctx = reader(c);
     const id = c.req.param('id');
