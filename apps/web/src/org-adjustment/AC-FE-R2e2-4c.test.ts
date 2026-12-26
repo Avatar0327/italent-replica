@@ -20,8 +20,15 @@ vi.mock('../foundation/Permissions.js', async (original) => ({
   ...(await original<object>()),
   usePermissions: (object: string) => ({
     ensure,
-    snapshot: { objects: { [object]: { dataOperations: { create: true, update: true } } } },
-    can: () => true,
+    snapshot: {
+      objects: {
+        [object]: {
+          dataOperations: { create: object !== record || !readonly.has('create'), update: true },
+          editableFields: ['departmentId'],
+        },
+      },
+    },
+    can: (code: string) => object !== record || !readonly.has(code),
     field: (key: string) => ({ visible: !hidden.has(key), editable: !hidden.has(key) && !readonly.has(key) }),
   }),
 }));
@@ -34,6 +41,7 @@ const session = {
   timezone: 'Asia/Shanghai',
   source: 'server' as const,
 };
+const record = 'TenantBase.EmploymentRecord';
 const view = '明细调整（人员）';
 const org = '明细调整（组织）';
 const job = '明细调整（职位）';
@@ -343,6 +351,56 @@ it('A3 人员冲突先查详情再读行，确认后组织和职位内容更新�
     [collection + '/other/transfer-items/manual', 'DELETE', '7', {}],
   ]);
 });
+it('A3 DEC-1541 切分区后第 2 版冲突重读晚到，不覆盖第 3 版列表，目标消失仍可核对', async () => {
+  await open();
+  const start = reads.length;
+  const release = defer((url) => url === list);
+  status = 412;
+  await remove();
+  expect(reads.slice(start).filter((url) => url === detail || url === list)).toEqual([detail, list]);
+  expect(revision).toBe(2);
+  revision = 3;
+  const latest = { ...unknown, departmentName: '第三版部门' };
+  pending = (url) => (url === list ? Promise.resolve(Response.json({ items: [latest] })) : undefined);
+  await click(org);
+  expect(button('新建组织').disabled).toBe(true);
+  await click(view);
+  expect(row('manual')).toBeNull();
+  expect(row('hidden').textContent).toContain('第三版部门');
+  expect(button('删除', row('hidden')).disabled).toBe(true);
+  const beforeRelease = reads.length;
+  await release({ items: [original, { ...unknown, departmentName: '第二版部门' }] });
+  expect(row('hidden').textContent).toContain('第三版部门');
+  expect(row('manual')).toBeNull();
+  expect(reads.slice(beforeRelease).some((url) => url.startsWith(catalogPath))).toBe(false);
+  expect(button('删除', row('hidden')).disabled).toBe(true);
+  await click(job);
+  expect(button('新建职位').disabled).toBe(true);
+  await click(view);
+  const reread = reads.length;
+  await click('重读最新版本');
+  expect(reads.slice(reread).filter((url) => url === detail || url === list)).toEqual([detail, list]);
+  expect(row('manual')).toBeNull();
+  expect(button('删除', row('hidden')).disabled).toBe(true);
+  await click('已核对差异，继续编辑');
+  expect(button('删除', row('hidden')).disabled).toBe(false);
+  status = 200;
+  await remove('hidden');
+  expect(writes).toEqual([
+    [endpoint + '/manual', 'DELETE', '1', {}],
+    [endpoint + '/hidden', 'DELETE', '3', {}],
+  ]);
+});
+
+it.each(['create', 'Transfer.Hr', '两项都有'])('A4 DEC-1541 任职权限场景 %s，手工行可读，按权显示删除', async (key) => {
+  if (key !== '两项都有') readonly.add(key);
+  await open();
+  expect(row('manual').textContent).toContain('合成员工甲');
+  if (key === '两项都有') expect(button('删除', row('manual')).disabled).toBe(false);
+  else expect(button('删除', row('manual'))).toBeUndefined();
+  expect(writes).toEqual([]);
+});
+
 it('A4 没有可见字段时直达不展示不请求', async () => {
   ORG_ADJUSTMENT_SECTION_FIELDS.transferItems.forEach((k) => hidden.add(k));
   await open();
