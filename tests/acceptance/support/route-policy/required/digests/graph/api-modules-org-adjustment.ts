@@ -1471,8 +1471,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/part-time-items.ts#persistPartTime',
   ],
   'apps/api/src/modules/org-adjustment/part-time-rebase.ts#receipt': [
+    'apps/api/src/modules/org-adjustment/access.ts#ADJUSTMENT_NOT_FOUND',
+    'apps/api/src/modules/org-adjustment/hidden-rows.ts#ROW_NOT_FOUND',
     'apps/api/src/modules/org-adjustment/part-time-access.ts#completePartTimeSide',
-    '#missing',
   ],
   'apps/api/src/modules/org-adjustment/pause.ts#OrgAdjustmentPausedError': ['#OrgAdjustmentPausedError'],
   'apps/api/src/modules/org-adjustment/pause.ts#assertNotPausedByOrgAdjustment': [
@@ -1876,6 +1877,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#headCommand': [
+    'apps/api/src/modules/org-adjustment/access.ts#ADJUSTMENT_NOT_FOUND',
     'apps/api/src/modules/org-adjustment/access.ts#asAdjustmentMissing',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeHeadScopes',
     '#HEAD_KEYS',
@@ -1900,6 +1902,8 @@ export const GRAPH: Graph = {
     '#itemResponse',
     '#rowOrgs',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
+    'apps/api/src/modules/org-adjustment/submission.ts#readWhole',
+    'apps/api/src/modules/org-adjustment/submission.ts#rejudgeDetails',
     'apps/api/src/modules/org-adjustment/whole-command.ts#runWholeCommand',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
@@ -2060,6 +2064,7 @@ export const GRAPH: Graph = {
     '#rowOrgs',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows',
+    'apps/api/src/modules/org-adjustment/submission.ts#rebaseReceipt',
     'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate',
     'apps/api/src/modules/org-adjustment/transfer-rebase.ts#rebaseAllTransfers',
     'apps/api/src/modules/permission/module-route-access.ts#button',
@@ -2088,8 +2093,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionFields',
     'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionItemFields',
     'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionScope',
+    'apps/api/src/modules/org-adjustment/submission.ts#readWhole',
     'apps/api/src/modules/org-adjustment/submission.ts#submitAdjustment',
+    'apps/api/src/modules/org-adjustment/submission.ts#wholeReceipt',
     'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeTransferRows',
+    'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeTransfers',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
     'apps/api/src/modules/permission/module-route-access.ts#button',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
@@ -2274,6 +2282,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows': [
     'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
     '#authorizePositionAndEstablishmentRows',
+    '#wholeReceipt',
     'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeTransferRows',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeOwnerOf': [
@@ -2299,8 +2308,10 @@ export const GRAPH: Graph = {
     '#authorizeSubmissionRows',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionFields': [
+    'apps/api/src/modules/org-adjustment/judged-basis.ts#judgedWrite',
     '#authorizeStoredOrgFields',
     '#authorizeSubmissionItemFields',
+    'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',
     'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionItemFields': [
@@ -2313,6 +2324,7 @@ export const GRAPH: Graph = {
     '#authorizePositionAndEstablishmentRows',
     '#authorizeSubmissionFields',
     '#authorizeSubmissionScope',
+    '#wholeReceipt',
     'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeTransferRows',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionScope': [
@@ -2332,6 +2344,29 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/submission.ts#lockStored': [
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     '#NOT_FOUND',
+  ],
+  'apps/api/src/modules/org-adjustment/submission.ts#readWhole': [
+    'apps/api/src/modules/org-adjustment/access.ts#HEAD_BUTTONS',
+    '#NOT_FOUND',
+    '#basisCounts',
+    '#positionKeys',
+    '#rebaseOrgRows',
+    '#transferKeys',
+    'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
+  ],
+  'apps/api/src/modules/org-adjustment/submission.ts#rebaseReceipt': ['#rebaseOrgRows'],
+  'apps/api/src/modules/org-adjustment/submission.ts#rejudgeDetails': [
+    'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
+    'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeBases',
+    'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeTransfers',
+  ],
+  'apps/api/src/modules/org-adjustment/submission.ts#replayResubmit': [
+    'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
+    'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
+    '#NOT_FOUND',
+    '#readWhole',
+    '#rejudgeDetails',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#resubmit': [
     'apps/api/src/modules/org-adjustment/later-versions.ts#approverReadable',
@@ -2363,6 +2398,7 @@ export const GRAPH: Graph = {
     '#setStatus',
     'packages/domain/src/org-adjustment/status.ts#ORG_ADJUSTMENT_APPROVAL_STATUS',
   ],
+  'apps/api/src/modules/org-adjustment/submission.ts#wholeReceipt': ['#basisCounts'],
   'apps/api/src/modules/org-adjustment/submission.ts#withdrawAdjustment': [
     'apps/api/src/modules/approval/actions.ts#withdraw',
     'apps/api/src/modules/approval/store.ts#activeInstanceOf',
@@ -2482,6 +2518,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/access.ts#requireTransferSource',
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeApproverEdits': ['#transferGate'],
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeTransfers': ['#transferGate'],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': [
     'apps/api/src/modules/employment/context.ts#requireEmploymentWrite',
     '#INITIATOR',

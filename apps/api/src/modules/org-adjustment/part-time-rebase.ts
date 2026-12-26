@@ -5,7 +5,7 @@ import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { partTimeNotFound } from '../employment/part-time/read.js';
-import { authorizeItem } from './access.js';
+import { ADJUSTMENT_NOT_FOUND, authorizeItem } from './access.js';
 import { assertPartTimesVisible, ROW_NOT_FOUND } from './hidden-rows.js';
 import type { JudgedBasis } from './judged-basis.js';
 import { authorizePartTime, authorizeSide, completePartTimeSide } from './part-time-access.js';
@@ -81,6 +81,8 @@ export async function authorizePartTimeRows(
 }
 
 function receipt(ctx: TenantContext, { id, saved }: Replay, itemId?: string) {
+  // 仅整单的残缺依据按申请不存在处理。单行刷新保持原错误。
+  const missing = () => new AppError('NOT_FOUND', itemId ? ROW_NOT_FOUND : ADJUSTMENT_NOT_FOUND);
   if (!saved || saved.id !== id || !saved.effectiveDate || !saved.approvalSubjectOrgId) throw missing();
   if (!Array.isArray(saved.entries) || saved.entries.length !== saved.count) throw missing();
   if (itemId && saved.count !== 1) throw missing();
