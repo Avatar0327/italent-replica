@@ -14,20 +14,29 @@
 #   docs / full 一律 false：full 的 PGlite 分片本来就跑 F090b 全套，不重复；git diff 失败 / 改动为空按 true 处理，宁可多跑。
 set -euo pipefail
 
+# F-784：只复用下方的文件判定，空差异也允许。成功时以 NUL 分隔输出路径，非文档或 diff 失败返回非零。
+push_diff=false
+from='HEAD^1'
+to=HEAD
+if [ "${1:-}" = --push-diff ]; then
+  from=$2
+  to=$3
+  push_diff=true
+fi
 EVENT_NAME="${EVENT_NAME:-}"
 EVENT_ACTION="${EVENT_ACTION:-}"
 EVENT_LABEL="${EVENT_LABEL:-}"
 BASE_REF="${BASE_REF:-}"
 QUEUE_HEAD="${QUEUE_HEAD:-false}"
 
-if [ "$EVENT_NAME" != pull_request ]; then
+if [ "$push_diff" = false ] && [ "$EVENT_NAME" != pull_request ]; then
   echo "evidence_check=false"
   echo "mode=full"
   exit 0
 fi
 
 # DEC-694②：workflow 已隔离并跳过无关 labeled；脚本也保守返回 light，不能借已有标签或纯文档放行。
-if [ "$EVENT_ACTION" = labeled ] && [ "$EVENT_LABEL" != queue-head ]; then
+if [ "$push_diff" = false ] && [ "$EVENT_ACTION" = labeled ] && [ "$EVENT_LABEL" != queue-head ]; then
   echo "无关 labeled 事件：不报告完整或纯文档检查" >&2
   echo "evidence_check=false"
   echo "mode=light"
@@ -40,7 +49,7 @@ fi
 # 完整运行也只对 main 有意义，所以 queue-head 标签在非 main 目标上同样不生效。
 # 非 main 目标仍按改动判 evidence_check：快检只看本 PR 相对 base 的改动，不影响 mode。
 non_main=false
-if [ "$BASE_REF" != main ]; then
+if [ "$push_diff" = false ] && [ "$BASE_REF" != main ]; then
   echo "目标分支为 ${BASE_REF:-（空）}，不是 main：按轻量模式报告" >&2
   non_main=true
 fi
@@ -50,8 +59,8 @@ evidence_hit=false
 changed="$(mktemp)"
 trap 'rm -f "$changed"' EXIT
 # -z 避免中文路径被转义；--no-renames 让“代码改名为文档”时旧路径也算改动
-if git diff -z --name-only --no-renames 'HEAD^1' HEAD >"$changed"; then
-  tr '\0' '\n' <"$changed" >&2
+if git diff -z --name-only --no-renames "$from" "$to" >"$changed"; then
+  if [ "$push_diff" = false ]; then tr '\0' '\n' <"$changed" >&2; fi
   # 改动列表为空按非纯文档处理，宁可多跑
   if [ -s "$changed" ]; then
     docs_only=true
@@ -78,9 +87,16 @@ if git diff -z --name-only --no-renames 'HEAD^1' HEAD >"$changed"; then
     evidence_hit=true
   fi
 else
+  if [ "$push_diff" = true ]; then exit 1; fi
   # git 本身出错（如缺父提交）时按非纯文档处理，宁可多跑
   echo "::warning::git diff 失败，按非纯文档处理" >&2
   evidence_hit=true
+fi
+
+if [ "$push_diff" = true ]; then
+  [ ! -s "$changed" ] || [ "$docs_only" = true ] || exit 1
+  cat "$changed"
+  exit 0
 fi
 
 # 判定 mode；纯文档（只会出现在 main 目标）与 full 不需要快检

@@ -2,6 +2,7 @@ import {
   and,
   eq,
   orgAdjustmentOrgItems as orgs,
+  orgAdjustmentPartTimeItems as partTimes,
   orgAdjustmentPositionItems as table,
   orgAdjustmentTransferItems as transfers,
   type Tx,
@@ -53,7 +54,7 @@ type PositionRowData = typeof table.$inferSelect;
 
 /**
  * 搬职位前的执行期复核（DEC-1082②，P2-3）：定稿后仍可能有人入职到原部门并指向它、或本单调动行还引用它；
- * 搬走会让这些任职指向别的部门的职位，所以此时仍有则失败，与保存、提交时的引用检查是同一口径。
+ * DEC-1508：兼职在搬迁前执行，同单兼职仍引用原部门的职位时也不得搬走。
  */
 async function assertMoveHeld(tx: Tx, input: GroupInput, row: PositionRowData, baseOrgId: string | null) {
   const { tenantId, adjustment } = input;
@@ -69,6 +70,19 @@ async function assertMoveHeld(tx: Tx, input: GroupInput, row: PositionRowData, b
     )
     .limit(1);
   if (referenced) throw stillReferenced();
+  const [partTime] = await tx
+    .select({ id: partTimes.id })
+    .from(partTimes)
+    .where(
+      and(
+        eq(partTimes.tenantId, tenantId),
+        eq(partTimes.adjustmentId, adjustment.id),
+        eq(partTimes.positionId, row.targetPositionId!),
+        eq(partTimes.executionResult, 1),
+      ),
+    )
+    .limit(1);
+  if (partTime) throw stillReferenced();
   // 按“职位 + 原部门”做存在性查询，不分页读任职（分页上限 200，P2-3）
   const query = {
     tenantId,

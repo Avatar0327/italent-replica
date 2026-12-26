@@ -387,9 +387,14 @@ async function assertPartTimeRefs(
   const refs = [before, after].flatMap((row) => (row ? [row.departmentItemId, row.positionItemId] : []));
   if (!refs.some(Boolean)) return;
   const hidden = await hiddenEnvelopeIds(tx, deps, ctx, world.view.id);
+  if (refs.some((ref) => ref && hidden.has(ref))) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  assertPartTimeTargets(world, after);
+}
+
+/** 审批编辑的可见性随新旧候选分开判，不能从库里旧行推算。 */
+export function assertPartTimeTargets(world: ItemWorld, after: PartTimeItem | null) {
   const item = after?.departmentItemId ? world.items.find((entry) => entry.id === after.departmentItemId) : null;
   const position = !after?.positionItemId || world.positions.some((entry) => entry.id === after.positionItemId);
-  if (item === undefined || !position || refs.some((ref) => ref && hidden.has(ref)))
-    throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  if (item === undefined || !position) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
   if (item && item.adjustType !== 1) throw invalid('departmentItemId', '兼职部门只能引用本单新增的组织明细');
 }
