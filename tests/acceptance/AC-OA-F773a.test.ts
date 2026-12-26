@@ -1,0 +1,260 @@
+/** AC-OA-08 / 15 / 35 / 42，DEC-1539：改行后按原命令实际判过的依据复核现权。 */
+import { randomUUID } from 'node:crypto';
+import { sql } from '@italent/db';
+import { addDays, MODULE_OBJECTS, PART_TIME_BUTTONS } from '@italent/domain';
+import { useTestDb } from '@italent/testkit';
+import { expect, it } from 'vitest';
+import { applyPartTimeItem } from '../../apps/api/src/modules/org-adjustment/part-time-items.js';
+import { FORM_ID, transferWorld, type TransferWorld } from './AC-OA-11cb-support.js';
+import { estWorld, type EstWorld } from './AC-OA-11e-support.js';
+import { BASE, expectError, only } from './AC-OA-head-support.js';
+import { rename } from './AC-OA-items-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
+
+const testDb = useTestDb();
+const routes = ['submit', 'rebase', 'resubmit'] as const;
+type Route = (typeof routes)[number];
+const REASON = 'transferItems.reasonCode';
+const missing = { error: { code: 'NOT_FOUND', message: '组织调整申请不存在' } };
+
+async function success(res: Response, status = 200) {
+  expect(res.status, await res.clone().text()).toBe(status);
+  return (await res.json()) as Record<string, unknown>;
+}
+
+async function start(w: TransferWorld, id: string, route: Route) {
+  if (route === 'resubmit') {
+    await w.submitted(id);
+    await w.acted(id, w.hrbp, 'reject');
+  }
+  const instance = route === 'resubmit' ? await w.instance(id) : undefined;
+  const path = instance ? `/api/tenant/approval/instances/${instance.id}/resubmit` : `${BASE}/${id}/${route}`;
+  const ifMatch = instance?.revision ?? (await w.revisionOf(id));
+  const key = randomUUID();
+  const send = (idempotencyKey: string = key) => w.call('POST', path, { ifMatch, idempotencyKey, body: {} });
+  const first = await success(await send());
+  const edit = async () => {
+    if (route === 'submit') await success(await w.withdraw(id));
+    if (instance) await w.acted(id, w.hrbp, 'reject');
+  };
+  const state = async () => ({
+    head: await w.stored(id),
+    transfers: await w.transferRows(id),
+    audits: await w.audits(id),
+    version: await w.businessVersion(id),
+  });
+  const replay = async () => {
+    const before = await state();
+    const body = await success(await send());
+    expect(body).toEqual(instance ? await w.detail(instance.id) : first);
+    expect(await state()).toEqual(before);
+    return body;
+  };
+  const denied = async (status = 403) => {
+    const before = await state();
+    await expectError(await send(), status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND');
+    expect(await state()).toEqual(before);
+  };
+  return { key, send, first, edit, replay, denied };
+}
+
+async function transferCase(route: Route, dateSensitive = false) {
+  const w = await transferWorld(testDb().db, 'f773a-transfer');
+  const { id, effectiveDate } = await w.created(w.headBody({ adjustmentRange: [w.a, w.b] }));
+  if (dateSensitive) {
+    await w.inTenant((tx) =>
+      tx.execute(sql`INSERT INTO transfer_reasons(tenant_id,code,name,effective_date)
+        VALUES (${w.tenant.id},'lateral','合成原因',${effectiveDate})`),
+    );
+  }
+  const employee = await w.staff(w.a);
+  const body = w.transferBody(employee, { orgId: w.b }, { reasonCode: 'lateral' });
+  const itemId = (await w.transfer(id, body)).items[0]!.id;
+  return { w, id, effectiveDate, itemId, ...(await start(w, id, route)) };
+}
+
+it.each(routes)('a1 / a2 / a4 / a6 %s 清空调动原因后先保权重放，再收回原因写权', async (route) => {
+  const { w, id, itemId, edit, replay, denied } = await transferCase(route);
+  await edit();
+  await success(await w.patchTransfer(id, itemId, { reasonCode: null }));
+  await replay();
+  w.access.deniedFields.add(REASON);
+  await denied();
+});
+
+async function positionItem(w: EstWorld, body: object) {
+  const { id } = w.view;
+  const result = await success(
+    await w.call('POST', `${BASE}/${id}/position-items`, { ifMatch: await w.revisionOf(id), body }),
+    201,
+  );
+  return (result.items as { id: string }[])[0]!.id;
+}
+
+async function deletePosition(w: EstWorld, row: string) {
+  const { id } = w.view;
+  await success(await w.call('DELETE', `${BASE}/${id}/position-items/${row}`, { ifMatch: await w.revisionOf(id) }));
+}
+
+for (const route of ['rebase', 'resubmit'] as const) {
+  it.each(['职位', '编制'])(`a3 / a4 / a6 ${route} 删除%s行，收回对象写权`, async (section) => {
+    const w = await estWorld(testDb().db, 'f773a-objects');
+    const position = section === '职位';
+    if (!position) await w.capacity(w.a, 5);
+    const row = position
+      ? await positionItem(w, { adjustType: 1, name: '合成职位', orgId: w.a, postId: w.post.id })
+      : await w.estAdd({ operation: 2, orgId: w.a, delta: 1 });
+    const call = await start(w, w.view.id, route);
+    await call.edit();
+    if (position) await deletePosition(w, row);
+    else await success(await w.estSend('DELETE', `/${row}`));
+    await call.replay();
+    const op = position
+      ? `object.create@${MODULE_OBJECTS.jobPosition.code}`
+      : `object.update@${MODULE_OBJECTS.establishment.code}`;
+    w.access.deniedOps = new Set([op]);
+    await call.denied();
+  });
+
+  it(`a5c ${route} 改生效日和主体，首次原因只在原日期可用，随后收回原主体范围`, async () => {
+    const { w, id, effectiveDate, itemId, edit, replay, denied } = await transferCase(route, true);
+    await edit();
+    await success(await w.deleteTransfer(id, itemId));
+    const patch = { approvalSubjectOrgId: w.b, effectiveDate: addDays(effectiveDate, -1) };
+    await success(await w.patch(id, patch, await w.revisionOf(id)));
+    await replay();
+    w.access.main = only(w.b);
+    await denied(404);
+  });
+}
+
+it.each(['name', 'orgItems.name'])('a4 重提删组织行后收回 %s 写权', async (field) => {
+  const w = await transferWorld(testDb().db, 'f773a-org');
+  const { id, itemId } = await w.draft(rename(w.a));
+  const call = await start(w, id, 'resubmit');
+  await call.edit();
+  await success(await w.deleteItem(id, itemId));
+  await call.replay();
+  w.access.deniedFields.add(field);
+  await call.denied();
+});
+
+it('a4 重提删兼职行后收回直接新增按钮', async () => {
+  const w = await transferWorld(testDb().db, 'f773a-part');
+  const { id } = await w.created(w.headBody({ adjustmentRange: [w.a, w.b] }));
+  const employeeId = await w.staff(w.a);
+  // 片 5 前兼职写路由未开放，只有造行与删行走同一租户的写服务，整单和审批动作均走 HTTP。
+  const change = async (itemId: string | null) => {
+    const ctx = {
+      tenantId: w.tenant.id,
+      userId: w.hr.id,
+      timezone: w.tenant.timezone,
+      expectedRevision: await w.revisionOf(id),
+      commandId: randomUUID(),
+      now: w.clock(),
+    };
+    return w.inTenant((tx) =>
+      applyPartTimeItem(tx, w, ctx, {
+        id,
+        itemId,
+        operation: itemId ? 'delete' : 'add',
+        input: itemId ? {} : { operation: 1, employeeId, departmentId: w.b },
+      }),
+    );
+  };
+  const row = await change(null);
+  expect(row.status).toBe(201);
+  const call = await start(w, id, 'resubmit');
+  await call.edit();
+  expect((await change((row.body as { change: { after: { id: string } } }).change.after.id)).status).toBe(200);
+  await call.replay();
+  w.access.deniedButtons.add(PART_TIME_BUTTONS.direct);
+  await call.denied();
+});
+
+it.each([false, true])('a5 / a5b 删调动与复制职位行，正式来源换组织=%s，收回首次组织范围', async (move) => {
+  const w = await estWorld(testDb().db, 'f773a-anchor');
+  const { id } = w.view;
+  const source = await w.position(w.src, '合成来源职位');
+  const positionItemId = await positionItem(w, { adjustType: 4, sourcePositionId: source.id, orgId: w.b });
+  const body = w.transferBody(await w.staff(w.a), { orgId: w.b }, { positionItemId });
+  const transfer = (await w.transfer(id, body)).items[0]!.id;
+  const call = await start(w, id, 'rebase');
+  await success(await w.deleteTransfer(id, transfer));
+  await deletePosition(w, positionItemId);
+  if (move) await w.editPosition(source.id, { orgId: w.a });
+  await call.replay();
+  w.access.org = only(w.subject, w.a, w.b);
+  await call.denied(404);
+});
+
+it('a6 仅引用正式职位的手写调动行删去后，本单新增搬走职位的明细不影响原键', async () => {
+  const w = await estWorld(testDb().db, 'f773a-move');
+  const { id } = w.view;
+  const position = await w.position(w.b, '合成直接引用');
+  const body = w.transferBody(await w.staff(w.a), { orgId: w.b }, { positionId: position.id });
+  const transfer = (await w.transfer(id, body)).items[0]!.id;
+  const call = await start(w, id, 'rebase');
+  await success(await w.deleteTransfer(id, transfer));
+  await positionItem(w, { adjustType: 2, targetPositionId: position.id, orgId: w.a });
+  await call.replay();
+});
+
+it.each(routes)('a7 %s 台账缺依据、条数不符或串单均按申请不存在处理', async (route) => {
+  const { w, key, send } = await transferCase(route);
+  for (const path of [
+    '{transfers}',
+    '{transfers,rows,0}',
+    '{transfers,rows,0,adjustmentId}',
+    '{authorized}',
+    '{partTime}',
+  ]) {
+    const incomplete = randomUUID();
+    await w.inTenant((tx) =>
+      tx.execute(sql`INSERT INTO command_ledger (tenant_id,command_id,request_hash,response_status,response_body)
+        SELECT tenant_id,${incomplete},request_hash,response_status,response_body #- ${path}::text[]
+        FROM command_ledger WHERE command_id=${key}`),
+    );
+    const res = await send(incomplete);
+    expect([res.status, await res.json()], path).toEqual([404, missing]);
+  }
+});
+
+it.each(routes)('a8 %s 首次、重放和命令回查均不暴露首次授权依据', async (route) => {
+  const { w, key, first, replay } = await transferCase(route);
+  const summary = await success(await w.call('GET', `/api/tenant/commands/${key}/result`));
+  expect(summary).toEqual({
+    commandId: key,
+    status: 'succeeded',
+    commandType: expect.anything(),
+    businessType: expect.toSatisfy((v) => v === null || typeof v === 'string'),
+    businessId: expect.toSatisfy((v) => v === null || typeof v === 'string'),
+    revision: expect.toSatisfy((v) => v === null || typeof v === 'number'),
+    httpStatus: 200,
+    completedAt: expect.any(String),
+  });
+  for (const body of [first, await replay(), summary]) {
+    expect(JSON.stringify(body)).not.toMatch(
+      /"(transfers|authorized|partTime|anchors|writes|sourceOrg|positionRows)":/,
+    );
+  }
+  const [stored] = await w.inTenant(async (tx) =>
+    resultRows<{ body: unknown }>(
+      await tx.execute(sql`SELECT response_body AS body FROM command_ledger WHERE command_id=${key}`),
+    ),
+  );
+  expect(stored?.body).toMatchObject({ transfers: { rows: [expect.objectContaining({ reasonCode: 'lateral' })] } });
+});
+
+it('DEC-1539 停报对照：删行后停用表单的部门输入，不改授权，原键刷新仍应成功', async () => {
+  const { w, id, itemId, replay } = await transferCase('rebase');
+  await success(await w.deleteTransfer(id, itemId));
+  await replay();
+  await success(
+    await w.call('PUT', `/api/tenant/employment/transfers/forms/${FORM_ID}`, {
+      ifMatch: 0,
+      body: { name: '合成跨部门调动', group: 'transfer', fieldModes: { 'preset:departmentId': 'absent' } },
+    }),
+  );
+  await replay();
+});
