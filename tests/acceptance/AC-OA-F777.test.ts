@@ -393,3 +393,107 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('DEC-1491 PG 双连接', () => {
 async function clearParts({ w, id }: Call) {
   await tenant(w, (tx) => tx.execute(sql`DELETE FROM org_adjustment_part_time_items WHERE adjustment_id=${id}`));
 }
+
+async function rejectedPosition() {
+  const w = await estWorld(testDb().db, 'f777-revision');
+  const { id, revision: ifMatch } = w.view;
+  const target = await w.position(w.a, '合成原职位');
+  const body = { adjustType: 2, targetPositionId: target.id, name: '合成改名' };
+  const res = await w.call('POST', `${BASE}/${id}/position-items`, { body, ifMatch });
+  expect(res.status, await res.clone().text()).toBe(201);
+  await w.submitted(id);
+  await w.acted(id, w.hrbp, 'reject');
+  const instance = await w.instance(id);
+  const revision = (await w.stored(id))!.revision;
+  return { ...(await request(w, id, 'resubmit', instance)), w, instance, revision };
+}
+
+it('重提期间申请单未变，首次成功增版后同键重放返回原回执', async () => {
+  const call = await rejectedPosition();
+  const first = await success(await call.send());
+  expect(await call.w.stored(call.id)).toMatchObject({ revision: call.revision + 1, approval_status: 1 });
+  const written = await state(call);
+  expect(await success(await call.send())).toBe(first);
+  expect(await state(call)).toEqual(written);
+});
+
+describe.skipIf(!process.env.TEST_DATABASE_URL)('F-777 PG 双连接重提与并发重放', () => {
+  it('重提快照后互换字段写权并新增组织改名，命令判完组织后换回，申请单增版须拒绝', async () => {
+    const call = await rejectedPosition();
+    const { w, id, instance, revision } = call;
+    const checked: string[] = [];
+    let command: Tx | undefined;
+    let edited: Awaited<ReturnType<typeof state>> | undefined;
+    const gate = permissions(w, {
+      allow: (r, v) => {
+        if (r.resource !== MAIN || r.action !== 'object.update') return true;
+        return !r.fields?.includes(v === 1 ? 'positionItems.name' : 'orgItems.name');
+      },
+      after: async (tx, r, v) => {
+        if (r.resource !== MAIN || r.action !== 'object.update') return;
+        if (r.fields?.includes('positionItems.name')) checked.push(`职位${v}`);
+        if (tx === command && r.fields?.includes('orgItems.name')) {
+          checked.push(`组织${v}`);
+          await gate.change(tx);
+        }
+      },
+    });
+    const lock = locks.advisoryLockSharedPair;
+    vi.spyOn(locks, 'advisoryLockSharedPair').mockImplementationOnce(async (...args) => {
+      await lock(...args);
+      command = args[0];
+      await gate.change(command);
+      await w.item(id, rename(w.a));
+      edited = await state(call);
+    });
+    const res = await call.send();
+    expect(checked).toEqual(['职位0', '组织1', '职位2']);
+    expect(gate.commits()).toBe(2);
+    expect(edited).toMatchObject([
+      {
+        head: { revision: revision + 1, approval_status: 6 },
+        org: [{ target_org_id: w.a }],
+        positions: [{ name: '合成改名' }],
+        approvals: [{ id: instance.id, revision: instance.revision }],
+        receipt: null,
+      },
+    ]);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: { code: 'REVISION_CONFLICT', message: '申请单已被修改，请刷新后重试' } });
+    expect(await state(call)).toEqual(edited);
+  });
+
+  it('同键重提的赢家在快照后增版，败者仍拿到原回执', async () => {
+    const call = await rejectedPosition();
+    const lock = locks.advisoryLockSharedPair;
+    let winner: string | undefined;
+    vi.spyOn(locks, 'advisoryLockSharedPair').mockImplementationOnce(async (...args) => {
+      winner = await success(await call.send());
+      expect((await call.w.stored(call.id))!.revision).toBe(call.revision + 1);
+      return lock(...args);
+    });
+    expect(await success(await call.send())).toBe(winner);
+    expect((await call.w.audits(call.id)).filter((a) => a === 'org-adjustment.resubmit')).toHaveLength(1);
+  });
+
+  it.each(['submit', 'resubmit'] as const)('同键并发 %s 败者在赢家提交后须再判一次快照', async (route) => {
+    const call = await scene(route);
+    const lock = locks.advisoryLockSharedPair;
+    let written: ReturnType<typeof state> | undefined;
+    let gate: ReturnType<typeof toggleButtons> | undefined;
+    vi.spyOn(locks, 'advisoryLockSharedPair').mockImplementationOnce(async (...args) => {
+      await success(await call.send());
+      // 提交只留回执里的兼职依据，重提按当前行判。
+      if (route === 'submit') await clearParts(call);
+      written = state(call);
+      await written;
+      gate = toggleButtons(call.w);
+      return lock(...args);
+    });
+    const res = await call.send();
+    expect(written).toBeDefined();
+    await refused(call, [403], written, res);
+    expect(gate?.commits()).toBe(1);
+    expect((await call.w.audits(call.id)).filter((a) => a === `org-adjustment.${route}`)).toHaveLength(1);
+  });
+});
