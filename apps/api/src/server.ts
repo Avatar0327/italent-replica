@@ -15,6 +15,8 @@ import { HTTP_SERVER_OPTIONS } from './middleware.js';
 import { checkIdentityConfig, DEV_ENVS } from './identity-config.js';
 import { identityResolverFromEnv } from './identity.js';
 import { secretEnv } from './secret-env.js';
+import { ImportAuthorities } from './modules/employment/import-authority.js';
+import { ImportKindRegistry } from './modules/employment/import-kind.js';
 import { startEmploymentActivationScheduler } from './modules/employment/activation-scheduler.js';
 import { startAuditRetentionScheduler } from './audit/retention.js';
 import { startSuccessionScheduler } from './modules/succession/scheduler.js';
@@ -77,9 +79,12 @@ const opsMetrics = {
   ...(process.env.OPS_METRICS_DISK_PATH ? { diskPath: process.env.OPS_METRICS_DISK_PATH } : {}),
 };
 
+const imports = { kinds: new ImportKindRegistry(), authorities: new ImportAuthorities() };
+
 serve(
   {
     fetch: createApp({
+      imports,
       ...(handle ? { db: handle.db } : {}),
       identity,
       opsMetrics,
@@ -99,7 +104,7 @@ serve(
 // R1-T08 定时生效：按租户时区到期落地（DEC-056）；多实例同时运行由员工行锁去重，可用环境变量关闭或调整间隔。
 if (handle && process.env.EMPLOYMENT_ACTIVATION_SCHEDULER !== 'off') {
   const interval = Number(process.env.EMPLOYMENT_ACTIVATION_INTERVAL_MS || 300_000);
-  startEmploymentActivationScheduler(handle.db, { intervalMs: interval });
+  startEmploymentActivationScheduler(handle.db, { intervalMs: interval, imports: imports.kinds });
 }
 
 if (handle && process.env.CONTRACT_SCHEDULER !== 'off') startContractScheduler(handle.db);

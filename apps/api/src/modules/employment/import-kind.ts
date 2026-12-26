@@ -30,6 +30,8 @@ export interface ImportKindHandler {
   precheckUnit(context: ImportContext, unit: unknown): Promise<void>;
   writeUnit(context: ImportContext, unit: unknown): Promise<void>;
   authorize(context: ImportContext): Promise<boolean>;
+  // §8.1、DEC-1509：按现权返回可覆盖行，缺省全部拒绝。S1b / S2 的 writeUnit 在写入事务内再次判权。
+  canOverwrite?(tx: Tx, viewer: ImportReader, rows: readonly Row[]): Promise<readonly Pick<Row, 'sheet' | 'rowNo'>[]>;
   canReadTenantResults?(tx: Tx, viewer: ImportReader): Promise<boolean>;
   // DEC-1485：列全行目标、门禁来源和键域对象，不含仅供 DEC-1456 引用解析的对象。
   readObjects?: readonly ImportObject[];

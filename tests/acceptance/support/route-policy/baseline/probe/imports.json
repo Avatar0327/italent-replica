@@ -42,5 +42,41 @@
     },
     "scopeQueries": [],
     "trace": []
+  },
+  "POST /api/tenant/imports/batches/:id/execute": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "not-found"
+    },
+    "invalidId": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "scopeQueries": [],
+    "trace": []
+  },
+  "PUT /api/tenant/imports/batches/:id/decisions": {
+    "all": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "fieldQueries": [],
+    "gap": {
+      "reason": "not-found"
+    },
+    "invalidId": {
+      "code": "NOT_FOUND",
+      "error": "9ea95ece4f2b",
+      "status": 404
+    },
+    "scopeQueries": [],
+    "trace": []
   }
 }

@@ -1947,6 +1947,13 @@
       "when": 1798096865907,
       "tag": "0277_b01_s1c3a_tenant_write",
       "breakpoints": true
+    },
+    {
+      "idx": 278,
+      "version": "7",
+      "when": 1798227884089,
+      "tag": "0278_f787_member_lock",
+      "breakpoints": true
     }
   ]
 }
