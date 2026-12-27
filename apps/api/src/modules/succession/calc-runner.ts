@@ -192,10 +192,19 @@ export async function runCalcPageWith(
   handlers: readonly CalcHandler[],
   now: Date,
   progress?: { advanced: boolean },
+  hold?: (tx: Tx) => Promise<void>,
 ): Promise<CalcRun['status']> {
+  let pageFinished = false;
+  const pageTransaction = (work: (tx: Tx) => Promise<CalcRun['status']>) =>
+    withTenant(db, tenant, async (tx) => {
+      const status = await work(tx);
+      pageFinished = true;
+      if (hold) await hold(tx);
+      return status;
+    });
   let observed: CalcRun | undefined;
   try {
-    return await withTenant(db, tenant, async (tx) => {
+    return await pageTransaction(async (tx) => {
       const run = await locked(tx, tenant, id);
       if (run.status !== 'pending' && run.status !== 'running') return run.status;
       if (progress) progress.advanced = true;
@@ -205,9 +214,10 @@ export async function runCalcPageWith(
       return (await executePage(tx, run, handler, now)).status;
     });
   } catch (error) {
+    if (hold && pageFinished && error instanceof AppError) throw error;
     if (!observed) throw error;
     const previous = observed;
-    return withTenant(db, tenant, async (tx) => {
+    return pageTransaction(async (tx) => {
       const run = await locked(tx, tenant, id);
       if (run.revision !== previous.revision) {
         // DEC-1466 / F-767：提交确认丢失后无法判定归属，保留原计数。

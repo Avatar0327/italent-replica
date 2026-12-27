@@ -24,7 +24,7 @@ import { AppError } from '../../errors.js';
 import type { IdentityResolver } from '../../identity.js';
 import { etag, ifMatch, parseBody } from '../permission/http.js';
 import { LICENSE_TYPE } from '../permission/licenses.js';
-import { operatorOf, platformContext, type PlatformEnv } from './context.js';
+import { operatorOf, platformMeta, platformContext, type PlatformEnv } from './context.js';
 import {
   backfillSeeds,
   backfillStandardProfiles,
@@ -88,7 +88,7 @@ function meta(c: Context<PlatformEnv>): PlatformCommandMeta {
   const commandId = c.req.header('idempotency-key');
   if (commandId === undefined) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
   if (!COMMAND_ID.test(commandId)) throw new AppError('VALIDATION_FAILED', 'Idempotency-Key 格式不合法');
-  return { actorUserId: operatorOf(c).userId, commandId };
+  return platformMeta(operatorOf(c), commandId);
 }
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

@@ -151,7 +151,7 @@ export const DIGESTS: Digests = {
     requireOfferOwnerRight: 'bf65fa2062d5',
     requireProcessButton: '782f172bb6ca',
     requireProcessView: '06663664d062',
-    requireResubmitRight: 'b40f94bd56fe',
+    requireResubmitRight: '7e0003e0e48e',
     requireWithdrawRight: 'b95cb7cf7782',
   },
   'apps/api/src/modules/approval/actions.ts': {
@@ -196,7 +196,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/approval/routes.ts': {
     detailViewOf: '31f421d8c4cd',
     fieldRights: '4ae7ecb6ac72',
-    registerInstanceRoutes: '42f2d6e8987e',
+    registerInstanceRoutes: 'd23759708201',
     registerProcessLifecycleRoutes: '49b786c1786d',
     registerTaskRoutes: '2b411c550a18',
     respondAttachment: 'e9fa7cf40d32',
@@ -211,7 +211,7 @@ export const DIGESTS: Digests = {
     'route:GET /todos': 'fb1db58b7341',
     'route:GET /types': 'a86b96d10d99',
     'route:POST /exception-admins/handover': 'cff826218070',
-    'route:POST /instances/:id/resubmit': 'fe299bbefb97',
+    'route:POST /instances/:id/resubmit': 'be7c28435b47',
     'route:POST /presets/install': 'ac483250b9b8',
     'route:POST /processes': 'dbba10c155ac',
     'route:POST /processes/:id/publish': '00107af28b70',
@@ -646,6 +646,13 @@ export const DIGESTS: Digests = {
     IMPORT_COMMAND_RESULTS: 'f4d20d14d293',
     registration: 'daa73b7f2661',
   },
+  'apps/api/src/modules/employment/import-download.ts': {
+    columnPlan: 'f2d7a16a5a49',
+    downloadImport: 'e9b0b9e6f37c',
+    generateFile: 'eb9a553e9661',
+    loadFileBatch: '2eca0052ae5f',
+    overwriteNames: 'cbd6ba5d0e6c',
+  },
   'apps/api/src/modules/employment/import-overwrites.ts': {
     overwritePage: '9f5afdf59b67',
   },
@@ -656,8 +663,11 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/employment/import-routes.ts': {
     history: 'c0d627873a86',
     'route:GET /api/tenant/imports/batches': '32c2c9280d5f',
+    'route:GET /api/tenant/imports/batches/:id/error-file': '19a67ae677c2',
     'route:GET /api/tenant/imports/batches/:id/overwrites': 'edada9989369',
+    'route:GET /api/tenant/imports/batches/:id/receipt-file': 'cdfe1dcaad60',
     'route:GET /api/tenant/imports/batches/:id/rows': 'c0ad80a2b971',
+    'route:GET /api/tenant/imports/batches/:id/source-file': 'f2e94368e654',
     'route:POST /api/tenant/imports/batches/:id/execute': '13fe4dc5f6d7',
     'route:PUT /api/tenant/imports/batches/:id/decisions': '351e8bd23ff9',
   },
@@ -1714,8 +1724,8 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/routes.ts': {
     OBJECT: 'b007f3f6067a',
-    authorizeStored: '2b7d029c4b38',
-    itemCommand: '65655a13570d',
+    authorizeStored: 'd69fc38713be',
+    itemCommand: 'ff9f20efcde4',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': 'ff98bd391e29',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id': '7b91e0bea590',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '2a63343ee85d',
@@ -1724,7 +1734,7 @@ export const DIGESTS: Digests = {
     'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': 'efd71fd9aacd',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': 'f575fa6e55d6',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'ba3dcef6fd55',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': 'b247af67311a',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': '5f48d041f53d',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
   },
@@ -1863,7 +1873,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/permission/user-routes.ts': {
     CAPABILITY: 'd88cc26e2f8a',
-    lifecycleRequest: '9deb8aac7f8a',
+    lifecycleRequest: 'e1a530e99a75',
     'route:GET /api/tenant/permission/users': '83974bc4091e',
     'route:GET /api/tenant/permission/users/:userId': 'd12d02754aae',
     'route:POST /api/tenant/permission/users': '76c0e18799c0',
@@ -2871,7 +2881,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/approval/queries.ts#listTodos': '80471183b41a',
   'apps/api/src/modules/approval/routes.ts#detailViewOf': '52a28d530ce2',
   'apps/api/src/modules/approval/routes.ts#fieldRights': 'cd83039b7197',
-  'apps/api/src/modules/approval/routes.ts#registerInstanceRoutes': 'e9958472eb5c',
+  'apps/api/src/modules/approval/routes.ts#registerInstanceRoutes': 'b59195247054',
   'apps/api/src/modules/approval/routes.ts#registerProcessLifecycleRoutes': 'd1881cbcbefe',
   'apps/api/src/modules/approval/routes.ts#registerTaskRoutes': 'e5e4d6d483ce',
   'apps/api/src/modules/approval/routes.ts#respondAttachment': '6c0e2148e649',
@@ -2886,7 +2896,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/approval/routes.ts#route:GET /todos': '4b6cd3e30786',
   'apps/api/src/modules/approval/routes.ts#route:GET /types': '39dc17a836a1',
   'apps/api/src/modules/approval/routes.ts#route:POST /exception-admins/handover': '24c028158e9d',
-  'apps/api/src/modules/approval/routes.ts#route:POST /instances/:id/resubmit': 'f84baee99cb0',
+  'apps/api/src/modules/approval/routes.ts#route:POST /instances/:id/resubmit': '2a759e2bf5bf',
   'apps/api/src/modules/approval/routes.ts#route:POST /presets/install': '19f71c905283',
   'apps/api/src/modules/approval/routes.ts#route:POST /processes': '1e4a2abda67e',
   'apps/api/src/modules/approval/routes.ts#route:POST /processes/:id/publish': '470ce5b2cec6',
@@ -3193,14 +3203,25 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/employment/import-access.ts#requireImportBatch': 'a40a908ba21b',
   'apps/api/src/modules/employment/import-command-result.ts#IMPORT_COMMAND_RESULTS': '09429a14ba7d',
   'apps/api/src/modules/employment/import-command-result.ts#registration': '867fe9d8444c',
+  'apps/api/src/modules/employment/import-download.ts#columnPlan': '73c4ae89fa62',
+  'apps/api/src/modules/employment/import-download.ts#downloadImport': '570f714b1abb',
+  'apps/api/src/modules/employment/import-download.ts#generateFile': '8ee874c32e16',
+  'apps/api/src/modules/employment/import-download.ts#loadFileBatch': 'af0578ebc814',
+  'apps/api/src/modules/employment/import-download.ts#overwriteNames': 'fbb02d7b78b0',
   'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': 'a16300653a5a',
   'apps/api/src/modules/employment/import-projection.ts#projectImportResults': '54e7aecd0ccb',
   'apps/api/src/modules/employment/import-projection.ts#projectRowResult': '9584610d42ae',
   'apps/api/src/modules/employment/import-routes.ts#history': 'b0f0590c617b',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': '329931267bee',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/error-file':
+    '6af952f73ab2',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/overwrites':
     'eafc1f08d6c4',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/receipt-file':
+    '6af952f73ab2',
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': '2aa78339439e',
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/source-file':
+    '6af952f73ab2',
   'apps/api/src/modules/employment/import-routes.ts#route:POST /api/tenant/imports/batches/:id/execute': 'e9a9417a2fcf',
   'apps/api/src/modules/employment/import-routes.ts#route:PUT /api/tenant/imports/batches/:id/decisions':
     'e9a9417a2fcf',
@@ -3960,7 +3981,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '06879342edd3',
   'apps/api/src/modules/org-adjustment/routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/routes.ts#authorizeStored': '9acd0df6d5a6',
-  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': 'ae2a5b17b421',
+  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': 'bc36769df988',
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
     '68a6201da194',
   'apps/api/src/modules/org-adjustment/routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id':
@@ -3977,7 +3998,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
     '0e666cb01eac',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
-    '7983cd4c3247',
+    '3b66e3c35010',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/void':
     'b17c3833a45e',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':
@@ -4098,7 +4119,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'eb81822d3f87',
   'apps/api/src/modules/permission/scope-resolver.ts#personnelCreationScope': 'f265096ec1b2',
   'apps/api/src/modules/permission/user-routes.ts#CAPABILITY': 'e3b0c44298fc',
-  'apps/api/src/modules/permission/user-routes.ts#lifecycleRequest': '9c5c8f50d1c3',
+  'apps/api/src/modules/permission/user-routes.ts#lifecycleRequest': 'b75d8fd24882',
   'apps/api/src/modules/permission/user-routes.ts#route:GET /api/tenant/permission/users': 'a92502bd7c37',
   'apps/api/src/modules/permission/user-routes.ts#route:GET /api/tenant/permission/users/:userId': 'fc3b7fdf1471',
   'apps/api/src/modules/permission/user-routes.ts#route:POST /api/tenant/permission/users': '11be7368f104',

@@ -12,6 +12,8 @@ import { listPersonAccess } from './person-list-projection.js';
  * 只由平台运营层执行。返回只含本租户成员关系，不提及该账号是否属于其他租户。
  */
 import { grantMembership, revokeMembership, type TenantMembership, USER_TYPES, withTenant } from '@italent/db';
+import { APP_ROLE, sql, type PlatformCommandMeta } from '@italent/db';
+import { holdTenant, recheckTenant, rows } from '../auth/session-resolver.js';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 import { AppError } from '../../errors.js';
@@ -111,11 +113,10 @@ export function registerUserRoutes(router: Hono<TenantEnv>, deps: TenantRouteDep
 
 function registerLifecycleRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps): void {
   router.post(`${BASE}/:userId/status`, async (c) => {
-    const { ctx, userId, expectedRevision, commandId } = await lifecycleRequest(c, deps);
+    const { ctx, userId, expectedRevision, meta } = await lifecycleRequest(c, deps);
     const { status } = await parseBody(c, statusBody);
     if (status === 'disabled' && userId === ctx.userId) throw selfConflict('CANNOT_DISABLE_SELF', '不能停用自己');
     const change = { tenantId: ctx.tenantId, userId, expectedRevision };
-    const meta = { actorUserId: ctx.userId, commandId };
     const membership =
       status === 'disabled'
         ? await revokeMembership(deps.db, change, meta)
@@ -123,10 +124,10 @@ function registerLifecycleRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps)
     return receipt(c, membership);
   });
   router.post(`${BASE}/:userId/remove`, async (c) => {
-    const { ctx, userId, expectedRevision, commandId } = await lifecycleRequest(c, deps);
+    const { ctx, userId, expectedRevision, meta } = await lifecycleRequest(c, deps);
     if (userId === ctx.userId) throw selfConflict('CANNOT_REMOVE_SELF', '不能把自己移出租户');
     const change = { tenantId: ctx.tenantId, userId, expectedRevision };
-    return receipt(c, await revokeMembership(deps.db, change, { actorUserId: ctx.userId, commandId }));
+    return receipt(c, await revokeMembership(deps.db, change, meta));
   });
 }
 
@@ -150,7 +151,30 @@ async function lifecycleRequest(c: RouteContext, deps: TenantRouteDeps) {
   const expectedRevision = ifMatch(c);
   const commandId = platformCommandId(c, ctx);
   await currentUser(deps, ctx, userId);
-  return { ctx, userId, expectedRevision, commandId };
+  const base = { actorUserId: ctx.userId, commandId };
+  const ref = ctx.session;
+  const meta: PlatformCommandMeta = ref
+    ? {
+        ...base,
+        recheck: (command, targets) =>
+          command.inTenant(ctx.tenantId, async (tx) => {
+            if (!targets) return recheckTenant(tx, ctx);
+            if (targets.length) {
+              // 成员 N 后按账号序锁 state，再切回租户口径复核。预锁不能代替租户准入。
+              await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.platform}`));
+              const result = await tx.execute(sql`SELECT outcome FROM auth_hold_platform(${ref.sessionId}, ${ref.epoch},
+                ${ref.lockNow()}, ARRAY[${userId}::uuid])`);
+              await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.tenant}`));
+              if (rows<{ outcome: string }>(result)[0]?.outcome !== 'tenant_prelocked') {
+                await recheckTenant(tx, ctx);
+                throw new AppError('UNAUTHENTICATED', '未登录或身份无效');
+              }
+            }
+            await holdTenant(tx, ctx);
+          }),
+      }
+    : base;
+  return { ctx, userId, expectedRevision, meta };
 }
 
 function currentUser(deps: TenantRouteDeps, ctx: TenantContext, userId: string): Promise<TenantUserView> {

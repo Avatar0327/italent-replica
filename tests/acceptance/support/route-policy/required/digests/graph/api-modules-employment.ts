@@ -4975,6 +4975,49 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/command-result/registry.ts#voidedSchema',
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
   ],
+  'apps/api/src/modules/employment/import-download.ts#columnPlan': [
+    'apps/api/src/modules/analytics/stat-xlsx.ts#columnLetters',
+    '#headers',
+    '#missing',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+  ],
+  'apps/api/src/modules/employment/import-download.ts#downloadImport': [
+    'apps/api/src/modules/analytics/stat-report-export.ts#XLSX_CONTENT_TYPE',
+    'apps/api/src/modules/analytics/stat-xlsx.ts#attachmentHeader',
+    '#generateFile',
+    'apps/api/src/modules/permission/module-access.ts#tenantDepsInTransaction',
+  ],
+  'apps/api/src/modules/employment/import-download.ts#generateFile': [
+    'apps/api/src/audit/record.ts#recordOperationLog',
+    'apps/api/src/audit/request-context.ts#currentAuditRequest',
+    'apps/api/src/modules/analytics/stat-xlsx.ts#StatSheet',
+    '#columnPlan',
+    '#fieldReasons',
+    '#headers',
+    '#labels',
+    '#loadFileBatch',
+    '#missing',
+    '#overwriteNames',
+    '#results',
+    '#write',
+    'apps/api/src/modules/employment/import-projection.ts#projectImportResults',
+    'apps/api/src/modules/employment/import-reasons.ts#REASON_DISCLOSURE',
+    'apps/api/src/modules/employment/import-workbook.ts#importWorkbook',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/import-download.ts#loadFileBatch': [
+    'apps/api/src/modules/employment/import-access.ts#registered',
+    'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
+    '#missing',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+  ],
+  'apps/api/src/modules/employment/import-download.ts#overwriteNames': [
+    'apps/api/src/audit/visibility.ts#auditViewer',
+    'apps/api/src/modules/employment/import-overwrites.ts#overwritePage',
+  ],
+  'apps/api/src/modules/employment/import-download.ts#write': [
+    'apps/api/src/modules/analytics/stat-xlsx.ts#columnLetters',
+  ],
   'apps/api/src/modules/employment/import-overwrites.ts#overwritePage': [
     'apps/api/src/audit/query.ts#notBefore',
     'apps/api/src/audit/query.ts#paginate',
@@ -5045,6 +5088,9 @@ export const GRAPH: Graph = {
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
   ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches': ['#history'],
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/error-file': [
+    'apps/api/src/modules/employment/import-download.ts#downloadImport',
+  ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/overwrites': [
     'apps/api/src/audit/query.ts#cursorOf',
     'apps/api/src/audit/query.ts#pageLimit',
@@ -5054,6 +5100,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/import-overwrites.ts#overwritePage',
     'apps/api/src/modules/permission/module-access.ts#tenantDepsInTransaction',
   ],
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/receipt-file': [
+    'apps/api/src/modules/employment/import-download.ts#downloadImport',
+  ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/rows': [
     'apps/api/src/modules/employment/exit-import-history.ts#historyPage',
     'apps/api/src/modules/employment/import-access.ts#registered',
@@ -5062,12 +5111,24 @@ export const GRAPH: Graph = {
     '#summary',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
   ],
+  'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/source-file': [
+    'apps/api/src/modules/employment/import-download.ts#downloadImport',
+  ],
   'apps/api/src/modules/employment/import-routes.ts#route:POST /api/tenant/imports/batches/:id/execute': [
     'apps/api/src/modules/employment/import-writes.ts#writeBatch',
   ],
   'apps/api/src/modules/employment/import-routes.ts#route:PUT /api/tenant/imports/batches/:id/decisions': [
     'apps/api/src/modules/employment/import-writes.ts#writeBatch',
   ],
+  'apps/api/src/modules/employment/import-workbook.ts#importWorkbook': [
+    '#mime',
+    '#ns',
+    '#pkg',
+    '#rel',
+    '#sheetName',
+    'apps/api/src/modules/qualification/chart-files.ts#zipFiles',
+  ],
+  'apps/api/src/modules/employment/import-workbook.ts#sheetName': ['apps/api/src/modules/analytics/stat-xlsx.ts#clean'],
   'apps/api/src/modules/employment/import-worker.ts#checkUnitReasons': [
     'apps/api/src/modules/employment/import-reasons.ts#isImportReason',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',

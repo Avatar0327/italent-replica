@@ -1860,6 +1860,9 @@ export const GRAPH: Graph = {
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_DETAIL_OBJECT_CODE',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#ITEMS': ['#BASE'],
+  'apps/api/src/modules/org-adjustment/routes.ts#ITEM_KEYS': [
+    'apps/api/src/modules/org-adjustment/items-store.ts#CONTENT_KEYS',
+  ],
   'apps/api/src/modules/org-adjustment/routes.ts#OBJECT': [
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',
   ],
@@ -1875,7 +1878,10 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/routes.ts#headCommand': [
     'apps/api/src/modules/org-adjustment/access.ts#asAdjustmentMissing',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeHeadScopes',
+    '#HEAD_KEYS',
     '#OBJECT',
+    '#ordered',
+    'apps/api/src/modules/org-adjustment/whole-command.ts#runWholeCommand',
     'apps/api/src/modules/permission/module-access.ts#trimModuleResponse',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#inputOrgs': [
@@ -1889,14 +1895,23 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenAmong',
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
     'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeBases',
-    'apps/api/src/modules/org-adjustment/part-time-read.ts#projectPartTime',
     'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
     '#OBJECT',
+    '#itemResponse',
     '#rowOrgs',
-    '#trimItems',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
-    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
+    'apps/api/src/modules/org-adjustment/whole-command.ts#runWholeCommand',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+    'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
+  ],
+  'apps/api/src/modules/org-adjustment/routes.ts#itemResponse': [
+    'apps/api/src/modules/org-adjustment/part-time-read.ts#projectPartTime',
+    '#ITEM_KEYS',
+    '#OBJECT',
+    '#ordered',
+    '#trimItems',
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
     [
@@ -2826,6 +2841,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#sameDayEntryIds',
     'apps/api/src/modules/org-adjustment/write-plan.ts#documentTree',
   ],
+  'apps/api/src/modules/org-adjustment/whole-command.ts#runWholeCommand': ['#readOnly'],
   'apps/api/src/modules/org-adjustment/write-plan.ts#adjustObjects': [
     'apps/api/src/modules/approval/context.ts#rowsOf',
   ],
