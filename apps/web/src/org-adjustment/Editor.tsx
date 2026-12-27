@@ -137,6 +137,7 @@ function useViews(row: Detail) {
   const rows = useRemote<Items>(requested && !matching ? detailPath(id) + '/items/' + view : null);
   const remote = matching ? { ...rows, data: matching } : rows;
   const switchView = (show: boolean, target = 'org') => {
+    if (transfer && target === 'transfer') return;
     setEdited(undefined);
     if (show && params.get('view') !== target) remote.refresh();
     const next = new URLSearchParams(params);
