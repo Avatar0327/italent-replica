@@ -8,6 +8,7 @@ import { PageState } from '../foundation/PageState.js';
 import { useSession } from '../foundation/Session.js';
 import { DetailPage } from '../foundation/templates.js';
 import { useRemote } from '../org/page-support.js';
+import { TransferItems } from './TransferItems.js';
 import { PositionTable } from './PositionItems.js';
 import { useEditorRow } from './org-create.js';
 import { Editor } from './Editor.js';
@@ -88,7 +89,7 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
   const { command, edit, allowVoid, act, openEditor, editor, back } = useDetail(row, refresh);
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(!!voiding);
-  const { current, orgs, positions } = useEditorRow(row, editor, refresh);
+  const { current, orgs, positions, transfers, showTransfers } = useEditorRow(row, editor, refresh);
   if (editor) return <Editor row={current} back={back} refresh={refresh} />;
   if (current !== row) return null;
   return (
@@ -143,6 +144,7 @@ function DetailBody({ row, voiding, refresh }: Props & { row: Detail; refresh():
         </section>
       )}
       {!!row.sections.position?.count && <PositionTable date={row.effectiveDate} remote={positions} orgs={orgs.data} />}
+      {showTransfers && <TransferItems row={row} remote={transfers} orgs={orgs.data} positions={positions.data} />}
       <section aria-label={text.history}>
         <h2>{text.history}</h2>
         <ApprovalHistory key={row.approvalInstanceId ?? 'empty'} id={row.approvalInstanceId} />

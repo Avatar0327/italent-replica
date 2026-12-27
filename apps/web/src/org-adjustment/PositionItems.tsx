@@ -61,13 +61,28 @@ export function PositionTable({ date, remote, orgs, editor, editButton }: TableP
     );
   }
   if (editor) columns.push({ title: text.action, render: (_, item) => actions(item) });
+  return itemsTable(remote, columns, editor ? undefined : text.positionItems);
+}
+
+export function itemsTable(remote: RemoteState<Items>, columns: TableColumnsType<OrgItem>, title?: string) {
   return (
-    <section aria-label={editor ? undefined : text.positionItems}>
-      {!editor && <h2>{text.positionItems}</h2>}
+    <section aria-label={title}>
+      {title && <h2>{title}</h2>}
       <RemoteContent state={remote}>
         <Table {...tableLayout} dataSource={remote.data?.items} columns={columns} />
       </RemoteContent>
     </section>
+  );
+}
+
+type StatusProps = Pick<ReturnType<typeof useOrgCreate>, 'form' | 'notice'> & { dates: FormField[] };
+
+export function ItemStatus({ form, notice, dates }: StatusProps) {
+  return (
+    <>
+      <CommandStatus submission={form} labels={Object.fromEntries(dates.map((f) => [f.name, f.label]))} />
+      {notice && <Alert type="error" message={notice} />}
+    </>
   );
 }
 
@@ -229,8 +244,7 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
           await save({ section: 'position', entry, itemId: item?.id, baseline: base, body }, values, editable);
         }}
       />
-      {!kind && <CommandStatus submission={form} labels={Object.fromEntries(dates.map((f) => [f.name, f.label]))} />}
-      {!kind && notice && <Alert type="error" message={notice} />}
+      {!kind && <ItemStatus form={form} notice={notice} dates={dates} />}
       <PositionTable date={date} remote={remote} orgs={{ items: orgs }} editor={props} editButton={editButton} />
     </section>
   );
