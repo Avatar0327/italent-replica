@@ -12,7 +12,7 @@ import { authorizeEstablishment, loadEstablishments } from './establishment-item
 import { judgedWrite, rejudgeBases, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
 import { authorizePartTimeRows, type PartTimeReceipt } from './part-time-rebase.js';
 import { authorizePosition, loadPositions } from './position-items.js';
-import { orgAdjustmentPositionItems, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
+import { isUuid, orgAdjustmentPositionItems, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { getTableColumns } from 'drizzle-orm';
 import { MODULE_OBJECTS, ORG_ADJUSTMENT_OBJECT_CODE, ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
 import type { Authorizer } from '../../authorization.js';
@@ -27,6 +27,7 @@ import {
   authorizeOwnerAction,
   authorizeWithdraw,
   HEAD_BUTTONS,
+  type ItemAuthorization,
   orgScopeAuthorizer,
 } from './access.js';
 import { writtenItemFieldCodes } from './item-validation.js';
@@ -299,8 +300,10 @@ export type WholeReceipt = ReturnType<typeof wholeReceipt>;
 const rebaseOrgRows = (items: readonly OrgItem[]) =>
   items.map((row) => [row?.id, row?.targetOrgId, row?.parentOrgId, row?.transferToOrgId]);
 
-export function rebaseReceipt(result: ItemsResult, receipt: WholeReceipt) {
-  return { ...result, ...receipt, orgRows: rebaseOrgRows(result.items) };
+export function rebaseReceipt(result: ItemsResult, receipt: WholeReceipt, orgIds: ItemAuthorization['orgIds']) {
+  const orgRows = rebaseOrgRows(result.items);
+  const rebaseOrgIds = [...new Set(orgIds.filter((id): id is string => Boolean(id)))];
+  return { ...result, ...receipt, orgRows, rebaseOrgIds, rebaseOrgCount: rebaseOrgIds.length };
 }
 
 const transferKeys = Object.keys(getTableColumns(orgAdjustmentTransferItems));
@@ -313,6 +316,8 @@ export function readWhole(body: unknown, ctx: TenantContext, id: string, route: 
       adjustmentId?: string;
       items?: readonly OrgItem[];
       orgRows?: ReturnType<typeof rebaseOrgRows>;
+      rebaseOrgIds?: string[];
+      rebaseOrgCount?: number;
     };
   const { transfers, partTime, authorized } = saved ?? {};
   const invalid = () => new AppError('NOT_FOUND', NOT_FOUND);
@@ -327,6 +332,9 @@ export function readWhole(body: unknown, ctx: TenantContext, id: string, route: 
   if (route === 'rebase') {
     if (saved.adjustmentId !== id || !Array.isArray(saved.items)) throw invalid();
     if (!isDeepStrictEqual(saved.orgRows, rebaseOrgRows(saved.items))) throw invalid();
+    const ids = saved.rebaseOrgIds;
+    if (!Array.isArray(ids) || ids.length !== saved.rebaseOrgCount || new Set(ids).size !== ids.length) throw invalid();
+    if (!ids.every((id) => typeof id === 'string' && isUuid(id))) throw invalid();
   }
   if (!Array.isArray(authorized) || !Array.isArray(saved.counts)) throw invalid();
   if (route !== 'rebase' && authorized[0]?.objectCode !== MODULE_OBJECTS.organization.code) throw invalid();

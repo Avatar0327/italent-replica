@@ -447,7 +447,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         }
         receipt = await authorizeDetailRows(tx, deps, ctx, view);
       },
-      execute: async (tx, commandCtx) => {
+      execute: async (tx, commandCtx, orgIds) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         for (const before of await loadPositions(tx, ctx.tenantId, id)) {
@@ -468,7 +468,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         }
         await rebaseAllTransfers(tx, commandCtx, id, gate);
         await rebasePartTimes(tx, commandCtx, view, receipt.partTime.entries);
-        return { status: 200, result: rebaseReceipt(await rebaseAll(tx, commandCtx, id), receipt) };
+        return { status: 200, result: rebaseReceipt(await rebaseAll(tx, commandCtx, id), receipt, orgIds) };
       },
     });
   });
@@ -613,7 +613,7 @@ interface ItemCommand {
   readonly authorizeTransfers?: (tx: Tx, view: AdjustmentView, rows: StoredRows) => Promise<void>;
   /** 写组织明细会生成 / 删除调动行（换负责人，§8.2）：同键重放时按当前权限复核本单现有的生成行。 */
   readonly generated?: TransferGate;
-  execute(tx: Tx, ctx: ScopeBusinessContext): Promise<ItemWrite>;
+  execute(tx: Tx, ctx: ScopeBusinessContext, orgIds: OrgIds): Promise<ItemWrite>;
 }
 
 /**
@@ -628,6 +628,7 @@ async function itemCommand(
   body: unknown,
   command: ItemCommand,
 ) {
+  let lockedOrgIds: OrgIds = [];
   const result = await runWholeCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body },
@@ -653,6 +654,8 @@ async function itemCommand(
           orgIds: command.orgIds({ items, hidden }),
         };
         await authorizeItem(tx, deps, ctx, input);
+        // DEC-1539：新增组织行也判了上级，但不在刷新结果里。只保留持锁这次的判权输入。
+        if (command.whole && lock) lockedOrgIds = input.orgIds;
         await command.authorizeFields?.(tx, { items, hidden });
         await command.authorizeTransfers?.(tx, stored, { items, hidden });
       },
@@ -687,11 +690,12 @@ async function itemCommand(
         }
         const orgIds = rowOrgs((stored.body as ItemsResult).items).filter((orgId): orgId is string => Boolean(orgId));
         await orgScopeAuthorizer(deps, ctx)(tx, [...new Set(orgIds)]);
+        if (receipt) await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, receipt.rebaseOrgIds!));
       },
     },
     execute: async (tx, commandId) => {
       try {
-        const written = await command.execute(tx, { ...ctx, commandId });
+        const written = await command.execute(tx, { ...ctx, commandId }, lockedOrgIds);
         return { status: written.status, body: written.result };
       } catch (error) {
         // 编码重复等错误带出的被占用编码随 orgItems.code 查看权（F-343 ②）

@@ -1891,6 +1891,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': [
     'apps/api/src/modules/org-adjustment/access.ts#ADJUSTMENT_NOT_FOUND',
+    'apps/api/src/modules/org-adjustment/access.ts#asAdjustmentMissing',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     'apps/api/src/modules/org-adjustment/access.ts#orgScopeAuthorizer',
     'apps/api/src/modules/org-adjustment/envelope.ts#trimError',
