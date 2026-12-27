@@ -8,7 +8,7 @@ import { applyPartTimeItem } from '../../apps/api/src/modules/org-adjustment/par
 import { FORM_ID, transferWorld, type TransferWorld } from './AC-OA-11cb-support.js';
 import { estWorld, type EstWorld } from './AC-OA-11e-support.js';
 import { BASE, expectError, only } from './AC-OA-head-support.js';
-import { rename } from './AC-OA-items-support.js';
+import { newOrg, rename } from './AC-OA-items-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 
 const testDb = useTestDb();
@@ -340,4 +340,60 @@ it('DEC-1539 a7 整单刷新缺首次组织行或范围字段也按申请不存�
 it('DEC-1539 a7 重提缺首次审批实例标识按申请不存在处理', async () => {
   const call = await transferCase('resubmit');
   await expectIncomplete(call.w, call, '{instanceId}');
+});
+
+it.each([true, false])('DEC-1539 整单刷新删新增组织行，收回首次上级范围=%s', async (revoke) => {
+  const w = await transferWorld(testDb().db, 'f773a-rebase-parent');
+  const { id, itemId } = await w.draft(newOrg(w.a));
+  const originalScope = w.access.org;
+  w.access.org = only(w.subject, w.b);
+  const refused = await w.rebaseAll(id);
+  const outside = [refused.status, await refused.json()];
+  expect(outside).toEqual([404, missing]);
+  w.access.org = originalScope;
+
+  const call = await start(w, id, 'rebase');
+  const ledger = () =>
+    w.inTenant(async (tx) =>
+      resultRows<{ response_status: number; response_body: unknown }>(
+        await tx.execute(sql`SELECT * FROM command_ledger WHERE command_id=${call.key}`),
+      ),
+    );
+  const original = await ledger();
+  expect(original).toEqual([expect.objectContaining({ response_status: 200 })]);
+  expect(call.first).toEqual({ adjustmentId: id, revision: await w.revisionOf(id), items: [] });
+  await success(await w.deleteItem(id, itemId));
+  if (revoke) w.access.org = only(w.subject, w.b);
+  const business = async () => ({
+    head: await w.stored(id),
+    items: await w.rows(id),
+    audits: await w.audits(id),
+    itemAudits: await w.itemAudits(id),
+  });
+  const before = await business();
+  const res = await call.send();
+  const body = await res.json();
+  expect([res.status, body]).toEqual(revoke ? outside : [200, call.first]);
+  expect(await business()).toEqual(before);
+  expect(await ledger()).toEqual(original);
+  const summary = await success(await w.call('GET', `/api/tenant/commands/${call.key}/result`));
+  expect(summary).toMatchObject({ status: 'succeeded', httpStatus: 200 });
+  for (const result of [call.first, body, summary]) {
+    expect(JSON.stringify(result)).not.toMatch(/"rebaseOrg(Ids|Count)":/);
+    expect(JSON.stringify(result)).not.toContain(w.a);
+  }
+  if (revoke) return;
+  expect(original[0]?.response_body).toMatchObject({ rebaseOrgIds: [w.a], rebaseOrgCount: 1 });
+  for (const path of ['{rebaseOrgIds}', '{rebaseOrgIds,0}', '{rebaseOrgCount}']) {
+    await expectIncomplete(w, call, path);
+  }
+  const blank = randomUUID();
+  await w.inTenant((tx) =>
+    tx.execute(sql`INSERT INTO command_ledger (tenant_id,command_id,request_hash,response_status,response_body)
+      SELECT tenant_id,${blank},request_hash,response_status,jsonb_set(response_body,'{rebaseOrgIds,0}','""')
+      FROM command_ledger WHERE command_id=${call.key}`),
+  );
+  const invalid = await call.send(blank);
+  expect([invalid.status, await invalid.json()]).toEqual([404, missing]);
+  await (await start(w, id, 'rebase')).replay();
 });
