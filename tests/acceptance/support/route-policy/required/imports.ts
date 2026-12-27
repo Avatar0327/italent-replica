@@ -225,6 +225,30 @@ function writeObligations(method: 'PUT' | 'POST', op: 'decisions' | 'execute'): 
   });
 }
 
+const columns = source + '/import-columns.ts#importColumnAccess';
+const columnEvidence: Evidence[] = [
+  { role: 'scope', unit: columns, anchor: 'await getModuleViewableFieldsInTransaction(ctx, ctx, object, tx)' },
+  { role: 'impl', unit: columns, anchor: 'if (rights.get(object)?.has(field)) visible.add(letter)' },
+  {
+    role: 'impl',
+    unit: source + '/import-columns.ts#visibleReason',
+    anchor: "visible.has(column) ? reason : 'FIELD_HIDDEN'",
+  },
+];
+
+function rowObligations(): Obligation[] {
+  const path = batches + '/:id/rows';
+  const checks = readObligations(path, 'projectImportResults(tx, ctx, id, undefined,');
+  const row = source + '/import-projection.ts#projectRows';
+  const trim: Evidence[] = [
+    { role: 'impl', unit: source + '/import-routes.ts#route:GET ' + path, anchor: 'trimReasons: true' },
+    { role: 'scope', unit: row, anchor: 'visibleReason(visible, error.reason, error.column)' },
+    { role: 'scope', unit: row, anchor: 'visibleReason(visible, row.causeReason, origin?.column)' },
+    ...columnEvidence,
+  ];
+  return checks.map((check) => ({ ...check, at: [...check.at, ...trim] }));
+}
+
 function fileObligations(op: 'error-file' | 'receipt-file' | 'source-file'): Obligation[] {
   const path = batches + '/:id/' + op;
   const unit = source + '/import-download.ts#';
@@ -240,10 +264,10 @@ function fileObligations(op: 'error-file' | 'receipt-file' | 'source-file'): Obl
     },
     {
       role: 'scope',
-      unit: unit + 'columnPlan',
-      anchor: 'await getModuleViewableFieldsInTransaction(ctx, ctx, object, tx)',
+      unit: unit + 'generateFile',
+      anchor: 'handler.reasonText(visibleReason(visible, reason, column))',
     },
-    { role: 'impl', unit: unit + 'columnPlan', anchor: 'if (rights.get(object)?.has(field)) visible.add(letter)' },
+    ...columnEvidence,
   ];
   if (op === 'receipt-file')
     download.push(
@@ -270,8 +294,5 @@ export const IMPORTS: RequiredTable = {
   'POST /api/tenant/imports/batches/:id/execute': writeObligations('POST', 'execute'),
   'GET /api/tenant/imports/batches/:id/overwrites': overwriteObligations(),
   'GET /api/tenant/imports/batches': historyObligations(),
-  'GET /api/tenant/imports/batches/:id/rows': readObligations(
-    batches + '/:id/rows',
-    'projectImportResults(tx, ctx, id, undefined,',
-  ),
+  'GET /api/tenant/imports/batches/:id/rows': rowObligations(),
 };

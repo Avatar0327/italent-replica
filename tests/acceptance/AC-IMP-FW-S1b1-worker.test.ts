@@ -10,7 +10,7 @@ import { batchWorld, fakeKind } from './AC-IMP-FW-S27-support.js';
 const database = useTestDb();
 const hidden = '无查看权限，错误原因已隐藏';
 
-it('V9 隐藏文案仅在去除两端空白后全文匹配', () => {
+it('AC-IMP-FW S1b-1 V9 隐藏文案仅在去除两端空白后全文匹配', () => {
   expect(reasons.FIELD_HIDDEN_TEXT).toBe(hidden);
   for (const value of [hidden, '　\n ' + hidden + '\n　']) expect(reasons.isHiddenFieldText(value)).toBe(true);
   for (const value of ['', null, undefined, ' ', hidden + '字', '含' + hidden + '的文本', hidden.slice(1)])
@@ -57,7 +57,7 @@ async function execute(inputs: Input[], write?: (tx: Tx, unit: Unit, id: string)
   });
 }
 
-it('V10 两条列错误随单元回滚后写入每一待执行行，未知码归一，后续单元继续', async () => {
+it('AC-IMP-FW S1b-1 V10 两条列错误随单元回滚后写入每一待执行行，未知码归一，后续单元继续', async () => {
   const errors = [
     { column: 'B', reason: 'MANAGER_CYCLE' },
     { column: 'C', reason: 'UNREGISTERED' },
@@ -92,21 +92,21 @@ it('V10 两条列错误随单元回滚后写入每一待执行行，未知码归
   expect(result.batch).toMatchObject({ status: 'completed', errorCount: 4, errorRowCount: 2, createdCount: 1 });
 });
 
-it('V10 空清单按普通业务拒绝记一条错误', async () => {
+it('AC-IMP-FW S1b-1 V10 空清单按普通业务拒绝记一条错误', async () => {
   const result = await execute([{ rowNo: 2 }], async () => {
     throw rejectUnit([]);
   });
   expect(result.rows).toMatchObject([{ status: 'failed', errors: [{ column: null, reason: 'VALIDATION_FAILED' }] }]);
 });
 
-it('V11 普通 AppError 不从 details 采纳列错误', async () => {
+it('AC-IMP-FW S1b-1 V11 普通 AppError 不从 details 采纳列错误', async () => {
   const result = await execute([{ rowNo: 2 }], async () => {
     throw new AppError('FORBIDDEN', '合成拒绝', { errors: [{ column: 'C', reason: 'REQUIRED' }] });
   });
   expect(result.rows).toMatchObject([{ status: 'failed', errors: [{ column: null, reason: 'FORBIDDEN' }] }]);
 });
 
-it('V12 先按 sheet，再按 block_no 和行号跨过 50 行分页，跨页组只写一次', async () => {
+it('AC-IMP-FW S1b-1 V12 先按 sheet，再按 block_no 和行号跨过 50 行分页，跨页组只写一次', async () => {
   const middle = Array.from({ length: 49 }, (_, i) => ({ rowNo: i + 4, blockNo: 2 }));
   const { calls, rows } = await execute([
     { sheet: 'B', rowNo: 1, blockNo: 1 },
@@ -121,7 +121,7 @@ it('V12 先按 sheet，再按 block_no 和行号跨过 50 行分页，跨页组�
   expect(calls).toEqual([...expected.map((rowNos) => ({ sheet: 'A', rowNos })), { sheet: 'B', rowNos: [1] }]);
 });
 
-it('V12 全部 block_no 为空仍按 sheet、行号执行，同组仅一次', async () => {
+it('AC-IMP-FW S1b-1 V12 全部 block_no 为空仍按 sheet、行号执行，同组仅一次', async () => {
   const { calls } = await execute([
     { sheet: 'B', rowNo: 1 },
     { rowNo: 7, unitKey: '组' },

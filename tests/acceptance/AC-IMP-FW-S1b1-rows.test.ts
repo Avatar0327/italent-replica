@@ -103,7 +103,7 @@ async function world(facts: Fact[], options: { noColumns?: boolean; prechecked?:
   return { rows, decide, file, rights, reads, run, id, tenantId };
 }
 
-it('V1 同批次按提交人当前字段权逐条裁剪，保留列号与错误顺序', async () => {
+it('AC-IMP-FW S1b-1 V1 同批次按提交人当前字段权逐条裁剪，保留列号与错误顺序', async () => {
   const errors = [issue('A', 'REQUIRED'), issue('B'), issue('C', 'REF_DISABLED')];
   const x = await world([{ rowNo: 2, errors }]);
   const denied = await x.rows();
@@ -112,7 +112,7 @@ it('V1 同批次按提交人当前字段权逐条裁剪，保留列号与错误�
   expect(denied.items[0]!.errors).toEqual([issue('A', 'REQUIRED'), issue('B'), issue('C', hidden)]);
 });
 
-it('V2 DEC-1537 无列号或缺列号隐藏字段相关码，保留整行原因', async () => {
+it('AC-IMP-FW S1b-1 V2 DEC-1537 无列号或缺列号隐藏字段相关码，保留整行原因', async () => {
   const reasons = ['INVALID_FORMAT', 'REF_DISABLED', 'REF_NOT_FOUND', 'FIELD_WRITE_FORBIDDEN', 'IGNORED_ON_OVERWRITE'];
   const plain = ['SUBMITTER_FORBIDDEN', 'SYSTEM_ERROR'];
   const errors = [...reasons, ...plain].flatMap((reason) => [issue(null, reason), { reason }]);
@@ -126,7 +126,7 @@ it('V2 DEC-1537 无列号或缺列号隐藏字段相关码，保留整行原因'
   );
 });
 
-it('V3 跨页回滚按原因行首错列判，响应字段集合不变', async () => {
+it('AC-IMP-FW S1b-1 V3 跨页回滚按原因行首错列判，响应字段集合不变', async () => {
   const x = await world([
     { rowNo: 2, unitKey: '组', errors: [issue('C'), issue('B')] },
     ...Array.from({ length: size - 1 }, (_, i) => ({ rowNo: i + 3, status: 'succeeded' })),
@@ -151,19 +151,19 @@ it.each([
   ['缺 fileColumns', 'B', true],
   ['列未登记', 'E', false],
   ['对象无字段权定义', 'D', false],
-] as const)('V4 %s 时带列号的原因一律隐藏', async (_label, column, noColumns) => {
+] as const)('AC-IMP-FW S1b-1 V4 %s 时带列号的原因一律隐藏', async (_label, column, noColumns) => {
   const x = await world([{ rowNo: 2, errors: [issue(column, 'SYSTEM_ERROR')] }], { noColumns });
   expect((await x.rows()).items[0]!.errors).toEqual([issue(column, hidden)]);
 });
 
-it('V5 撤权后再次读同一行立即隐藏', async () => {
+it('AC-IMP-FW S1b-1 V5 撤权后再次读同一行立即隐藏', async () => {
   const x = await world([{ rowNo: 2, errors: [issue('B')] }]);
   expect((await x.rows()).items[0]!.errors).toEqual([issue('B')]);
   x.rights.delete('name');
   expect((await x.rows()).items[0]!.errors).toEqual([issue('B', hidden)]);
 });
 
-it('V6 权限变化不改变筛选、计数和有硬错误的冲突行不可勾选的规则', async () => {
+it('AC-IMP-FW S1b-1 V6 权限变化不改变筛选、计数和有硬错误的冲突行不可勾选的规则', async () => {
   const conflict = { status: 'pending', conflictKind: 'ASSIGNMENT_EXISTS' };
   const x = await world(
     [
@@ -221,7 +221,7 @@ it('V6 权限变化不改变筛选、计数和有硬错误的冲突行不可勾�
   expect(x.reads).toEqual([]);
 });
 
-it('V7 同批次 /rows 与实际错误文件逐原因一致，含回滚归因', async () => {
+it('AC-IMP-FW S1b-1 V7 同批次 /rows 与实际错误文件逐原因一致，含回滚归因', async () => {
   const x = await world([
     {
       rowNo: 2,
@@ -245,7 +245,7 @@ it('V7 同批次 /rows 与实际错误文件逐原因一致，含回滚归因', 
   }
 });
 
-it('V8 两张表同列号按各自登记裁剪，同一事务内每个对象只读一次字段权', async () => {
+it('AC-IMP-FW S1b-1 V8 两张表同列号按各自登记裁剪，同一事务内每个对象只读一次字段权', async () => {
   const x = await world(
     [first, second].flatMap((sheet) => [2, 3].map((rowNo) => ({ sheet, rowNo, errors: [issue('B')] }))),
   );
