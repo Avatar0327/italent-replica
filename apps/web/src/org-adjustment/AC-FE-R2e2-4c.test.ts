@@ -20,15 +20,8 @@ vi.mock('../foundation/Permissions.js', async (original) => ({
   ...(await original<object>()),
   usePermissions: (object: string) => ({
     ensure,
-    snapshot: {
-      objects: {
-        [object]: {
-          dataOperations: { create: object !== record || !readonly.has('create'), update: true },
-          editableFields: ['departmentId'],
-        },
-      },
-    },
-    can: (code: string) => object !== record || !readonly.has(code),
+    snapshot: { objects: { [object]: objectPermission(object) } },
+    can: (code: string) => object !== record || (recordLoaded() && !readonly.has(code)),
     field: (key: string) => ({ visible: !hidden.has(key), editable: !hidden.has(key) && !readonly.has(key) }),
   }),
 }));
@@ -42,6 +35,16 @@ const session = {
   source: 'server' as const,
 };
 const record = 'TenantBase.EmploymentRecord';
+let recordMode: '正常' | '字段只读' | '仅摘要' | '未加载';
+const recordLoaded = () => recordMode !== '仅摘要' && recordMode !== '未加载';
+function objectPermission(object: string) {
+  if (object === record && recordMode === '未加载') return undefined;
+  if (object === record && recordMode === '仅摘要') return { summary: true, dataOperations: {}, editableFields: [] };
+  return {
+    dataOperations: { create: object !== record || !readonly.has('create'), update: true },
+    editableFields: object === record && recordMode === '字段只读' ? [] : ['departmentId'],
+  };
+}
 const view = '明细调整（人员）';
 const org = '明细调整（组织）';
 const job = '明细调整（职位）';
@@ -124,6 +127,7 @@ let pending: ((url: string) => Promise<Response> | undefined) | undefined;
 beforeEach(() => {
   hidden.clear();
   readonly.clear();
+  recordMode = '正常';
   session.identityKey = crypto.randomUUID();
   reads = [];
   writes = [];
@@ -390,6 +394,67 @@ it('A3 DEC-1541 切分区后第 2 版冲突重读晚到，不覆盖第 3 版列�
     [endpoint + '/manual', 'DELETE', '1', {}],
     [endpoint + '/hidden', 'DELETE', '3', {}],
   ]);
+});
+
+it('A3 手动重读时重复点人员分区不另读列表，迟到的响应不会让已消失的行重现', async () => {
+  await open();
+  status = 412;
+  const second = { items: [original, generated, { ...unknown, departmentName: '第二版部门' }] };
+  pending = (url) => (url === list ? Promise.resolve(Response.json(second)) : undefined);
+  await remove();
+  expect(revision).toBe(2);
+  expect(row('hidden').textContent).toContain('第二版部门');
+  expect(button('删除', row('manual')).disabled).toBe(true);
+
+  const release = defer((url) => url === list);
+  const start = reads.length;
+  await click('重读最新版本');
+  expect(reads.slice(start).filter((url) => url === detail || url === list)).toEqual([detail, list]);
+  revision = 3;
+  const third = { items: [generated, { ...unknown, departmentName: '第三版部门' }] };
+  pending = (url) => (url === list ? Promise.resolve(Response.json(third)) : undefined);
+  const beforeClick = reads.length;
+  await click(view);
+  const readsOnClick = reads.slice(beforeClick);
+  const beforeRelease = row('hidden').textContent;
+  const manualVisible = !!row('manual');
+  expect(button('删除', row('hidden')).disabled).toBe(true);
+  await release(second);
+  expect(row('hidden').textContent).toBe(beforeRelease);
+  expect(!!row('manual')).toBe(manualVisible);
+  expect(readsOnClick).toEqual([]);
+  expect(button('删除', row('hidden')).disabled).toBe(true);
+  expect(writes).toHaveLength(1);
+
+  await click('重读最新版本');
+  expect(row('hidden').textContent).toContain('第三版部门');
+  expect(row('manual')).toBeNull();
+  expect(button('删除', row('hidden')).disabled).toBe(true);
+  await click('已核对差异，继续编辑');
+  expect(button('删除', row('hidden')).disabled).toBe(false);
+  status = 200;
+  await remove('hidden');
+  expect(writes).toEqual([
+    [endpoint + '/manual', 'DELETE', '1', {}],
+    [endpoint + '/hidden', 'DELETE', '3', {}],
+  ]);
+});
+
+it('A4 任职字段全部只读但有新增权和 Transfer.Hr 时，手工调动行可删除', async () => {
+  recordMode = '字段只读';
+  await open();
+  expect(row('manual').textContent).toContain('合成员工甲');
+  expect(button('删除', row('manual'))).toBeDefined();
+  await remove();
+  expect(writes).toEqual([[endpoint + '/manual', 'DELETE', '1', {}]]);
+});
+
+it.each(['仅摘要', '未加载'] as const)('A4 任职对象权限%s时行可读，不显示删除', async (mode) => {
+  recordMode = mode;
+  await open();
+  expect(row('manual').textContent).toContain('合成员工甲');
+  expect(button('删除', row('manual'))).toBeUndefined();
+  expect(writes).toEqual([]);
 });
 
 it.each(['create', 'Transfer.Hr', '两项都有'])('A4 DEC-1541 任职权限场景 %s，手工行可读，按权显示删除', async (key) => {
