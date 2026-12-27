@@ -5,7 +5,6 @@ import { pageText } from '../job/messages.js';
 import { PersonName } from '../org/PersonFields.js';
 import { useRemote, type RemoteState } from '../org/page-support.js';
 import { TRANSFER_API } from '../transfer/api.js';
-import { hrWriteAccess } from '../transfer/hr-form-model.js';
 import type { TransferCatalog } from '../transfer/types.js';
 import { jobReferences } from '../transfer/messages.js';
 import { flat } from './ChangeActions.js';
@@ -46,8 +45,8 @@ function TransferStatus({ row, refresh, preview }: Props) {
 
 export function TransferItems({ row, remote, editor, positions, orgs }: Input) {
   const { field } = useAdjustmentAccess();
-  const permissions = usePermissions(editor ? record : undefined);
-  const canDelete = permissions.can('Transfer.Hr') && hrWriteAccess(permissions.snapshot.objects[record]);
+  const { snapshot, can } = usePermissions(editor ? record : undefined);
+  const employment = snapshot.objects[record];
   const { field: job } = useCreateAccess(true);
   const { field: org } = useCreateAccess();
   const access = (key: string) => field('transferItems.' + (follows[key] ?? key));
@@ -105,7 +104,7 @@ export function TransferItems({ row, remote, editor, positions, orgs }: Input) {
   if (!editor) return itemsTable(remote, columns, text.transferItems);
 
   function removable(item: OrgItem) {
-    if (!canDelete) return false;
+    if (employment?.dataOperations.create !== true || employment.summary || !can('Transfer.Hr')) return false;
     if (item.generatedByItemId !== null || !access('employeeId').editable || !access('departmentId').editable)
       return false;
     // 删除按旧值验权。被裁剪的可选项和虚线经理的清空意图只能由服务端判定。
