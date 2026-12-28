@@ -1326,7 +1326,15 @@ it('E5 原因为空，用户填写后冲突重读缺键，不能把裁剪解释�
 it('E7 原本单职位未改，改职务与其可见职务不符仍要拦截', async () => {
   await startEdit({ ...manual, positionId: null, positionItemId: 'copy' });
   await pick('职务', '其他职务');
-  await click('保存');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await click('保存');
+    // AntD 的 ItemHolder、ErrorList 依次通过零延迟任务发布校验提示。
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+  } finally {
+    vi.useRealTimers();
+  }
   expect(writes).toEqual([]);
   expect(modal().textContent).toContain('职务与本单职位的职务不一致');
 });
