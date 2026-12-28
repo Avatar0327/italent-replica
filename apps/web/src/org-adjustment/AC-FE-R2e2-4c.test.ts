@@ -1305,3 +1305,41 @@ it('E10 DEC-1575 原职位被裁剪，只换部门不带职位，400 原文及�
   expect(selected('直属经理')).toBe('合成经理');
   expect(button('保存', editor).disabled).toBe(false);
 });
+
+it('E5 原因为空，用户填写后冲突重读缺键，不能把裁剪解释为仍为空', async () => {
+  const first = { ...manual, reasonCode: null };
+  const latest: TransferRow = { ...first };
+  delete latest.reasonCode;
+  await startEdit(first, latest);
+  await pick('调动原因', '通用原因');
+  status = 409;
+  await click('保存');
+  const reason = [...modal().querySelectorAll('tbody tr')].find(
+    (tr) => tr.querySelector('td')?.textContent === '调动原因',
+  );
+  expect(reason?.textContent).toContain('不在可见范围');
+  expect(reason?.textContent).toContain('通用原因');
+  expect(selected('调动原因')).toBe('通用原因');
+  expect(writes).toEqual([patch({ reasonCode: 'any' })]);
+});
+
+it('E7 原本单职位未改，改职务与其可见职务不符仍要拦截', async () => {
+  await startEdit({ ...manual, positionId: null, positionItemId: 'copy' });
+  await pick('职务', '其他职务');
+  await click('保存');
+  expect(writes).toEqual([]);
+  expect(modal().textContent).toContain('职务与本单职位的职务不一致');
+});
+
+it('E6 编辑结果未知时回查原单只显示名称，保持锁定和草稿，不重复提交', async () => {
+  await startEdit();
+  await pick('直属经理', '合成员工乙');
+  status = 0;
+  await click('保存');
+  await click('回查原单', modal());
+  expect(modal().querySelector('table')?.textContent).toContain('合成经理');
+  expect(selected('直属经理')).toBe('合成员工乙');
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(document.body.textContent).not.toMatch(uuid);
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+});
