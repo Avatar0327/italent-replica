@@ -64,20 +64,22 @@ function evidenceCheck(env: Record<string, string>): string {
 }
 
 /**
- * F-573：从 ci.yml 文本里取出 light job 块和块内的快检步骤（找不到则为空串）。
+ * F-573：从 ci.yml 文本里取出指定 job 块和块内的快检步骤（找不到则为空串）。
  * 不引入 YAML 解析依赖（DEC-1006），按缩进做文本截取：job 键恰好两格缩进，后面可跟空格和行尾 # 注释。
  * 依据：YAML 块文本（run: | 等）的内容缩进必须深于父键，所以两格缩进的 job 键不会出现在任何 run 脚本之内；
  * 两格缩进的 `# key:` 独立注释以 # 开头，不匹配 job 键。块在“下一个同级 job 键或文件末尾”结束，不依赖 job 排列顺序。
  */
 const JOB_KEY_LINE = String.raw`[A-Za-z0-9_-]+:[ \t]*(?:#[^\n]*)?`;
-const LIGHT_JOB = new RegExp(String.raw`\n {2}light:[ \t]*(?:#[^\n]*)?\n([\s\S]*?)(?=\n {2}${JOB_KEY_LINE}(?:\n|$)|$)`);
 // 步骤到下一个步骤、或任何缩进浅于步骤内容的行（job 间的两格缩进注释、下一个 job 键）、或块末为止
 const QUICK_STEP = /- name: F090b 证据快检（F-573）\n([\s\S]*?)(?=\n {6}- |\n {0,5}\S|$)/;
 
-function quickCheck(yml: string): { lightJob: string; step: string } {
-  const lightJob = LIGHT_JOB.exec(yml)?.[1] ?? '';
+function quickCheck(yml: string, key: 'light' | 'light-evidence' = 'light') {
+  const pattern = new RegExp(
+    String.raw`\n {2}${key}:[ \t]*(?:#[^\n]*)?\n([\s\S]*?)(?=\n {2}${JOB_KEY_LINE}(?:\n|$)|$)`,
+  );
+  const body = pattern.exec(yml)?.[1] ?? '';
   // 步骤末尾的换行取决于它后面是空行、下一个 job 还是文件末尾，比较前去掉
-  return { lightJob, step: (QUICK_STEP.exec(lightJob)?.[1] ?? '').trimEnd() };
+  return { body, step: (QUICK_STEP.exec(body)?.[1] ?? '').trimEnd() };
 }
 
 let main = '';
@@ -282,18 +284,22 @@ describe('scripts/ci-classify.sh', () => {
     });
   });
 
-  it('F-573：ci.yml 的 light job 只在 light + evidence_check=true 时 strict 跑 F090b 两个测试', () => {
+  it('F-573：ci.yml 的 light-evidence job 只在 light + evidence_check=true 时 strict 跑 F090b 两个测试', () => {
     const yml = readFileSync(CI_YML, 'utf8');
     expect(yml).toContain('evidence_check: ${{ steps.classify.outputs.evidence_check }}');
-    const { lightJob, step } = quickCheck(yml);
+    const { body: lightJob, step: oldStep } = quickCheck(yml);
+    const { body: evidenceJob, step } = quickCheck(yml, 'light-evidence');
+    expect(oldStep).toBe('');
+    expect(yml.split('F090b 证据快检（F-573）').length - 1).toBe(1);
     expect(step).not.toBe('');
     // 完整 if 值逐字比对：把 && 换成 ||、加 false && 之类的改动都会让它失配
     expect(/^\s*if: (.*)$/m.exec(step)?.[1]).toBe(
       "needs.changes.outputs.mode == 'light' && needs.changes.outputs.evidence_check == 'true'",
     );
-    // 步骤或整个 light job 设了 continue-on-error 都会让快检红了也不拦
+    // 步骤或整个 job 设了 continue-on-error 都会让快检红了也不拦
     expect(step).not.toContain('continue-on-error');
     expect(lightJob).not.toContain('continue-on-error');
+    expect(evidenceJob).not.toContain('continue-on-error');
     expect(step).toContain("ROUTE_POLICY_EVIDENCE_STRICT: '1'");
     expect(step).toContain('tests/acceptance/AC-PRM-FW-F090b-entries.test.ts');
     expect(step).toContain('tests/acceptance/AC-PRM-FW-02-evidence.test.ts');
