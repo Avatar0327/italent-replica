@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { setup as headWorld, storedRows } from './AC-OA-02-05-support.js';
 import { deactivationWorld, populatedWorld, type DeactivationWorld } from './AC-OA-33-support.js';
 import { oaNodes } from './AC-OA-approval-support.js';
-import { BASE, only } from './AC-OA-head-support.js';
+import { BASE, expectError, only } from './AC-OA-head-support.js';
 import { newOrg } from './AC-OA-items-support.js';
 import { reader } from './AC-OA-read-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
@@ -158,7 +158,7 @@ it.each(views)('V4/V8 存量错配只列第 2 行，校验和提交均按两字�
   const before = await snapshot(w);
   const checked = await w.checked(id);
   const expected = issue(itemId, 2, !hide.length);
-  expect(checked).toMatchObject({ valid: false, errors: [expected] });
+  expect.soft(checked).toMatchObject({ valid: false, errors: [expected] });
   const text = await rejected(w, () => w.submit(id), !hide.length);
   expect(JSON.parse(text).error.details.items).toMatchObject([expected]);
   if (hide.length) {
@@ -203,7 +203,7 @@ it('V5 新组织引用本单新增职位仍能保存和提交', async () => {
   await w.submitted(id);
 });
 
-it('V5 停用转移生成行仍按原规则提交', async () => {
+it('V5 停用转移生成后职位换部门，仍按生成依据变化报 409', async () => {
   const { w, tSrc } = await populatedWorld(db().db, 'f795-stop');
   const res = await w.addStop();
   expect(res.status, await res.clone().text()).toBe(201);
@@ -211,7 +211,10 @@ it('V5 停用转移生成行仍按原规则提交', async () => {
     expect.objectContaining({ generated_by_item_id: expect.any(String), position_id: tSrc.id }),
   );
   await w.editPosition(tSrc.id, { orgId: w.a, effectiveDate: w.view.effectiveDate });
-  await w.submitted(w.view.id);
+  const checked = await w.checked(w.view.id);
+  expect(checked.errors.length).toBeGreaterThan(0);
+  expect(checked.errors.every((row) => row.reason === 'ORG_ADJUSTMENT_BASELINE_CHANGED')).toBe(true);
+  await expectError(await w.submit(w.view.id), 409, 'CONFLICT', 'ORG_ADJUSTMENT_BASELINE_CHANGED');
 });
 
 it('V5 换负责人生成行沿用原规则，不作为手工调动校验', async () => {
@@ -272,4 +275,24 @@ it('V7 审批通过后职位换部门，执行仍拒绝且不改任职', async (
     { execution_result: 2, execution_reason: 'VALIDATION_FAILED', created_business_id: null },
   ]);
   expect(await w.recordOf(employee)).toEqual(before);
+});
+
+it.each(['submit', 'resubmit', 'rebase'])('V6 %s 整单成功后职位换部门，同键不新增归属校验', async (action) => {
+  const { w, id, save, move } = await setup('f795-whole-' + action);
+  await save();
+  if (action === 'resubmit') {
+    await w.submitted(id);
+    await w.acted(id, w.hrbp, 'reject');
+  }
+  const instance = action === 'resubmit' ? await w.instance(id) : undefined;
+  const url = instance ? `/api/tenant/approval/instances/${instance.id}/resubmit` : `${BASE}/${id}/${action}`;
+  const options = { ifMatch: instance?.revision ?? (await w.revisionOf(id)), idempotencyKey: randomUUID(), body: {} };
+  const first = await w.call('POST', url, options);
+  expect(first.status, await first.clone().text()).toBe(200);
+  await move();
+  const before = await snapshot(w);
+  const replay = await w.call('POST', url, options);
+  expect(replay.status, await replay.clone().text()).toBe(200);
+  expect(await replay.json()).toEqual(instance ? await w.instance(id) : await first.json());
+  expect(await snapshot(w)).toEqual(before);
 });
