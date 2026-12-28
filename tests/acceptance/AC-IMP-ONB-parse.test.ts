@@ -1,0 +1,246 @@
+import { expect, it } from 'vitest';
+import { FIELD_HIDDEN_TEXT, isImportReason } from '../../apps/api/src/modules/employment/import-reasons.js';
+import { parseOnboardRows } from '../../apps/api/src/modules/employment/onboard-import.js';
+
+const today = '2032-02-29';
+const row = (rowNo: number, more: Record<string, string> = {}) => ({
+  rowNo,
+  values: {
+    B: 'S' + rowNo,
+    C: 'C' + rowNo,
+    D: ' 合成人员 ',
+    E: ' USER' + rowNo + '@example.com ',
+    F: '001',
+    G: '2032/2/29',
+    ...more,
+  },
+});
+const one = (values: Record<string, string>) => parseOnboardRows([row(2, values)], today)[0];
+const issue = (column: string, reason = 'INVALID_FORMAT') => ({ column, reason });
+const required = {
+  sourceCode: 'S2',
+  code: 'C2',
+  name: '合成人员',
+  email: 'user2@example.com',
+  departmentCode: '001',
+  entryDate: today,
+};
+
+it('V5 必填、空白默认、可选列、单列教育信息', () => {
+  expect(one({})).toEqual({
+    rowNo: 2,
+    data: { ...required, employType: 'internal' },
+    education: null,
+    errors: [],
+    managerRowNo: null,
+    level: 0,
+  });
+  expect(one({ Z: '  ', X: '  ' })).toEqual(one({}));
+  expect(one({ Z: '内部员工' })).toEqual(one({}));
+  expect(one({ Z: '外部人员' })?.data?.employType).toBe('external');
+  expect(
+    one({
+      H: '01',
+      I: '02',
+      J: '03',
+      K: '2028/03/01',
+      L: ' 地点 ',
+      M: '110000',
+      N: '000000000000000000',
+      O: '00000000000',
+      P: 'TEST@example.com',
+      Q: '女',
+      R: '2000-01-01',
+      S: '汉族',
+      T: '群众',
+      U: '合成户籍',
+      V: '合成籍贯',
+      W: '999999',
+      X: ' 合成学校 ',
+      Y: '专业',
+      Z: '实习生',
+      AA: '合成关系',
+      AB: '外部工号',
+      AC: ' 备注 ',
+    }),
+  ).toEqual({
+    rowNo: 2,
+    errors: [],
+    managerRowNo: null,
+    level: 0,
+    education: { school: '合成学校', major: '专业' },
+    data: {
+      ...required,
+      positionCode: '01',
+      postCode: '02',
+      levelCode: '03',
+      workDate: '2028-03-01',
+      place: '地点',
+      placeRegionCode: '110000',
+      idNumber: '000000000000000000',
+      mobilePhone: '00000000000',
+      personalEmail: 'test@example.com',
+      gender: '女',
+      birthday: '2000-01-01',
+      nation: '汉族',
+      politicalStatus: '群众',
+      householdAddress: '合成户籍',
+      registAddress: '合成籍贯',
+      nativeRegionCode: '999999',
+      school: '合成学校',
+      major: '专业',
+      employType: 'intern',
+      employmentType: '合成关系',
+      directManagerCode: '外部工号',
+      remarks: '备注',
+    },
+  });
+  expect(one({ X: '学校' })).toMatchObject({ education: { school: '学校' } });
+  expect(one({ Y: '专业' })).toMatchObject({ education: { major: '专业' } });
+});
+
+it('V6 每列一次汇总，按列序，原因已登记，失败不产生写入数据', () => {
+  const long = '文'.repeat(2001);
+  const errors = [
+    issue('B', 'REQUIRED'),
+    issue('C', 'TOO_LONG'),
+    issue('D', 'TOO_LONG'),
+    issue('E', 'INVALID_EMAIL'),
+    issue('F', 'REQUIRED'),
+    issue('G', 'INVALID_DATE'),
+    issue('K', 'INVALID_DATE'),
+    issue('L', 'TOO_LONG'),
+    issue('M'),
+    issue('N', 'TOO_LONG'),
+    issue('O', 'TOO_LONG'),
+    issue('P', 'INVALID_EMAIL'),
+    issue('Q'),
+    issue('R', 'INVALID_DATE'),
+    issue('S'),
+    issue('T'),
+    issue('W'),
+    issue('Z'),
+    issue('AC', 'TOO_LONG'),
+  ];
+  expect(
+    one({
+      AC: long,
+      Z: 'internal',
+      W: 'x',
+      T: '无',
+      S: '无',
+      R: '1900-02-29',
+      Q: '无',
+      P: 'x',
+      N: long,
+      O: long,
+      M: '12',
+      L: long,
+      K: 'xyz',
+      G: '2030-1-2',
+      F: ' ',
+      E: 'x',
+      D: '字'.repeat(201),
+      C: '1'.repeat(101),
+      B: '  ',
+    }),
+  ).toMatchObject({ errors, data: null, education: null });
+  for (const { reason } of [
+    ...errors,
+    issue('AB', 'MANAGER_CYCLE'),
+    issue('AB', 'REF_AMBIGUOUS'),
+    issue('C', 'DUPLICATE_IN_FILE'),
+    issue('G', 'DATE_IN_FUTURE'),
+  ])
+    expect(isImportReason(reason)).toBe(true);
+  expect(one({ B: '1'.repeat(101) })?.errors).toEqual([issue('B', 'TOO_LONG')]);
+  expect(one({ L: long.slice(1), AC: long.slice(1) })?.errors).toEqual([]);
+});
+
+it('V7 去空白后整格隐藏文案优先于所有校验和重复检测', () => {
+  const columns = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'AA', 'AB', 'AC'];
+  const values = Object.fromEntries(columns.map((c) => [c, ' ' + FIELD_HIDDEN_TEXT + '  ']));
+  const rows = parseOnboardRows([row(2, values), row(3, values)], today);
+  expect(rows.map((r) => r.errors)).toEqual([columns.map((c) => issue(c)), columns.map((c) => issue(c))]);
+  for (const c of columns) expect(one({ [c]: values[c]! })).toMatchObject({ data: null, errors: [issue(c)] });
+  const remarks = '可见内容' + FIELD_HIDDEN_TEXT;
+  expect(one({ AC: remarks })).toMatchObject({ data: { remarks }, errors: [] });
+});
+
+it('V8 三键忽略大小写，所有重复行都报，空值不重复', () => {
+  const duplicates = ['B', 'C', 'E'].map((c) => issue(c, 'DUPLICATE_IN_FILE'));
+  const missing = ['B', 'C', 'E'].map((c) => issue(c, 'REQUIRED'));
+  const empty = { B: ' ', C: '', E: ' ' };
+  const rows = parseOnboardRows(
+    [
+      row(2),
+      row(3, { B: ' s2 ', C: 'c2', E: 'user2@example.com', D: ' ' }),
+      row(4, empty),
+      row(5, empty),
+      row(6, { C: 'C2' }),
+    ],
+    today,
+  );
+  expect(rows.map((r) => r.errors)).toEqual([
+    duplicates,
+    [duplicates[0], duplicates[1], issue('D', 'REQUIRED'), duplicates[2]],
+    missing,
+    missing,
+    [duplicates[1]],
+  ]);
+});
+
+it('V9 比较传入的租户日期并验证真实日期', () => {
+  expect(one({ G: today })?.errors).toEqual([]);
+  expect(one({ G: '2032/3/1' })?.errors).toEqual([issue('G', 'DATE_IN_FUTURE')]);
+  expect(one({ G: '2032-02-30' })?.errors).toEqual([issue('G', 'INVALID_DATE')]);
+  expect(parseOnboardRows([row(2)], '2032-02-28')[0]?.errors).toEqual([issue('G', 'DATE_IN_FUTURE')]);
+});
+
+it('V10 乱序三层、文件外、两键同人和异人、自指、环及下游', () => {
+  const managers = ['c4', '外部', 'S3', 'C5', 'S7', 'C6', 'C7', 'C3', 'S10', 'S10'];
+  const rows = managers.map((AB, i) => row(i + 2, { AB }));
+  rows[7]!.values.B = 'C3';
+  rows[8]!.values.C = 'S10';
+  const cycle = [issue('AB', 'MANAGER_CYCLE')];
+  expect(parseOnboardRows(rows, today).map((r) => [r.managerRowNo, r.level, r.errors])).toEqual([
+    [4, 2, []],
+    [null, 0, []],
+    [3, 1, []],
+    [5, null, cycle],
+    [7, null, cycle],
+    [6, null, cycle],
+    [7, null, []],
+    [null, null, [issue('AB', 'REF_AMBIGUOUS')]],
+    [10, null, cycle],
+    [10, null, []],
+  ]);
+});
+
+const chain = Array.from({ length: 1000 }, (_, i) => row(i + 2, { AB: 'C' + (i + 3) }));
+it('V10 V11 1000 行倒序单链，无递归', () => {
+  const rows = parseOnboardRows(chain, today);
+  expect(rows).toHaveLength(1000);
+  rows.forEach((r, i) => {
+    expect(r.errors).toEqual([]);
+    expect(r.level).toBe(999 - i);
+    expect(r.managerRowNo).toBe(i === 999 ? null : i + 3);
+  });
+});
+
+it('V11 整批拒绝超限、未知列、重复行号、非文本、无效形状', () => {
+  for (const input of [
+    [...chain, row(1002)],
+    [row(2), row(3, { AD: '' })],
+    [row(2), row(2)],
+    [row(2), { rowNo: 3, values: { D: 1 } }],
+    [{ rowNo: 2, values: { B: null } }],
+    [row(0)],
+    [row(1.5)],
+    [{ rowNo: 2, values: [] }],
+    [],
+    null,
+    [{ rowNo: 2, values: JSON.parse('{"__proto__":"x"}') }],
+  ])
+    expect(() => parseOnboardRows(input, today)).toThrow(expect.objectContaining({ code: 'VALIDATION_FAILED' }));
+});
