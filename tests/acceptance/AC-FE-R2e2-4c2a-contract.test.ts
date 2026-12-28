@@ -83,7 +83,7 @@ async function setup(label: string) {
   return { w, id, itemId, position, read, nodes, catalog, send, store, writes, revision: saved.revision };
 }
 
-it('E9 真实 PATCH 逐次改经理、换部门清职位、换类型带表单、清虚线经理，409 核对后再提交', async () => {
+it('AC-FE-R2e2-4c-2a E9 真实 PATCH 逐次改经理、换部门清职位、换类型带表单、清虚线经理，409 核对后再提交', async () => {
   const ctx = await setup('fe4c2a9');
   const { w, id, itemId, read, nodes, catalog, send, store, writes } = ctx;
   const manager = await w.staff(w.a);
