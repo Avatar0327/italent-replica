@@ -10,7 +10,7 @@
 #   light 在途 PR：只跑轻量检查，必需检查改名报告（保持等待）
 #   full  完整测试
 # evidence_check（F-573）：light 模式下改动了 apps/api/src 或 tests/acceptance/support/route-policy 时为 true，
-#   light job 据此加跑“F090b 证据快检”（登记 / 锚点差异在 PR 上就暴露，不等队首完整 CI）。
+#   独立作业 light-evidence 的五个步骤据此执行“F090b 证据快检”（登记 / 锚点差异在 PR 上就暴露，不等队首完整 CI）。
 #   docs / full 一律 false：full 的 PGlite 分片本来就跑 F090b 全套，不重复；git diff 失败 / 改动为空按 true 处理，宁可多跑。
 set -euo pipefail
 
