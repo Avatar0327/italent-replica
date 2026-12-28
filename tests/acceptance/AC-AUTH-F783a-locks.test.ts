@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { bootstrapTenantAdmin } from '@italent/api';
+import { bootstrapTenantAdmin, createApp } from '@italent/api';
 import { STANDARD_PROFILES } from '@italent/domain';
 import { getUser, pgErrorCode, setUserStatus, sql, withTenant, type Db } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
+import { createSessionIdentityResolver } from '../../apps/api/src/modules/auth/session-resolver.js';
 import { runOfferSyncSweep } from '../../apps/api/src/modules/offer/sync-scheduler.js';
 import { changeRehireLoginEmail } from '../../apps/api/src/modules/permission/user-provisioning.js';
 import { installProfile } from '../../apps/api/src/modules/permission/standard-profiles.js';
@@ -12,6 +13,7 @@ import { overrideSetting } from '../../apps/api/src/modules/tenant-settings/serv
 import { loginEmailOf } from './AC-EMP-support.js';
 import { OF_NOW } from './AC-OF-BE14a-support.js';
 import { syncWorld } from './AC-OF-BE14b2-support.js';
+import { LIGHT, PEPPERS } from './support/auth-login.js';
 import { expectConsistent, makeOperator, member, newTenant, newUser, rowsOf, unmember } from './support/auth-s1a.js';
 import { plantSession, SAME_ORIGIN, sessionApp } from './support/auth-session.js';
 import { cmd, seedTenantWithMember } from './support/tenant-api.js';
@@ -23,7 +25,7 @@ type Api = Awaited<ReturnType<typeof sessionApp>>;
 const read = <T>(db: Db, tenant: string, query: ReturnType<typeof sql>) =>
   withTenant(db, tenant, async (tx) => rowsOf<T>(await tx.execute(query)));
 
-async function caller(db: Db, api: Api, tenant: string, id: string) {
+async function caller(db: Db, api: Pick<Api, 'app' | 'name'>, tenant: string, id: string) {
   const { token } = await plantSession(db, id, { createdAt: now.getTime() });
   return (path: string, revision: number, body: object = {}, method = 'POST') =>
     async () => {
@@ -39,6 +41,7 @@ async function caller(db: Db, api: Api, tenant: string, id: string) {
         },
         body: JSON.stringify(body),
       });
+      if (res.status === 204) return '204';
       const data = (await res.json()) as { error?: { code: string }; items?: { error?: string }[] };
       return data.error?.code ?? data.items?.[0]?.error ?? String(res.status);
     };
@@ -53,7 +56,7 @@ function signal() {
 }
 type Call = () => Promise<string>;
 function side(call: Call, match: RegExp, after?: RegExp) {
-  return { call, match, after, armed: !after, pid: 0, at: signal(), go: signal() };
+  return { call, match, after, armed: !after, pid: 0, at: signal(), go: signal(), memberLock: '', provisioned: false };
 }
 type Side = ReturnType<typeof side>;
 type Query = {
@@ -75,6 +78,9 @@ function watch(db: Db, deadlocks: string[]) {
   return vi.spyOn(proto, 'execute').mockImplementation(async function (this: Query, ...args: unknown[]) {
     const p = participant.getStore();
     const q = this.queryString.replaceAll('"', '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (p && q.includes('tenant_provision_account(')) p.provisioned = true;
+    if (p?.provisioned && q.includes('from tenant_memberships ') && !p.memberLock)
+      p.memberLock = q.match(/for (?:no key )?update/)?.[0] ?? '';
     if (p && !p.pid) {
       if (p.after?.test(q)) p.armed = true;
       if (p.armed && p.match.test(q)) {
@@ -318,8 +324,10 @@ describe.skipIf(testDbMode() !== 'pg')('DEC-1557 重聘并发', () => {
         : first
           ? side(peer.call, /tenant_lock_account/)
           : side(peer.call, /from tenant_memberships .*for update/, /tenant_lock_account/);
-      const results = await compete(db, f.sync(first), b, first, page ? f.x : undefined);
+      const sync = f.sync(first);
+      const results = await compete(db, sync, b, first, page ? f.x : undefined);
       expect(results).toEqual([cron ? 'synced' : '200', '200']);
+      if (cron) expect(sync.memberLock).toBe('for no key update');
       await f.check();
       await peer.check();
     },
@@ -519,6 +527,209 @@ it.runIf(testDbMode() === 'pg')(
     const accounts = await db.execute(sql`SELECT id,email FROM users WHERE email IN (${original.email},${renamed})`);
     expect(rowsOf(accounts)).toEqual([{ id: x, email: renamed }]);
     await expectConsistent(db, x, (actual, expected) => expect(actual).toEqual(expected));
+  },
+  45000,
+);
+
+async function materialRace(db: Db, archive: Side, sync: Side, archiveFirst: boolean) {
+  const [leader, follower] = archiveFirst ? ([archive, sync] as const) : ([sync, archive] as const);
+  const raw: string[] = [];
+  const spy = watch(db, raw);
+  const tasks: Promise<string>[] = [];
+  async function pause(p: Side) {
+    const task = participant.run(p, p.call).catch((error: unknown) => pgErrorCode(error) ?? (error as Error).name);
+    tasks.push(task);
+    await Promise.race([
+      p.at.ready,
+      task.then((result) => {
+        throw Error('未到达暂停点 ' + p.match.source + ' ' + result);
+      }),
+    ]);
+  }
+  try {
+    await pause(leader);
+    await pause(follower);
+    follower.go.release();
+    const lock = await vi.waitFor(
+      async () => {
+        const [row] = rowsOf<{ locktype: string; mode: string }>(
+          await db.execute(sql`SELECT locktype,mode FROM pg_locks
+          WHERE pid=${follower.pid} AND NOT granted AND ${leader.pid} = ANY(pg_blocking_pids(pid))`),
+        );
+        if (!row) throw Error('后到者未被先到者阻塞');
+        return row;
+      },
+      { interval: 10, timeout: 5000 },
+    );
+    leader.go.release();
+    const results = await Promise.all(tasks);
+    expect({ lock, results, raw }).toEqual({
+      lock: { locktype: 'advisory', mode: archiveFirst ? 'ShareLock' : 'ExclusiveLock' },
+      results: archiveFirst ? ['204', 'synced'] : ['synced', '204'],
+      raw: [],
+    });
+    expect(results).not.toContain('40P01');
+    expect(raw).not.toContain('40P01');
+  } finally {
+    leader.go.release();
+    follower.go.release();
+    await Promise.allSettled(tasks);
+    spy.mockRestore();
+  }
+}
+
+// a 由另一人建规则，归档更换 updated_by 必须检查成员外键。b 由本人创建，排除该外键变化。
+describe.skipIf(testDbMode() !== 'pg')('DEC-1569 定时首次入职与外部管理员归档材料规则', () => {
+  it.each(['a', 'b'].flatMap((part) => [true, false].map((archiveFirst) => ({ part, archiveFirst }))))(
+    'P2-1 $part，归档先持锁=$archiveFirst',
+    async ({ part, archiveFirst }) => {
+      const { db } = database();
+      const w = await syncWorld(db, uniqueSuffix());
+      const t = w.tenant.id;
+      await w.timing({ enabled: false });
+      const x = await newUser(db);
+      const setup = await sessionApp(db, { clock: { now: now.getTime() } });
+      await bootstrapTenantAdmin(db, { tenantId: t, userId: w.user.id }, cmd());
+      const hr = await caller(db, setup, t, w.user.id);
+      expect(
+        await hr(usersPath, 0, {
+          email: x.email,
+          displayName: x.displayName,
+          userType: 'external',
+          businessIdentity: '顾问',
+        })(),
+      ).toBe('201');
+      await bootstrapTenantAdmin(db, { tenantId: t, userId: x.id }, cmd());
+      expect(
+        await read(
+          db,
+          t,
+          sql`SELECT m.status,m.user_type,l.employee_id FROM tenant_memberships m
+        LEFT JOIN permission_user_person_links l USING(tenant_id,user_id) WHERE m.user_id=${x.id}`,
+        ),
+      ).toEqual([{ status: 'active', user_type: 'external', employee_id: null }]);
+      const scope = await w.seeder.request('PUT', '/api/tenant/permission/scopes/' + x.id + '/TenantBase', {
+        user: w.user.id,
+        tenant: t,
+        ifMatch: 0,
+        body: { kind: 'org_range', orgRanges: [{ orgId: w.department.id, includeDescendants: true }] },
+      });
+      expect(scope.status).toBe(200);
+      const clock = () => now.getTime();
+      const app = createApp({
+        db,
+        clock: () => now,
+        identity: createSessionIdentityResolver(db, { production: true, now: clock }),
+        auth: { peppers: PEPPERS, accepted: [LIGHT], now: clock, production: true },
+      });
+      const admin = await caller(db, { app, name: setup.name }, t, x.id);
+      const rules = '/api/tenant/onboarding/material-rules';
+      const create = part === 'a' ? hr : admin;
+      expect(
+        await create(rules, 0, {
+          name: '合成入职材料',
+          orgIds: [w.department.id],
+          priority: 1,
+          items: [{ name: '合成证明', required: true, allowSupplement: true }],
+        })(),
+      ).toBe('201');
+      const [rule] = await read<{ id: string; revision: number; updated_by: string }>(
+        db,
+        t,
+        sql`SELECT id,revision,updated_by FROM onboarding_material_rules`,
+      );
+      expect(rule!.updated_by).toBe(part === 'a' ? w.user.id : x.id);
+      const offer = await w.accepted(await w.social({ personalEmail: x.email }));
+      expect(offer.syncStatus).toBeNull();
+      await w.timing({ enabled: true, mode: 'on_accept_within_days', days: 90 });
+      const archive = side(
+        admin(rules + '/' + rule!.id, rule!.revision, {}, 'DELETE'),
+        archiveFirst ? /auth_hold_tenant/ : /^select pg_advisory_xact_lock\(/,
+      );
+      const sync = side(
+        async () => {
+          const r = await runOfferSyncSweep(db, { tenantId: t, clock: () => now });
+          return r.synced.includes(offer.id) ? 'synced' : (r.errors[0]?.code ?? 'failed');
+        },
+        archiveFirst ? /from offers .*for update/ : /from tenant_memberships .*for (no key )?update/,
+      );
+      await materialRace(db, archive, sync, archiveFirst);
+      if (part === 'a') expect(sync.memberLock).toBe('for no key update');
+      expect(
+        await read(db, t, sql`SELECT archived,updated_by FROM onboarding_material_rules WHERE id=${rule!.id}`),
+      ).toEqual([{ archived: true, updated_by: x.id }]);
+      const saved = await w.read(offer.id);
+      expect(saved.syncStatus).toBe('success');
+      const entry = await w.entryOf(saved);
+      expect(
+        await read(
+          db,
+          t,
+          sql`SELECT m.user_id,m.status,m.user_type FROM tenant_memberships m
+        JOIN permission_user_person_links l USING(tenant_id,user_id) WHERE l.employee_id=${entry.employeeId}`,
+        ),
+      ).toEqual([{ user_id: x.id, status: 'active', user_type: 'internal' }]);
+    },
+    45000,
+  );
+});
+
+it.runIf(testDbMode() === 'pg')(
+  'DEC-1569 P3 旧邮箱已归另一账号，重聘不再尝试锁新属主',
+  async () => {
+    const { db } = database();
+    const f = await offerFixture(db, true, false);
+    const { t, x, w } = f;
+    const old = (await getUser(db, x))!.email!;
+    const other = await w.internEmployee('合成新属主', 'internal');
+    const state = () =>
+      read<{ user_id: string; revision: number; status: string }>(
+        db,
+        t,
+        sql`SELECT m.user_id,m.revision,m.status
+          FROM permission_user_person_links l JOIN tenant_memberships m USING(tenant_id,user_id)
+          WHERE l.employee_id=${other.id}`,
+      );
+    const before = await state();
+    const b = before[0]!.user_id;
+    const otherAccount = (await getUser(db, b))!;
+    const renamed = uniqueSuffix() + '@example.com';
+    const rename = side(
+      () =>
+        withTenant(db, t, async (tx) => {
+          const write = { tenantId: t, userId: w.user.id, now, commandId: randomUUID() };
+          expect(await changeRehireLoginEmail(tx, write, x, renamed)).not.toBeNull();
+          expect(await changeRehireLoginEmail(tx, write, b, old)).not.toBeNull();
+          await tx.execute(sql`SELECT pg_backend_pid()`);
+          return 'renamed';
+        }),
+      /select pg_backend_pid/,
+    );
+    const sync = side(f.sync(false).call, /tenant_lock_account/);
+    expect(await compete(db, sync, rename, false)).toEqual(['failed', 'renamed']);
+    const offer = await w.read(f.offerId);
+    expect(offer).toMatchObject({
+      syncStatus: 'failed',
+      syncReason: 'USER_REBIND_FORBIDDEN',
+      pendingEntryBusinessId: null,
+    });
+    expect((await w.recordsOf(offer.linkedEmployeeId!)).map((r) => r.kind)).toEqual(['hire', 'leave']);
+    expect(
+      await read(
+        db,
+        t,
+        sql`SELECT m.user_id,m.status,m.revision FROM tenant_memberships m
+    JOIN permission_user_person_links l USING(tenant_id,user_id) WHERE l.employee_id=${offer.linkedEmployeeId}`,
+      ),
+    ).toEqual([{ user_id: x, status: 'revoked', revision: f.revoked.revision }]);
+    expect(await state()).toEqual(before);
+    expect(await getUser(db, b)).toMatchObject({
+      email: old,
+      revision: otherAccount.revision + 1,
+      status: otherAccount.status,
+    });
+    expect((await getUser(db, x))?.email).toBe(renamed);
+    expect(sync.provisioned).toBe(false);
   },
   45000,
 );

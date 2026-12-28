@@ -8,7 +8,8 @@ import { JobRound } from '../../apps/api/src/job-round.js';
 import { CalcBlocked, type CalcHandler } from '../../apps/api/src/modules/succession/calc-contract.js';
 import { dispatchCalcJobs } from '../../apps/api/src/modules/succession/calc-jobs.js';
 import { changeCalcRun, enqueueCalcRun, runCalcPage } from '../../apps/api/src/modules/succession/calc-worker.js';
-import { rowsOf } from './support/auth-s1a.js';
+import { platformGuard } from '../../apps/api/src/modules/succession/platform-routes.js';
+import { insertSession, makeOperator, newUser, rowsOf } from './support/auth-s1a.js';
 import { seedTenantWithMember } from './support/tenant-api.js';
 
 const database = useTestDb();
@@ -304,4 +305,90 @@ it('页末 hold 的死锁可接续，身份错误仍外抛并回滚', async () =
   ).rejects.toBe(denied);
   expect(await w.read(id)).toMatchObject({ status: 'pending', consecutive_conflicts: 1, revision: 2, effects: 0 });
   expect(await w.page(id)).toBe('succeeded');
+});
+
+async function platformPage() {
+  const w = await fixture();
+  const { id: userId } = await newUser(w.db);
+  await makeOperator(w.db, userId);
+  const sessionId = await insertSession(w.db, userId, {
+    createdAt: now,
+    lastSeenAt: now,
+    expiresAt: new Date(now.getTime() + 3600000),
+  });
+  const guard = platformGuard(userId, { userId, sessionId, epoch: '0', lockNow: () => now.toISOString() });
+  await w.inTenant(guard.before);
+  return { ...w, id: await w.create(), guard, sessionId };
+}
+
+// 只在当前外层页事务的 SQL 执行点注入数据库异常，保留真实的平台复核与角色切换。
+function injectPlatformError(tx: Tx, at: 'hold' | 'restore', codes: string[]) {
+  const execute = tx.execute.bind(tx);
+  tx.execute = (async (statement: Parameters<Tx['execute']>[0]) => {
+    const prefix =
+      typeof statement === 'string'
+        ? statement
+        : (statement.getSQL().queryChunks[0] as { value?: string[] })?.value?.join('');
+    try {
+      if (at === 'restore' && prefix === 'SET LOCAL ROLE app_user') return await execute(sql`SELECT 1/0`);
+      const result = await execute(statement);
+      if (at === 'hold' && prefix?.includes('auth_hold_platform('))
+        await execute(sql`DO $$ BEGIN RAISE deadlock_detected; END $$`);
+      return result;
+    } catch (error) {
+      codes.push(pgErrorCode(error) ?? 'unknown');
+      throw error;
+    }
+  }) as Tx['execute'];
+}
+
+it('DEC-1569 P2-2 真实平台页末复核首次 40P01 后保留 pending，定时接续', async () => {
+  const w = await platformPage();
+  const codes: string[] = [];
+  const result = await w.page(
+    w.id,
+    {
+      preparePage: async ({ tx }) => injectPlatformError(tx, 'hold', codes),
+    },
+    w.guard.hold,
+  );
+  expect(codes[0]).toBe('40P01');
+  expect(result, '复核与角色恢复的 SQLSTATE ' + codes.join('/')).toBe('pending');
+  expect(await w.read(w.id)).toMatchObject({
+    status: 'pending',
+    revision: 2,
+    consecutive_conflicts: 1,
+    effects: 0,
+    processed: 0,
+  });
+  expect((await w.dispatch()).ids).toEqual([w.id]);
+  expect(await w.read(w.id)).toMatchObject({ status: 'succeeded', consecutive_conflicts: 0, effects: 1, processed: 1 });
+});
+
+it('DEC-1569 P2-2 平台会话撤销时恢复租户角色，原身份错误外抛且不阻断任务', async () => {
+  const w = await platformPage();
+  await w.db.execute(sql`UPDATE auth_sessions SET revoked_at=${now.toISOString()}::timestamptz,revoke_reason='logout'
+    WHERE id=${w.sessionId}`);
+  await w.inTenant(async (tx) => {
+    await expect(w.guard.hold!(tx)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    expect(rowsOf(await tx.execute(sql`SELECT current_user AS role`))).toEqual([{ role: 'app_user' }]);
+  });
+  await expect(w.page(w.id, {}, w.guard.hold)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  expect(await w.read(w.id)).toMatchObject({
+    status: 'pending',
+    revision: 1,
+    consecutive_conflicts: 0,
+    effects: 0,
+    processed: 0,
+  });
+});
+
+it('DEC-1569 P2-2 正常复核后恢复角色本身出错，原样抛出', async () => {
+  const w = await platformPage();
+  await expect(
+    w.inTenant(async (tx) => {
+      injectPlatformError(tx, 'restore', []);
+      await w.guard.hold!(tx);
+    }),
+  ).rejects.toSatisfy((error: unknown) => pgErrorCode(error) === '22012');
 });
