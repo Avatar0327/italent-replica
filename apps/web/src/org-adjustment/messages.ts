@@ -13,6 +13,23 @@ export const labels = {
 } as const;
 
 export const text = {
+  transferView: '明细调整（人员）',
+  transferItems: '人员调动明细',
+  transferFields: {
+    employeeId: '员工',
+    originalDepartmentName: '原部门',
+    departmentId: '目标部门',
+    positionId: '职位',
+    postId: '职务',
+    levelId: '职级',
+    directManagerId: '直属经理',
+    dottedManagerId: '虚线经理',
+    transferTypeCode: '调动类型',
+    reasonCode: '调动原因',
+  },
+  source: '来源',
+  generated: '系统生成',
+  manual: '手工',
   positionView: '明细调整（职位）',
   positionItems: '职位调整明细',
   positionActions: ['新建职位', '变更职位', '停用职位', '复制职位'],

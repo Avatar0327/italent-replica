@@ -1,5 +1,5 @@
 import { useEffect, useReducer } from 'react';
-import { ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
+import { ORG_ADJUSTMENT_OBJECT_CODE, ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useApiClient } from '../foundation/Session.js';
 import { useCommandForm } from '../foundation/forms/useCommandForm.js';
@@ -67,6 +67,15 @@ async function settle(
 }
 type Action = 'create' | 'edit' | 'submit' | 'void';
 const required = ['subject', 'effectiveDate', 'adjustmentRange', 'approvalSubjectOrgId'] as const;
+
+export function useTransferVisible() {
+  const { field, snapshot } = usePermissions(ORG_ADJUSTMENT_OBJECT_CODE);
+  const fields = snapshot.objects[ORG_ADJUSTMENT_OBJECT_CODE]?.viewableFields;
+  return (
+    ORG_ADJUSTMENT_SECTION_FIELDS.transferItems.some((key) => field(key).visible) ||
+    !!fields?.some((key) => key.startsWith('transferItems.'))
+  );
+}
 
 export function useAdjustmentAccess() {
   const permission = usePermissions(ORG_ADJUSTMENT_OBJECT_CODE);
