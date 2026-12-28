@@ -208,7 +208,7 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items>; tran
     (!item && !field('adjustType').editable) ||
     fields.some((f) => f.requiredMark && !f.access.editable && isBlank(base?.[f.name]));
   const denied = create?.denied ?? positionDenied;
-  const warning = !transfer && denied ? text.positionDenied : (create?.warning ?? notice);
+  const warning = !transfer && denied ? text.positionDenied : (notice ?? create?.warning);
   const open = (type: number, next?: OrgItem) => {
     if (transfer) preview.editRead.current++;
     if (!type) create?.resetSources();
