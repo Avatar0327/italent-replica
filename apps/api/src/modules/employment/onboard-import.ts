@@ -110,11 +110,6 @@ function parseRow({ rowNo, values }: ImportSourceRow, today: string): Row {
   return { rowNo, data, errors, managerRowNo: null, level: null };
 }
 
-// DEC-1563② 工号按字符小写，避免整串转换把词尾的 Σ 改成 ς。
-function employeeCodeKey(code: string) {
-  return Array.from(code, (letter) => letter.toLowerCase()).join('');
-}
-
 // 保留所有命中，避免引用重复键时任意挑选上级。
 function indexRows(rows: Row[], key: Key, normalize: (value: string) => string) {
   const index = new Map<string, Row[]>();
@@ -134,15 +129,16 @@ function indexRows(rows: Row[], key: Key, normalize: (value: string) => string) 
   return index;
 }
 
-function rankManagers(rows: Row[]) {
+function rankManagers(rows: Row[], codeKey: (code: string) => string) {
   const sources = indexRows(rows, 'sourceCode', (value) => value);
-  const codes = indexRows(rows, 'code', employeeCodeKey);
+  const codes = indexRows(rows, 'code', codeKey);
   const column = letterOf('directManagerCode');
   const parents = new Map<Row, Row>();
   const done = new Set<Row>();
   for (const row of rows) {
     const key = row.data.directManagerCode ?? '';
-    const matches = new Set([...(sources.get(key) ?? []), ...(codes.get(employeeCodeKey(key)) ?? [])]);
+    const byCode = key ? codes.get(codeKey(key)) : undefined;
+    const matches = new Set([...(sources.get(key) ?? []), ...(byCode ?? [])]);
     if (matches.size > 1) {
       row.errors.push({ column, reason: 'REF_AMBIGUOUS' });
       done.add(row);
@@ -191,7 +187,12 @@ const sourceRow = z.strictObject({
   ),
 });
 
-export function parseOnboardRows(input: unknown, today: string) {
+export async function parseOnboardRows(
+  input: unknown,
+  today: string,
+  // DEC-1568 调用方须由真实数据库按工号唯一索引的同一表达式 lower(code) 计算，按原序返回。
+  lowerCodes: (codes: string[]) => Promise<string[]>,
+) {
   if (!Array.isArray(input) || !input.length || input.length > EXIT_IMPORT_ROW_LIMIT)
     throw new AppError('VALIDATION_FAILED', '导入行数不合法');
   const parsed = z.array(sourceRow).safeParse(input);
@@ -199,7 +200,11 @@ export function parseOnboardRows(input: unknown, today: string) {
     throw new AppError('VALIDATION_FAILED', '请检查导入行号和单元格');
   const rows = parsed.data.map((row) => parseRow(row, today));
   indexRows(rows, 'email', (value) => value.toLowerCase());
-  rankManagers(rows);
+  const codes = rows.flatMap(({ data }) => [data.code, data.directManagerCode]).filter((code) => code !== undefined);
+  const keys = await lowerCodes([...codes]);
+  if (keys.length !== codes.length) throw new Error('工号小写结果数量不符');
+  const keyByCode = new Map(codes.map((code, i) => [code, keys[i]!]));
+  rankManagers(rows, (code) => keyByCode.get(code)!);
   return rows.map((row) => {
     row.errors.sort((a, b) => letters.indexOf(a.column) - letters.indexOf(b.column));
     const data = row.errors.length ? null : row.data;
