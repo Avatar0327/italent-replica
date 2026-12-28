@@ -107,16 +107,18 @@ export const registerImportRoutes: TenantRouteModule = (router, deps) => {
     downloadImport(deps, reader(c), c.req.param('id'), 'source-file'),
   );
   router.get('/api/tenant/imports/batches/:id/rows', async (c) => {
-    const ctx = reader(c);
+    const actor = reader(c);
     const id = c.req.param('id');
-    return withTenant(deps.db, ctx.tenantId, async (tx) => {
-      const kind = await requireImportBatch(tx, ctx, id, 'rows');
+    return withTenant(deps.db, actor.tenantId, async (tx) => {
+      const kind = await requireImportBatch(tx, actor, id, 'rows');
+      const ctx = kind === 'exit' ? actor : { ...actor, authorize: tenantDepsInTransaction(deps, tx).authorize };
       if (!registered(ctx, kind)) throw new AppError('NOT_FOUND', '导入批次不存在');
       const page = historyPage(c);
       const offset = (page - 1) * size;
       const { status, conflictKind } = c.req.query();
       const result = await projectImportResults(tx, ctx, id, undefined, {
         totals: true,
+        trimReasons: true,
         status,
         conflictKind,
         offset,

@@ -4969,6 +4969,13 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/import-authority.ts#importAuthority': [
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
   ],
+  'apps/api/src/modules/employment/import-columns.ts#importColumnAccess': [
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
+  ],
+  'apps/api/src/modules/employment/import-columns.ts#visibleReason': [
+    '#fieldReasons',
+    'apps/api/src/modules/employment/import-reasons.ts#REASON_DISCLOSURE',
+  ],
   'apps/api/src/modules/employment/import-command-result.ts#IMPORT_COMMAND_RESULTS': ['#registration'],
   'apps/api/src/modules/employment/import-command-result.ts#registration': [
     'apps/api/src/modules/command-result/registry.ts#voidedRef',
@@ -4979,7 +4986,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/analytics/stat-xlsx.ts#columnLetters',
     '#headers',
     '#missing',
-    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
   ],
   'apps/api/src/modules/employment/import-download.ts#downloadImport': [
     'apps/api/src/modules/analytics/stat-report-export.ts#XLSX_CONTENT_TYPE',
@@ -4991,8 +4997,9 @@ export const GRAPH: Graph = {
     'apps/api/src/audit/record.ts#recordOperationLog',
     'apps/api/src/audit/request-context.ts#currentAuditRequest',
     'apps/api/src/modules/analytics/stat-xlsx.ts#StatSheet',
+    'apps/api/src/modules/employment/import-columns.ts#importColumnAccess',
+    'apps/api/src/modules/employment/import-columns.ts#visibleReason',
     '#columnPlan',
-    '#fieldReasons',
     '#headers',
     '#labels',
     '#loadFileBatch',
@@ -5001,7 +5008,6 @@ export const GRAPH: Graph = {
     '#results',
     '#write',
     'apps/api/src/modules/employment/import-projection.ts#projectImportResults',
-    'apps/api/src/modules/employment/import-reasons.ts#REASON_DISCLOSURE',
     'apps/api/src/modules/employment/import-workbook.ts#importWorkbook',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
@@ -5066,6 +5072,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-projection.ts#projectRows': [
     'apps/api/src/modules/employment/import-authority.ts#importAuthority',
+    'apps/api/src/modules/employment/import-columns.ts#importColumnAccess',
+    'apps/api/src/modules/employment/import-columns.ts#visibleReason',
     '#projectFacts',
   ],
   'apps/api/src/modules/employment/import-projection.ts#written': ['#writtenThisBatch'],
@@ -5109,6 +5117,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/import-access.ts#requireImportBatch',
     'apps/api/src/modules/employment/import-projection.ts#projectImportResults',
     '#summary',
+    'apps/api/src/modules/permission/module-access.ts#tenantDepsInTransaction',
     'packages/domain/src/employment/exit-import-contract.ts#EXIT_IMPORT_HISTORY_PAGE_SIZE',
   ],
   'apps/api/src/modules/employment/import-routes.ts#route:GET /api/tenant/imports/batches/:id/source-file': [
@@ -5145,6 +5154,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/employment/import-worker.ts#runUnit': [
     'apps/api/src/modules/employment/import-reasons.ts#importReason',
+    '#ImportUnitError',
     '#LEASE',
     '#checkUnitReasons',
     '#own',
