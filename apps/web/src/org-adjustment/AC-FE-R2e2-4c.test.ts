@@ -755,6 +755,7 @@ it.each([undefined, 0, 3])('A6 详情和编辑器按 count=%s 读取，已发请
   expect(region.textContent).not.toContain('978');
 
   expect(button(add).disabled).toBe(false);
+  expect([...region.querySelectorAll('button')].map((b) => b.textContent)).toEqual([add]);
   count = 3;
   empty = false;
   await click('换单');
@@ -963,4 +964,31 @@ it('A3 HTTP 412 也按版本冲突重读，不能按拒绝直接重提', async (
   expect(modal().textContent).toContain(fixture.later);
   expect(button('已核对差异，继续编辑', modal()).disabled).toBe(false);
   expect(writes).toEqual([[endpoint, 'POST', '1', minimum]]);
+});
+
+it('A6 本单职位读取失败后保存被拒，显示 403 具体原因并保留输入，不自动重试', async () => {
+  count = 0;
+  const positions = detail + '/items/position';
+  pending = (url) =>
+    url === positions
+      ? Promise.resolve(Response.json({ error: { code: 'UNAVAILABLE', message: '职位暂不可用' } }, { status: 503 }))
+      : undefined;
+  const reason = '没有该员工在目标部门的任职新增权限';
+  const request = fetch;
+  status = 403;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const result = await request(url, init);
+    if (url !== endpoint || init.method !== 'POST') return result;
+    return Response.json({ error: { code: 'FORBIDDEN', message: reason } }, { status: result.status });
+  });
+  await open();
+  await fill();
+  expect(modal().textContent).toContain('读取失败');
+  await click('保存');
+  expect(writes).toEqual([[endpoint, 'POST', '1', minimum]]);
+  expect(reads.filter((url) => url === positions)).toHaveLength(1);
+  expect(field('员工')?.textContent).toContain('合成员工甲');
+  expect(field('目标部门')!.querySelector('select')!.value).toBe('old');
+  expect(field('调动类型')?.textContent).toContain('平调');
+  expect(modal().textContent).toContain(reason);
 });

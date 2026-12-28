@@ -141,11 +141,12 @@ it('A7 前端新增体经真实调动接口提交、读回与删除，拒绝重�
   const added = (await w.item(id, newOrg(w.a))).items[0]!;
   const changed = (await w.item(id, rename(w.a))).items[0]!;
   const nodes = flatten((await read.preview(id)).roots);
-  const url = detailPath(id) + '/transfer-items';
   const catalog = { types: [{ code: TRANSFER_TYPE, name: '跨部门', formId: FORM_ID }], reasons: [] };
   let revision = await w.revisionOf(id);
-  async function send(method: string, body: object, status: number, itemId?: string) {
-    const res = await w.call(method, itemId ? url + '/' + itemId : url, { body, ifMatch: revision });
+  async function send(expectedMethod: string, body: object, status: number, itemId?: string) {
+    const { method, suffix } = route(itemId ? 'delete' : 'transfer', 'transfer', itemId);
+    expect(method).toBe(expectedMethod);
+    const res = await w.call(method, detailPath(id) + suffix, { body, ifMatch: revision });
     expect(res.status, await res.clone().text()).toBe(status);
     const data = (await res.json()) as { items: OrgItem[]; error?: { details?: { reason?: string } } };
     if (res.ok) {
