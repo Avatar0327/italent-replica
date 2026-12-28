@@ -1,6 +1,13 @@
-import { IdempotencyConflictError, LastTenantAdminError, RevisionConflictError, storageLogCode } from '@italent/db';
+import {
+  IdempotencyConflictError,
+  LastTenantAdminError,
+  pgErrorCode,
+  RevisionConflictError,
+  storageLogCode,
+} from '@italent/db';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { currentAuditRequest } from './audit/request-context.js';
 
 /**
  * 统一错误码（AGENTS.md §10「错误」）。客户端只按 `code` 判断，不解析中文 message。
@@ -109,7 +116,40 @@ export function logErrorCode(error: unknown): void {
   console.error(errorLogCode(error));
 }
 
-/** app.onError：AppError 按码返回；其他异常一律 500，不向客户端泄露内部信息。 */
+// DEC-1556：长任务也通过平台执行器写总回执，只有已核实整条命令在一个事务内的操作可以重提。
+const singleTransactionOps = new Set([
+  'tenant.create',
+  'tenant.provision',
+  'tenant.set_status',
+  'user.create',
+  'user.set_status',
+  'tenant_membership.grant',
+  'tenant_membership.revoke',
+  'system_setting.upsert',
+  'platform_operator.grant',
+  'platform_operator.revoke',
+  'permission.bootstrap_tenant_admin',
+  'license_pool.set_quota',
+  'license_pool.issue',
+  'tenant.standard_profiles.backfill',
+  'tenant.seeds.backfill',
+  'tenant.talent-review.calc-formulas.rebind',
+]);
+
+/** DEC-1555：租户审计和 HTTP 出口共用。只认可本次请求唯一命令回滚时登记的同一个异常。 */
+export function deadlockConflict(error: unknown): AppError | undefined {
+  const request = currentAuditRequest();
+  const scope = request?.state.commands;
+  if (!request?.commandId || scope?.commandCount !== 1 || request.state.usedDerivedCommand) return;
+  const platform = scope.deadlock;
+  const singlePlatform = platform && platform.error === error && singleTransactionOps.has(platform.operation);
+  if (!singlePlatform && request.state.tenantDeadlock !== error) return;
+  if (pgErrorCode(error) === '40P01') {
+    return new AppError('CONFLICT', '并发写入冲突，请刷新后重试', { reason: 'CONCURRENT_WRITE' });
+  }
+}
+
+/** app.onError：模块错误优先，未转换的驱动异常只向日志写错误码。 */
 export function handleError(err: Error, c: Context): Response {
   if (err instanceof AppError || err instanceof LastTenantAdminError)
     return errorResponse(c, err.code, err.message, err.details);
@@ -118,5 +158,7 @@ export function handleError(err: Error, c: Context): Response {
   }
   if (err instanceof IdempotencyConflictError) return errorResponse(c, 'IDEMPOTENCY_CONFLICT', err.message);
   logErrorCode(err);
+  const conflict = deadlockConflict(err);
+  if (conflict) return errorResponse(c, conflict.code, conflict.message, conflict.details);
   return errorResponse(c, 'INTERNAL_ERROR', '服务器内部错误');
 }
