@@ -87,8 +87,14 @@ export async function provisionAccount(
   // 锁序（B-01 §5.5.3）：租户行 → users。外部用户登记、建档入职绑定都经此，先取本租户行再碰账号
   const planned = await holdTenant(tx, write, boundUserId, email);
   if (planned === undefined) {
-    if (boundUserId) await tx.execute(sql`SELECT tenant_lock_account(${boundUserId}::uuid, true)`);
-    else await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
+    if (boundUserId) {
+      await tx.execute(sql`SELECT tenant_lock_account(${boundUserId}::uuid, true)`);
+      // DEC-1569：等锁时旧邮箱可能已归他人，须在按邮箱锁账号前复核绑定账号的登录名。
+      const current = await tx.execute(sql`SELECT 1 FROM tenant_member_accounts(ARRAY[${boundUserId}::uuid])
+        WHERE email = lower(btrim(${email}))`);
+      if (!scopeRows(current).length)
+        throw new AppError('CONFLICT', '人员已绑定用户，不能改绑到另一登录账号', { reason: 'USER_REBIND_FORBIDDEN' });
+    } else await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
   }
   const [row] = scopeRows<{ account_id: string; created: boolean }>(
     await tx.execute(sql`SELECT account_id, created

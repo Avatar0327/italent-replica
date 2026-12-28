@@ -27,6 +27,7 @@ import {
   type OfferType,
 } from '@italent/domain';
 import { AppError } from '../../errors.js';
+import { SYSTEM_USER_ID } from '../../system-actor.js';
 import { lockEstablishment } from '../establishment/store.js';
 import { createEmployee } from '../employment/employees.js';
 import { ruleRejection } from '../employment/activation-checks.js';
@@ -36,6 +37,7 @@ import { visibleEmploymentRecords } from '../employment/visibility.js';
 import { createEmploymentBusiness } from '../employment/write-service.js';
 import { regularizeIntern } from '../employment/intern-regularization.js';
 import { hasPendingRetirement } from '../employment/retire-rehire-eligibility.js';
+import { lockMaterialConfig } from '../onboarding/material-config.js';
 import { appendEmployee } from '../personnel/employee-write.js';
 import { provisionEmployeeUser } from '../permission/user-provisioning.js';
 import { readEffectiveSetting } from '../tenant-settings/service.js';
@@ -150,6 +152,8 @@ async function createSyncTarget(tx: Tx, ctx: OfferSyncContext, offer: OfferRow, 
   await lockEstablishment(tx, base, { initializeDefault: false });
   // 换人会触发来源撤销，须在绑定账号之前锁住签署任务（DEC-1488）。
   if (offer.linkedEmployeeId !== null && !linked) await offerSourceEvents.prelock(tx, ctx, offer.id);
+  // DEC-1569：定时同步先锁材料配置，避免归档持独占锁等账号、同步持账号锁等生成清单。
+  if (ctx.userId === SYSTEM_USER_ID) await lockMaterialConfig(tx, ctx.tenantId, false);
   // DEC-128 / DEC-140：入职类业务同事务绑定租户用户，登录邮箱取 Offer 的个人邮箱；已绑定的人员不改绑（邮箱不同即冲突）
   await provisionEmployeeUser(tx, ctx, {
     employeeId,
