@@ -16,6 +16,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
   auditedFailure,
   classifyCommandFailure,
+  type CommandFailure,
   type CommandPhase,
   failureResponse,
   recordCommandFailure,
@@ -23,7 +24,7 @@ import {
 } from './audit/failures.js';
 import { currentAuditRequest, mappedError } from './audit/request-context.js';
 import { commandTypeOf } from './command-type.js';
-import { AppError } from './errors.js';
+import { AppError, deadlockConflict } from './errors.js';
 import { auditActor } from './system-actor.js';
 import { holdTenant, recheckTenant } from './modules/auth/session-resolver.js';
 import type { TenantContext } from './tenant-context.js';
@@ -225,14 +226,21 @@ const voidedBody = (
   ...(orgsChanged === undefined ? {} : { orgsChanged }),
 });
 
+function beginCommandRequest(commandId: string) {
+  const request = currentAuditRequest();
+  const scope = request?.state.commands;
+  if (scope) scope.commandCount = (scope.commandCount ?? 0) + 1;
+  if (request?.commandId && request.commandId !== commandId) request.state.usedDerivedCommand = true;
+  return request;
+}
+
 export async function runCommand(db: Db, ctx: TenantContext, command: Command): Promise<CommandResult> {
   const commandId = command.id;
   if (commandId === undefined) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', '写请求必须携带 Idempotency-Key');
   if (!COMMAND_ID.test(commandId)) throw new AppError('VALIDATION_FAILED', 'Idempotency-Key 格式不合法');
   const requestHash = commandHash(ctx.userId, command.fingerprint);
   const key = { commandId, requestHash, ctx };
-  const request = currentAuditRequest();
-  if (request?.commandId && request.commandId !== commandId) request.state.usedDerivedCommand = true;
+  const request = beginCommandRequest(commandId);
   const actorUserId = auditActor(ctx.userId);
   const commandType = commandTypeOf(request?.method, request?.path) ?? command.commandType ?? null;
   let [phase, startedLedgerWrite]: [CommandPhase, boolean] = ['execute', false];
@@ -287,12 +295,13 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
       (failure.httpStatus ?? UNCLASSIFIED_ERROR_STATUS) >= 500;
     const rollbackHttpStatus =
       failure.outcome === 'storage_unwritable' ? 503 : (failure.httpStatus ?? UNCLASSIFIED_ERROR_STATUS);
+    const originalFailure = final === raw && !recheckFailed && !failClosed.error;
     // 登记的拒绝先等到截止时刻，再提交失败审计：提交即可见边界（DEC-1126）
     const voided = await recordCommandFailure(
       db,
       { ...scope, occurredAt: await untilBoundary(failClosed) },
       commandId,
-      auditedFailure(failure, mappedStatus(final)),
+      auditedFailure(failure, mappedStatus(final, failure, originalFailure)),
       // 总回执事务的回滚不能证明同请求的派生子事务也回滚。
       confirmedRollback && request?.commandId === commandId && !request.state.usedDerivedCommand && actorUserId
         ? (tx, createdAt) =>
@@ -313,10 +322,16 @@ export async function runCommand(db: Db, ctx: TenantContext, command: Command): 
   }
 }
 
-/** 外层包装（mapErrors / mapErrorsUnder）会把这个异常映射成的应用错误的状态；没有映射则无。 */
-function mappedStatus(error: unknown): number | undefined {
+/** DEC-1555：模块映射优先。回查未命中且未替换原异常时才登记，作废判断仍用原分类。 */
+function mappedStatus(error: unknown, failure: CommandFailure, originalFailure: boolean): number | undefined {
   const mapped = mappedError(error);
-  return mapped instanceof AppError ? mapped.status : undefined;
+  if (mapped instanceof AppError) return mapped.status;
+  const request = currentAuditRequest();
+  if (request && originalFailure && failure.outcome === 'business_failed' && failure.errorCode === '40P01') {
+    request.state.tenantDeadlock = error;
+    return deadlockConflict(error)?.status;
+  }
+  return undefined;
 }
 
 /** 失败审计提交的同一事务里清除本次尝试的在途标记（只有登记过拒绝的尝试留过标记）。 */
