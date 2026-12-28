@@ -47,3 +47,9 @@ export function isImportReason(code: unknown): code is ImportReason {
 export function importReason(code: string): ImportReason {
   return isImportReason(code) ? code : 'RESULT_SCOPE_CHANGED';
 }
+
+export const FIELD_HIDDEN_TEXT = '无查看权限，错误原因已隐藏';
+
+export function isHiddenFieldText(value: string | null | undefined): boolean {
+  return value?.trim() === FIELD_HIDDEN_TEXT;
+}
