@@ -718,7 +718,11 @@ it.each(['transfer', 'detail'])('A5 %s 列序、名称、裁剪占位，生成�
     ).toBeTruthy();
   }
   if (!editor) return;
-  expect(row('manual').querySelectorAll('button')).toHaveLength(1);
+  const actions = [...row('manual').querySelectorAll('button')];
+  expect(actions.map((b) => (b.getAttribute('aria-label') ?? b.textContent)?.replace(/\s/g, ''))).toEqual([
+    '编辑',
+    '删除',
+  ]);
   await click('删除', row('manual'));
   expect(modal().textContent).toContain('合成员工甲');
   await click('取消');
@@ -1267,4 +1271,37 @@ it('E8 弹窗期间重读列表不丢草稿，旧部门晚到的候选作废，�
   expect(field('目标部门')?.querySelector('select')?.value).toBe('old');
   expect(selected('职位')).toBe('现有职位');
   expect(document.body.textContent).not.toMatch(uuid);
+});
+
+it('E10 DEC-1575 原职位被裁剪，只换部门不带职位，400 原文及输入留在编辑器', async () => {
+  const first: TransferRow = { ...manual };
+  hidden.add('transferItems.positionId');
+  delete first.positionId;
+  delete first.positionItemId;
+  const request = fetch;
+  const message = '职位必须属于任职部门';
+  status = 400;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url === detail + '/preview') {
+      const preview = await response.json();
+      preview.roots.push({ key: 'next', orgId: 'next', name: '合成新部门', mark: null, masked: [], children: [] });
+      return Response.json(preview);
+    }
+    if (url === manualPath && init.method === 'PATCH')
+      return Response.json({ error: { code: 'VALIDATION_FAILED', message } }, { status: 400 });
+    return response;
+  });
+  await startEdit(first);
+  const editor = modal();
+  expect(field('职位')).toBeUndefined();
+  expect(field('本单职位')).toBeUndefined();
+  await pick('目标部门', '合成新部门');
+  await click('保存');
+  expect(writes).toEqual([patch({ department: { orgId: 'next' } })]);
+  expect(modal()).toBe(editor);
+  expect(editor.textContent).toContain(message);
+  expect(field('目标部门')?.querySelector('select')?.value).toBe('next');
+  expect(selected('直属经理')).toBe('合成经理');
+  expect(button('保存', editor).disabled).toBe(false);
 });

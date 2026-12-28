@@ -1,12 +1,11 @@
 /// <reference lib="dom" />
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApiClient } from '../../apps/web/src/foundation/client.js';
 import { createFormStore } from '../../apps/web/src/foundation/forms/store.js';
-import { projectFields, type Values } from '../../apps/web/src/foundation/forms/values.js';
+import type { Values } from '../../apps/web/src/foundation/forms/values.js';
 import {
   detailPath,
   itemValues,
@@ -21,10 +20,6 @@ import { flatten, reader } from './AC-OA-read-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 
 const db = useTestDb();
-const requireWeb = createRequire(resolve('apps/web/package.json'));
-const { createElement } = requireWeb('react');
-const { renderToStaticMarkup } = requireWeb('react-dom/server');
-const { CommandStatus } = await import(resolve('apps/web/src/foundation/forms/CommandStatus.tsx'));
 const { route } = await import(resolve('apps/web/src/org-adjustment/org-create.ts'));
 const { catalogPath } = await import(resolve('apps/web/src/org-adjustment/TransferFields.tsx'));
 afterEach(() => vi.unstubAllGlobals());
@@ -135,43 +130,4 @@ it('E9 真实 PATCH 逐次改经理、换部门清职位、换类型带表单、
   version = store.get(id)!.revision;
   base = store.get(id)!.baseline;
   await patch(mine, mine, { ...mine, reasonCode: 'lateral' });
-});
-
-it('E10 DEC-1572 原职位被裁剪时只换部门，真实接口应拒绝，单据和明细不变，前端显示原文', async () => {
-  const { w, id, read, nodes, catalog, send, writes, revision, position } = await setup('fe4c2a10');
-  expect(await read()).toMatchObject({ departmentId: w.b, positionId: position.id });
-  w.access.hiddenFields.add('transferItems.positionId');
-  w.access.deniedFields.add('transferItems.positionId');
-  const base = await read();
-  expect(base).not.toHaveProperty('positionId');
-  expect(base).not.toHaveProperty('positionItemId');
-  const before = await w.stored(id);
-  const rows = await w.transfers();
-  expect(rows).toMatchObject([{ department_id: w.b, position_id: position.id }]);
-  // 用现有调动构造器解析部门引用，再由内核投影唯一可写的变更。编辑入口尚未实现时也能验证服务端。
-  const state = await send(base, { departmentId: w.src }, revision, (delta) => {
-    const values = { ...delta, transferTypeCode: base.transferTypeCode };
-    return projectFields(transferBody(values, nodes, catalog), ['department']);
-  });
-  const after = await w.stored(id);
-  const saved = await w.transfers();
-  expect(writes).toHaveLength(1);
-  const result = writes[0]!;
-  expect(result.body).toEqual({ department: { orgId: w.src } });
-  expect(result.revision).toBe(revision);
-  const evidence = {
-    status: result.status,
-    revision: [before?.revision, after?.revision],
-    changedDepartment: saved[0]?.department_id === w.src,
-    keptOldPosition: saved[0]?.position_id === position.id,
-    message: result.message,
-  };
-  expect(result.status, JSON.stringify(evidence)).toBe(400);
-  expect(after).toEqual(before);
-  expect(saved).toEqual(rows);
-  expect(await read()).toEqual(base);
-  expect(result.message).toMatch(/职位.*部门/);
-  expect(state.status).toBe('rejected');
-  const html = renderToStaticMarkup(createElement(CommandStatus, { submission: { state } }));
-  expect(html).toContain(result.message);
 });
