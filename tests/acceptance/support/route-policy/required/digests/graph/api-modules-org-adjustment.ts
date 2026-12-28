@@ -588,7 +588,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#scopeAllows',
   ],
   'apps/api/src/modules/org-adjustment/disclosure.ts#visibleItems': ['#orgInScope'],
-  'apps/api/src/modules/org-adjustment/envelope.ts#TRANSFER_POSITION_MISMATCH': ['#POSITION_MESSAGE'],
+  'apps/api/src/modules/org-adjustment/envelope.ts#TRANSFER_POSITION_MISMATCH': [
+    '#POSITION_MESSAGE',
+    '#TRANSFER_DEPARTMENT_FIELD',
+  ],
   'apps/api/src/modules/org-adjustment/envelope.ts#WholeCheckError': ['#wholeVerdict'],
   'apps/api/src/modules/org-adjustment/envelope.ts#capIssues': ['#CHECK_LIMIT'],
   'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenError': [
@@ -599,9 +602,9 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenRowIssues': ['#HIDDEN_ROW_INVALID', '#without'],
   'apps/api/src/modules/org-adjustment/envelope.ts#hidePositionMismatch': [
-    '#TRANSFER_DEPARTMENT_FIELD',
     '#TRANSFER_POSITION_MISMATCH',
     '#sees',
+    '#sourceFields',
   ],
   'apps/api/src/modules/org-adjustment/envelope.ts#hideUsedCode': [
     '#ORG_CODE_DUPLICATE',
@@ -624,6 +627,7 @@ export const GRAPH: Graph = {
     '#EMPLOYEE_FIELD',
     '#FIELD_KEY',
     '#HIDDEN_VALIDATION_MESSAGE',
+    '#WholeCheckError',
     '#capIssues',
     '#hidePositionMismatch',
     '#hideUsedCode',
@@ -2737,7 +2741,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferPositionIssues': [
     'apps/api/src/modules/org-adjustment/envelope.ts#TRANSFER_POSITION_MISMATCH',
     'apps/api/src/modules/org-adjustment/position-items.ts#jobOrgsAt',
-    'apps/api/src/modules/org-adjustment/position-items.ts#positionMissing',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw': ['#transferTargetFields'],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#employmentAllowed': [

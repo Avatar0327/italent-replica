@@ -20,7 +20,7 @@ import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { bumpRevision } from './items-store.js';
 import { itemRef, loadWorld, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
 import type { CopyNeed } from './deactivation-transfer.js';
-import { jobOrgsAt, positionMissing, type PositionChange } from './position-items.js';
+import { jobOrgsAt, type PositionChange } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import {
   auditTransfer,
@@ -401,13 +401,7 @@ export function assertOrgItemTarget(world: ItemWorld, draft: TransferContent, hi
 }
 
 /** DEC-1575①：整单按生效日批取已有职位。新组织还没有正式 ID，不可能拥有已有职位。 */
-export async function transferPositionIssues(
-  tx: Tx,
-  tenantId: string,
-  date: string,
-  rows: readonly TransferItem[],
-  mode: 'save' | 'check',
-) {
+export async function transferPositionIssues(tx: Tx, tenantId: string, date: string, rows: readonly TransferItem[]) {
   const manual = rows.flatMap((row) =>
     !row.generatedByItemId && row.positionId ? [{ row, positionId: row.positionId }] : [],
   );
@@ -416,8 +410,7 @@ export async function transferPositionIssues(
   const positions = await jobOrgsAt(tx, tenantId, ids, date);
   return manual.flatMap(({ row, positionId }) => {
     const position = positions.get(positionId);
-    // 写入陌生 ID 与引用陌生职位明细同形；整单检查须保留行问题，交给信封折叠和裁剪。
-    if (!position && mode === 'save') throw positionMissing();
+    // 正式职位不存在、已失效和属于其他部门同形，避免由回执推断范围外职位是否存在。
     if (row.departmentId && position?.orgId === row.departmentId) return [];
     return [{ section: 'transfer' as const, itemId: row.id, seq: row.seq, ...TRANSFER_POSITION_MISMATCH }];
   });
@@ -425,10 +418,10 @@ export async function transferPositionIssues(
 
 /** 只在首次保存或单行刷新、完成授权后调用。提交和审批编辑由整单检查列出问题行，重放不重判归属。 */
 export async function assertTransferPosition(tx: Tx, row: TransferItem, date: string) {
-  const [problem] = await transferPositionIssues(tx, row.tenantId, date, [row], 'save');
+  const [problem] = await transferPositionIssues(tx, row.tenantId, date, [row]);
   if (problem) {
-    const { reason, message, fields } = problem;
-    throw new AppError('VALIDATION_FAILED', message, { reason, fields });
+    const { reason, message, field, fields } = problem;
+    throw new AppError('VALIDATION_FAILED', message, { reason, field, fields });
   }
 }
 

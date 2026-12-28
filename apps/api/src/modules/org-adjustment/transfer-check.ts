@@ -74,6 +74,6 @@ export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<Item
       issues.push(issue(row, 'ORG_ADJUSTMENT_STAGED_REFERENCE', '调动目标引用的组织明细不存在或仍是暂存'));
     }
   }
-  issues.push(...(await transferPositionIssues(tx, world.tenantId, world.view.effectiveDate, rows, 'check')));
+  issues.push(...(await transferPositionIssues(tx, world.tenantId, world.view.effectiveDate, rows)));
   return [...issues, ...(await transferBaselineIssues(tx, world))];
 }
