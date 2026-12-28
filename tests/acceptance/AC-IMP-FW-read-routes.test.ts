@@ -54,6 +54,10 @@ async function world(assignment: Partial<ImportKindHandler> = {}) {
   for (const kind of ['tenant', 'onboard'] as const)
     kinds.register(
       fakeKind(kind, {
+        fileColumns: () => [
+          { letter: 'B', title: '合成标记乙', object: null, field: null },
+          { letter: 'C', title: '合成标记丙', object: null, field: null },
+        ],
         authorize: async () => access.allowed,
         canReadTenantResults: async () => access.full,
         readObjects: ['employee', 'profile', 'education', 'hire'],

@@ -5,6 +5,7 @@ import { getModuleViewableFieldsInTransaction } from '../permission/module-acces
 import { errorCell, loadErrorFileRows, shownColumns } from './exit-import-file.js';
 import { and, eq, sql, importRowResults as results, type Tx } from '@italent/db';
 import type { ImportKindHandler } from './import-kind.js';
+import { importColumnAccess, visibleReason } from './import-columns.js';
 import { requireImportBatch } from './import-access.js';
 import { importAuthority, type ImportObject, type ImportViewer, type Authority } from './import-authority.js';
 import { sources, REASON_DISCLOSURE as rules, type GateSource } from './import-reasons.js';
@@ -86,7 +87,7 @@ async function projectRowResult(viewer: Viewer, row: Row) {
 }
 
 type Query = { offset?: number; limit?: number; status?: string; overwrites?: boolean };
-type ReadQuery = Query & { totals?: boolean; conflictKind?: string; file?: boolean };
+type ReadQuery = Query & { totals?: boolean; conflictKind?: string; file?: boolean; trimReasons?: boolean };
 const rollback = 'EMPLOYEE_GROUP_ROLLED_BACK';
 
 // §8.0：只接受批次号，整批投影并解析跨页归因后，才能筛选、计数和切页。
@@ -141,8 +142,14 @@ async function projectRows(
     },
   };
   const page = await projectFacts(viewer, facts, query);
+  const columnsFor = query.trimReasons && handler ? importColumnAccess(tx, ctx, handler) : undefined;
   const items = [];
-  for (const { fact, overwrite: _overwrite, ...row } of page.items) {
+  for (const { fact, overwrite: _overwrite, origin, ...row } of page.items) {
+    if (columnsFor && (row.errors.length || row.causeReason)) {
+      const { visible } = await columnsFor(row.sheet);
+      for (const error of row.errors) error.reason = visibleReason(visible, error.reason, error.column);
+      if (row.causeReason) row.causeReason = visibleReason(visible, row.causeReason, origin?.column);
+    }
     if (query.file || !row.conflictKind || !handler?.conflict) items.push(row);
     else {
       const { key, summary, overwriteFields } = await handler.conflict(tx, ctx, fact);
@@ -185,7 +192,7 @@ async function projectFacts(viewer: Viewer, facts: Row[], query: ReadQuery) {
       const file = query.file
         ? { causeColumn: origin?.column ?? null, targetType: row.targetId ? viewer.object(fact) : null }
         : {};
-      return { ...row, causeReason: origin?.reason ?? null, ...file, fact, overwrite };
+      return { ...row, causeReason: origin?.reason ?? null, ...file, fact, overwrite, origin };
     })
     .filter((row) => !query.conflictKind || row.conflictKind === query.conflictKind)
     .filter((row) => !query.status || row.status === query.status);
