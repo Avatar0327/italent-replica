@@ -14,6 +14,7 @@ import { choices, dateField, refField, useCreateAccess, type Props } from './Cre
 import { EditorActions } from './EditorActions.js';
 import { text } from './messages.js';
 import { display, itemValues, missing, noParent, positionBody, type OrgItem } from './model.js';
+import { useTransferFields, type TransferOptions } from './TransferFields.js';
 import { useOrgCreate } from './org-create.js';
 
 const tableLayout = { rowKey: 'id', size: 'small', pagination: false, scroll: { x: 'max-content' } } as const;
@@ -184,7 +185,10 @@ function usePositionFields(
   return { fields, state: state && differences ? { ...state, differences } : state };
 }
 
-export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
+export function PositionEditor(props: Props & { remote: RemoteState<Items>; transfer?: TransferOptions }) {
+  const { transfer } = props;
+  const section = transfer ? 'transfer' : 'position';
+  const actions = transfer ? [text.addTransfer] : text.positionActions;
   const { row, roots, remote, preview, refresh } = props;
   const { field, positionAllowed, dateVisible, peopleDate } = useCreateAccess(true);
   const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
@@ -194,14 +198,20 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
   const nodes = choices(roots);
   const orgs = nodes.flatMap((n) => (n.itemId && !n.orgId ? [{ id: n.itemId, name: n.name }] : []));
   const date = peopleDate(row, form);
-  const { fields, state } = usePositionFields(kind, field, date, nodes, base, form.state);
+  const position = usePositionFields(kind, field, date, nodes, base, form.state);
+  const create = useTransferFields(transfer, kind ? date : '', nodes);
+  const fields = create?.fields ?? position.fields;
+  const state = transfer ? form.state : position.state;
   const dates = dateField(form, dateVisible);
-  const denied =
+  const positionDenied =
     !positionAllowed(kind) ||
     (!item && !field('adjustType').editable) ||
     fields.some((f) => f.requiredMark && !f.access.editable && isBlank(base?.[f.name]));
-  const warning = denied ? text.positionDenied : notice;
+  const denied = create?.denied ?? positionDenied;
+  const warning = !transfer && denied ? text.positionDenied : (create?.warning ?? notice);
   const open = (type: number, next?: OrgItem) => {
+    if (transfer) preview.editRead.current++;
+    if (!type) create?.resetSources();
     form.clear();
     setItem(next);
     setKind(type);
@@ -216,10 +226,10 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
     );
   }
   return (
-    <section aria-label={text.positionView}>
+    <section aria-label={transfer ? text.transferView : text.positionView}>
       <Space wrap className="oa-preview-controls">
-        {text.positionActions.map((label, index) =>
-          positionAllowed(index + 1) ? (
+        {actions.map((label, index) =>
+          (transfer ? transfer.allowed : positionAllowed(index + 1)) ? (
             <Button key={label} disabled={form.locked || preview.loading} onClick={() => open(index + 1)}>
               {label}
             </Button>
@@ -231,21 +241,23 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items> }) {
         mode="modal"
         recordKey={row.id + '/' + (item?.id ?? kind)}
         initialValues={base}
-        title={item ? text.editItem : (text.positionActions[kind - 1] ?? '')}
+        title={item ? text.editItem : (actions[kind - 1] ?? '')}
         groups={[{ title: '', fields: [...fields, ...dates] }]}
         notice={date ? warning : text.unverifiableDate}
         submission={{ ...form, state, locked: form.locked || !date || denied }}
         onClose={() => open(0)}
         onSubmit={async (values) => {
-          const body = (sent: typeof values) => positionBody(sent, nodes, item ? undefined : kind);
+          const body = create?.body ?? ((sent: typeof values) => positionBody(sent, nodes, item ? undefined : kind));
           const editable = fields.filter((f) => f.access.visible && f.access.editable).map((f) => f.name);
           if (base && !changedFields(values, base, editable).length) return;
-          const entry = item ? 'edit' : 'position';
-          await save({ section: 'position', entry, itemId: item?.id, baseline: base, body }, values, editable);
+          const entry = item ? 'edit' : section;
+          await save({ section, entry, itemId: item?.id, baseline: base, body }, values, editable);
         }}
       />
       {!kind && <ItemStatus form={form} notice={notice} dates={dates} />}
-      <PositionTable date={date} remote={remote} orgs={{ items: orgs }} editor={props} editButton={editButton} />
+      {transfer?.table ?? (
+        <PositionTable date={date} remote={remote} orgs={{ items: orgs }} editor={props} editButton={editButton} />
+      )}
     </section>
   );
 }
