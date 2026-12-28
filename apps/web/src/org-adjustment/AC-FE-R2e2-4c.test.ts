@@ -992,3 +992,279 @@ it('A6 本单职位读取失败后保存被拒，显示 403 具体原因并保�
   expect(field('调动类型')?.textContent).toContain('平调');
   expect(modal().textContent).toContain(reason);
 });
+
+// 4c-2a 复用人员分区、权限与候选夹具。列表与回执分开，不能用 PATCH 回执代替重读。
+const edit = '编辑明细';
+const confirmEdit = '已核对差异，继续编辑';
+const manualPath = endpoint + '/manual';
+const manual = { ...original, positionItemId: null, positionId: position, departmentItemId: null };
+type TransferRow = Record<string, unknown>;
+function editResponses(first: TransferRow = manual, latest: TransferRow | null = first) {
+  const request = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url === list) {
+      const item = revision === 1 ? first : latest;
+      return Response.json({ items: item ? [item, generated] : [generated], section: 'transfer' });
+    }
+    if (url !== manualPath || init.method !== 'PATCH') return response;
+    if (status === 412)
+      return Response.json({ error: { code: 'PRECONDITION_FAILED', message: '版本过期' } }, { status });
+    if (status === 409) {
+      revision++;
+      return Response.json({ error: { code: 'REVISION_CONFLICT', message: '版本冲突' } }, { status });
+    }
+    if (!response.ok) return response;
+    return Response.json({ adjustmentId: 'adjust', revision, items: [{ id: 'manual' }] });
+  });
+}
+async function startEdit(first?: TransferRow, latest?: TransferRow | null) {
+  editResponses(first, latest);
+  await open();
+  await click(edit, row('manual'));
+}
+const selected = (label: string) => field(label)?.querySelector('.ant-select-selection-item')?.textContent;
+async function clearChoice(label: string) {
+  const clear = field(label)?.querySelector('.ant-select-clear');
+  expect(clear, label).toBeTruthy();
+  await act(async () => {
+    clear!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  });
+}
+const patch = (body: object, version = 1) => [manualPath, 'PATCH', String(version), body];
+
+it('E1 员工姓名只读，无改动零请求，只改直属经理仅发该键，成功后读回列表', async () => {
+  const base = { ...manual, withEstablishment: true, linkage: { adjustSalary: true } };
+  await startEdit(base, { ...base, departmentName: '保存后读回部门', directManagerId: b });
+  expect(field('员工')?.textContent).toContain('合成员工甲');
+  expect(field('员工')?.querySelector('input')).toBeNull();
+  await click('保存');
+  expect(writes).toEqual([]);
+  await click(edit, row('manual'));
+  await pick('直属经理', '合成员工乙');
+  const from = reads.length;
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+  expect(reads.slice(from).filter((url) => url === detail || url === list)).toEqual([detail, list]);
+  expect(row('manual').textContent).toContain('保存后读回部门');
+  expect(reads.some((url) => url.startsWith(employees + '?'))).toBe(true);
+  expect(reads.some((url) => url.includes('person-candidates'))).toBe(false);
+});
+
+it.each(['lateral', 'any'])('E2 换部门清职位，换类型联动表单和原因 %s', async (reasonCode) => {
+  await startEdit({ ...manual, reasonCode });
+  expect(selected('职位')).toBe('现有职位');
+  await pick('目标部门', '本单部门1');
+  expect(selected('职位')).toBeUndefined();
+  expect(selected('本单职位')).toBeUndefined();
+  await pick('调动类型', '晋升');
+  expect(selected('调动原因')).toBe(reasonCode === 'any' ? '通用原因' : undefined);
+  await click('保存');
+  const reason = reasonCode === 'any' ? {} : { reasonCode: null };
+  expect(writes).toEqual([
+    patch({ department: { itemId: 'new' }, positionId: null, transferTypeCode: 'up', formId: 'formB', ...reason }),
+  ]);
+});
+
+it.each([true, false])('E2 下级字段可见=%s，只清可见的旧值，保留拒绝原文和选择', async (visible) => {
+  const first: TransferRow = { ...manual };
+  for (const key of ['positionId', 'reasonCode']) {
+    (visible ? readonly : hidden).add('transferItems.' + key);
+    if (!visible) delete first[key];
+  }
+  if (!visible) delete first.positionItemId;
+  status = visible ? 403 : 400;
+  await startEdit(first);
+  await pick('目标部门', '本单部门1');
+  await pick('调动类型', '晋升');
+  await click('保存');
+  const clear = visible ? { positionId: null, reasonCode: null } : {};
+  expect(writes).toEqual([patch({ department: { itemId: 'new' }, transferTypeCode: 'up', formId: 'formB', ...clear })]);
+  expect(modal().textContent).toContain('保存被拒' + status);
+  expect(selected('调动类型')).toBe('晋升');
+});
+
+it('E3 职位和本单职位双向互换，只提交新引用', async () => {
+  const next = { ...manual, positionId: null, positionItemId: 'copy' };
+  await startEdit(manual, next);
+  await pick('本单职位', '本单复制1');
+  expect(selected('职位')).toBeUndefined();
+  await click('保存');
+  await click(edit, row('manual'));
+  expect(selected('本单职位')).toBe('本单复制2');
+  await pick('职位', '现有职位');
+  expect(selected('本单职位')).toBeUndefined();
+  await click('保存');
+  expect(writes).toEqual([patch({ positionItemId: 'copy' }), patch({ positionId: position }, 2)]);
+});
+
+it('E3 虚线经理读回空不推断清空，撤销不提交，点清空按钮才发 null', async () => {
+  await startEdit();
+  expect(selected('虚线经理')).toBeUndefined();
+  expect(button('清空虚线经理', modal()).getAttribute('aria-pressed')).toBe('false');
+  await pick('虚线经理', '合成员工乙');
+  await clearChoice('虚线经理');
+  await click('保存');
+  expect(writes).toEqual([]);
+  await click(edit, row('manual'));
+  await click('清空虚线经理', modal());
+  await click('保存');
+  expect(writes).toEqual([patch({ dottedManagerId: null })]);
+});
+
+it('E3 清空普通可空字段发 null，撤销虚线经理的选择恢复原值', async () => {
+  await startEdit({ ...manual, dottedManagerId: manager });
+  await pick('虚线经理', '合成员工乙');
+  await clearChoice('虚线经理');
+  expect(selected('虚线经理')).toBe('合成经理');
+  for (const name of ['职务', '职级', '直属经理', '调动原因']) await clearChoice(name);
+  await click('保存');
+  expect(writes).toEqual([patch({ postId: null, levelId: null, directManagerId: null, reasonCode: null })]);
+});
+
+it.each(['仅经理', 'create', 'Transfer.Hr', '仅摘要', '全只读'])('E4 手工行编辑权限 %s，生成行无编辑', async (mode) => {
+  if (mode === '仅摘要') recordMode = '仅摘要';
+  if (mode === 'create' || mode === 'Transfer.Hr') readonly.add(mode);
+  if (mode === '仅经理' || mode === '全只读') {
+    for (const key of ORG_ADJUSTMENT_SECTION_FIELDS.transferItems)
+      if (mode === '全只读' || key !== 'transferItems.directManagerId') readonly.add(key);
+  }
+  await open();
+  expect(button(edit, row('generated'))).toBeUndefined();
+  if (mode !== '仅经理') return expect(button(edit, row('manual'))).toBeUndefined();
+  expect(button(add)).toBeUndefined();
+  await click(edit, row('manual'));
+  await pick('直属经理', '合成员工乙');
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+});
+
+it.each([409, 412])('E5 %i 重读保留用户输入，未改取新值，缺字段提示无权，确认前禁止重提', async (code) => {
+  const latest: TransferRow = { ...manual, reasonCode: 'any' };
+  delete latest.directManagerId;
+  delete latest.dottedManagerId;
+  await startEdit(manual, latest);
+  await pick('直属经理', '合成员工乙');
+  status = code;
+  await click('保存');
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(selected('直属经理')).toBe('合成员工乙');
+  expect(selected('调动原因')).toBe('通用原因');
+  expect(modal().querySelector('table')?.textContent).toContain('不在可见范围');
+  expect(document.body.textContent).not.toMatch(uuid);
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+  await click(confirmEdit, modal());
+  status = 200;
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b }), patch({ directManagerId: b }, 2)]);
+});
+
+it('E5 冲突时原行消失，显示不可用提示，不能确认或重发', async () => {
+  await startEdit(manual, null);
+  await pick('调动原因', '通用原因');
+  status = 409;
+  await click('保存');
+  expect(modal().textContent).toContain('该明细已不存在或无权查看');
+  expect(button(confirmEdit)).toBeUndefined();
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(writes).toHaveLength(1);
+});
+
+it('E6 只读区逐字段显示名称，引用不可见时显示隐藏文案，不从候选列表取名', async () => {
+  for (const key of ORG_ADJUSTMENT_SECTION_FIELDS.transferItems)
+    if (key !== 'transferItems.reasonCode') readonly.add(key);
+  await startEdit({ ...manual, dottedManagerId: b });
+  const labels = {
+    员工: '合成员工甲',
+    目标部门: '已有部门',
+    职位: '现有职位',
+    职务: '合成职务',
+    职级: '合成职级',
+    直属经理: '合成经理',
+    虚线经理: '合成员工乙',
+    调动类型: '平调',
+  };
+  for (const [label, name] of Object.entries(labels)) {
+    expect(field(label)?.textContent, label).toContain(name);
+    expect(field(label)?.querySelector('input,select')).toBeNull();
+  }
+  expect(reads.some((url) => url.startsWith(employees + '?'))).toBe(false);
+  expect(document.body.textContent).not.toMatch(uuid);
+  await click('取消');
+  await click('换单');
+  await click(edit, row('hidden'));
+  expect(field('员工')?.textContent).toContain('不在可见范围');
+  expect(field('职位')?.textContent).toContain('不在可见范围');
+  expect(document.body.textContent).not.toMatch(uuid);
+});
+
+it('E6 核对区逐项显示名称，含本单引用、被裁剪引用和用户改动', async () => {
+  const latest = {
+    ...manual,
+    departmentId: null,
+    departmentItemId: 'new',
+    departmentName: null,
+    positionId: null,
+    positionItemId: local,
+    postId: null,
+    levelId: inaccessible,
+    directManagerId: null,
+    dottedManagerId: manager,
+    transferTypeCode: 'up',
+    formId: 'formB',
+    reasonCode: 'promotion',
+  };
+  await startEdit(manual, latest);
+  await pick('直属经理', '合成员工乙');
+  status = 409;
+  await click('保存');
+  const entries = [...modal().querySelectorAll('table tbody tr')];
+  const columns = (label: string) => entries.find((r) => r.querySelector('td')?.textContent === label)?.textContent;
+  for (const [label, expected] of Object.entries({
+    目标部门: ['已有部门', '本单部门2'],
+    职位: ['现有职位'],
+    本单职位: ['新部门职位'],
+    职务: ['合成职务'],
+    职级: ['合成职级', '不在可见范围'],
+    直属经理: ['合成经理', '合成员工乙'],
+    虚线经理: ['合成经理'],
+    调动类型: ['平调', '晋升'],
+    调动原因: ['平调原因', '晋升原因'],
+  })) {
+    for (const name of expected) expect(columns(label), label).toContain(name);
+  }
+  expect(field('员工')?.textContent).toContain('合成员工甲');
+  expect(document.body.textContent).not.toMatch(uuid);
+  expect(modal().textContent).not.toMatch(/formA|formB|lateral|promotion|"move"|"up"|"old"|"new"/);
+});
+
+it('E7 旧部门、类型、原因及本单职位已不在候选中，仍能只改直属经理', async () => {
+  await startEdit({ ...original, departmentId: inaccessible, transferTypeCode: 'expired', reasonCode: 'gone' });
+  expect(modal().textContent).not.toMatch(/expired|gone/);
+  expect(document.body.textContent).not.toMatch(uuid);
+  await pick('直属经理', '合成员工乙');
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+});
+
+it('E8 弹窗期间重读列表不丢草稿，旧部门晚到的候选作废，关窗重开不串输入', async () => {
+  const release = defer((url) => url.startsWith('/api/tenant/job/positions?'));
+  await startEdit();
+  pending = undefined;
+  await pick('目标部门', '本单部门1');
+  await release({ items: [{ id: inaccessible, name: '旧部门迟到职位' }] });
+  expect((await options('职位')).map((o) => o.textContent)).not.toContain('旧部门迟到职位');
+  await pick('直属经理', '合成员工乙');
+  status = 409;
+  await click('保存');
+  expect(reads.filter((url) => url === list)).toHaveLength(2);
+  expect(field('目标部门')?.querySelector('select')?.value).toBe('new');
+  expect(selected('直属经理')).toBe('合成员工乙');
+  await click(confirmEdit, modal());
+  await click('取消');
+  await click(edit, row('manual'));
+  expect(selected('直属经理')).toBe('合成经理');
+  expect(field('目标部门')?.querySelector('select')?.value).toBe('old');
+  expect(selected('职位')).toBe('现有职位');
+  expect(document.body.textContent).not.toMatch(uuid);
+});
