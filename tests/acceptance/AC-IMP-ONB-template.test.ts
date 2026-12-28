@@ -214,7 +214,7 @@ it('AC-IMP-ONB DEC-1553 V4 下载按列定义逐一绑定对象和字段，未�
   expect(columns.map((c) => [c.letter, c.title])).toEqual(letters.map((l, i) => [l, titles[i]]));
   expect(columns.map((c) => [c.object, c.field])).toEqual([
     [null, null],
-    [employee, 'sourceCode'],
+    [employee, 'code'],
     [employee, 'code'],
     [employee, 'name'],
     [profile, 'email'],

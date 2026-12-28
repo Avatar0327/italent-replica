@@ -167,14 +167,14 @@ it('AC-IMP-ONB DEC-1553 V7 去空白后整格隐藏文案优先于所有校验�
   expect(one({ AC: remarks })).toMatchObject({ data: { remarks }, errors: [] });
 });
 
-it('AC-IMP-ONB DEC-1553 V8 三键忽略大小写，所有重复行都报，空值不重复', () => {
+it('AC-IMP-ONB DEC-1563 V8 源编码按原文，工号及邮箱忽略大小写，所有重复行都报，空值不重复', () => {
   const duplicates = ['B', 'C', 'E'].map((c) => issue(c, 'DUPLICATE_IN_FILE'));
   const missing = ['B', 'C', 'E'].map((c) => issue(c, 'REQUIRED'));
   const empty = { B: ' ', C: '', E: ' ' };
   const rows = parseOnboardRows(
     [
       row(2),
-      row(3, { B: ' s2 ', C: 'c2', E: 'user2@example.com', D: ' ' }),
+      row(3, { B: ' S2 ', C: 'c2', E: 'user2@example.com', D: ' ' }),
       row(4, empty),
       row(5, empty),
       row(6, { C: 'C2' }),
@@ -249,4 +249,46 @@ it('AC-IMP-ONB DEC-1553 V8 非空重复邮箱即使格式不合也一次报全',
   const rows = parseOnboardRows([row(2, { E: 'bad' }), row(3, { E: ' BAD ' })], today);
   const both = [issue('E', 'INVALID_EMAIL'), issue('E', 'DUPLICATE_IN_FILE')];
   expect(rows.map((r) => r.errors)).toEqual([both, both]);
+});
+
+it.each(['B', 'AB'])('AC-IMP-ONB DEC-1563① V11 原型上的 %s 整批拒绝', (column) => {
+  const values = Object.assign(Object.create(column === 'B' ? { B: 'INHERITED' } : { AB: 7 }), row(3).values);
+  if (column === 'B') delete values.B;
+  expect(() => parseOnboardRows([row(2), { rowNo: 3, values }], today)).toThrow(
+    expect.objectContaining({ code: 'VALIDATION_FAILED' }),
+  );
+});
+
+const ranks = (input: ReturnType<typeof row>[]) =>
+  parseOnboardRows(input, today).map(({ managerRowNo, level, errors }) => [managerRowNo, level, errors]);
+
+it('AC-IMP-ONB DEC-1563② V8 V10 工号按字符小写，词尾大写西格玛也参与重复和歧义', () => {
+  const duplicate = [issue('C', 'DUPLICATE_IN_FILE')];
+  expect(ranks([row(2, { C: 'ΟΣ' }), row(3, { C: 'οσ' }), row(4, { AB: 'οσ' })])).toEqual([
+    [null, 0, duplicate],
+    [null, 0, duplicate],
+    [null, null, [issue('AB', 'REF_AMBIGUOUS')]],
+  ]);
+  expect(ranks([row(2, { C: 'οσ' }), row(3, { AB: 'ΟΣ' })])).toEqual([
+    [null, 0, []],
+    [2, 1, []],
+  ]);
+});
+
+it('AC-IMP-ONB DEC-1563④ V8 V10 源编码去首尾空白后区分大小写', () => {
+  expect(ranks([row(2, { B: 'A1' }), row(3, { B: ' a1 ' }), row(4, { AB: ' a1 ' })])).toEqual([
+    [null, 0, []],
+    [null, 0, []],
+    [3, 1, []],
+  ]);
+});
+
+it('AC-IMP-ONB DEC-1563⑤ V10 歧义行下游仅保留上级行号', () => {
+  const duplicate = [issue('C', 'DUPLICATE_IN_FILE')];
+  expect(ranks([row(2, { C: 'KEY' }), row(3, { C: 'key' }), row(4, { AB: 'KEY' }), row(5, { AB: 'C4' })])).toEqual([
+    [null, 0, duplicate],
+    [null, 0, duplicate],
+    [null, null, [issue('AB', 'REF_AMBIGUOUS')]],
+    [4, null, []],
+  ]);
 });
