@@ -1,6 +1,6 @@
 /** AC-OA-08 / 15 / 35 / 39 / 42，DEC-1566：同键复核首次引用，业务行只通过各入口原有的当前行检查。 */
 import { randomUUID } from 'node:crypto';
-import { sql } from '@italent/db';
+import { sql, type Tx } from '@italent/db';
 import { addDays, ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
@@ -48,10 +48,10 @@ async function partTime(w: DeactivationWorld, input: object, itemId: string | nu
   return itemId ?? (applied.body as { change: { after: { id: string } } }).change.after.id;
 }
 
-async function fixture(kind: 'department' | 'position' | 'both' | 'new', viaOrg = false) {
+async function fixture(kind: 'department' | 'position' | 'both' | 'new', viaOrg = false, db = testDb().db) {
   const editableFields = [dept, position, end, parent, owner];
   const nodes = oaNodes([{ editableFields }]);
-  const w = await deactivationWorld(testDb().db, 'f773b', { nodes });
+  const w = await deactivationWorld(db, 'f773b', { nodes });
   const { id, effectiveDate } = w.view;
   const org = (await w.item(id, newOrg(kind === 'position' ? w.a : w.src))).items[0]!.id;
   const path = `${BASE}/${id}/position-items`;
@@ -71,7 +71,7 @@ async function fixture(kind: 'department' | 'position' | 'both' | 'new', viaOrg 
   const scope = (allowed: string) => {
     w.access.org = only(w.subject, w.a, w.b, allowed);
   };
-  return { w, id, org, pos, pt, path, move, change, scope };
+  return { w, id, org, pos, pt, path, move, change, scope, parentPositionId };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -85,11 +85,9 @@ async function run(f: Fixture, route: Route, fields: object = f.change) {
   const instance = edit || route === 'resubmit' ? await w.instance(id) : undefined;
   const task = instance?.tasks.find((t) => t.status === 'pending');
   const suffix = route === 'single' ? `items/partTime/${pt}/rebase` : route;
-  const path = edit
-    ? `/api/tenant/approval/tasks/${task!.id}/edit`
-    : instance
-      ? `/api/tenant/approval/instances/${instance.id}/resubmit`
-      : `${BASE}/${id}/${suffix}`;
+  let path = `${BASE}/${id}/${suffix}`;
+  if (edit) path = `/api/tenant/approval/tasks/${task!.id}/edit`;
+  else if (instance) path = `/api/tenant/approval/instances/${instance.id}/resubmit`;
   const key = randomUUID();
   const ifMatch = instance?.revision ?? (await w.revisionOf(id));
   const body = edit ? { fields } : {};
@@ -110,14 +108,15 @@ async function run(f: Fixture, route: Route, fields: object = f.change) {
         SELECT tenant_id,${bad},request_hash,response_status,response_body #- ${'{' + path + '}'}::text[]
         FROM command_ledger WHERE command_id=${key}`),
     );
-    const missing = edit ? editMissing : route === 'single' ? rowMissing : adjustmentMissing;
+    const wholeMissing = route === 'single' ? rowMissing : adjustmentMissing;
+    const missing = edit ? editMissing : wholeMissing;
     expect(await result(await send(bad)), path).toEqual([404, missing]);
   };
   return { send, first, summary, stored, incomplete };
 }
 
 for (const kind of ['department', 'position'] as const) {
-  it.each(routes)(`b1/b2/b4 %s ${kind} 改挂后分别保留首次和当前范围`, async (route) => {
+  it.each(routes)(`DEC-1566 b1/b2/b4 %s ${kind} 改挂后分别保留首次和当前范围`, async (route) => {
     const f = await fixture(kind);
     const { w, id, pt, path, pos, org, scope } = f;
     const { send, first, stored } = await run(f, route);
@@ -155,7 +154,7 @@ for (const kind of ['department', 'position'] as const) {
     expect(await stored()).toEqual(original);
   });
 
-  it(`b3 ${kind} 审批中同批新引用、改挂，单独撤销编辑前范围`, async () => {
+  it(`DEC-1566 b3 ${kind} 审批中同批新引用、改挂，单独撤销编辑前范围`, async () => {
     const f = await fixture('new', true);
     const { w, pt, org, pos, move, scope } = f;
     const attach =
@@ -169,7 +168,7 @@ for (const kind of ['department', 'position'] as const) {
   });
 }
 
-it.each(routes)('b5 %s 缺引用、锚点少一条或行标识缺失，与已有缺依据错误一致', async (route) => {
+it.each(routes)('DEC-1566 b5 %s 缺引用、锚点少一条或行标识缺失，与已有缺依据错误一致', async (route) => {
   const f = await fixture('both');
   const { incomplete } = await run(f, route);
   const prefixes =
@@ -182,7 +181,7 @@ it.each(routes)('b5 %s 缺引用、锚点少一条或行标识缺失，与已有
   }
 });
 
-it.each(routes)('b6 %s 职位归属与上级组织都入台账，首次、重放、命令回查均不外传依据', async (route) => {
+it.each(routes)('DEC-1566 b6 %s 职位归属与上级组织都入台账，首次、重放、命令回查均不外传依据', async (route) => {
   const f = await fixture('both');
   const { w, pt, pos, org } = f;
   const { first, send, summary, stored } = await run(f, route);
@@ -203,11 +202,13 @@ it.each(routes)('b6 %s 职位归属与上级组织都入台账，首次、重放
       ? { editRecords: [{ beforeRefs: refs, afterRefs: refs, previewRefs: null }] }
       : { partTime: { entries: [{ refs }] } },
   );
-  w.access.hiddenFields = new Set(ORG_ADJUSTMENT_SECTION_FIELDS.positionItems);
-  expect((await send()).status).toBe(404);
+  for (const section of ['positionItems', 'orgItems'] as const) {
+    w.access.hiddenFields = new Set(ORG_ADJUSTMENT_SECTION_FIELDS[section]);
+    expect((await send()).status, section).toBe(404);
+  }
 });
 
-it('b2 单行刷新按复制职位的来源、基线、目标和上级组织复核，不跟随之后的正式职位版本', async () => {
+it('DEC-1566 b2 单行刷新按复制职位的来源、基线、目标和上级组织复核，不跟随之后的正式职位版本', async () => {
   const f = await fixture('new');
   const { w, id, pt, path } = f;
   const source = await w.position(w.src, '合成复制来源');
@@ -228,7 +229,7 @@ it('b2 单行刷新按复制职位的来源、基线、目标和上级组织复�
   expect(await stored()).toMatchObject({ partTime: { entries: [{ refs: { position } }] } });
 });
 
-it.each(['name', 'orgItems.name'])('b7 撤回删两行，调动目标范围先于 %s 写权', async (field) => {
+it.each(['name', 'orgItems.name'])('DEC-1566 b7 撤回删两行，调动目标范围先于 %s 写权', async (field) => {
   const w = await transferWorld(testDb().db, 'f773b-order');
   const renamed = await w.org('合成改名组织', w.a);
   const target = await w.org('合成调入组织', w.a);
@@ -256,7 +257,7 @@ it.each(['name', 'orgItems.name'])('b7 撤回删两行，调动目标范围先�
   expect(await result(await send())).toEqual(denied);
 });
 
-it('b7 组织首次范围先于兼职写权，保留范围时仍查兼职写权', async () => {
+it('DEC-1566 b7 组织首次范围先于兼职写权，保留范围时仍查兼职写权', async () => {
   const f = await fixture('new');
   const { w, id, org, pt } = f;
   const { send } = await run(f, 'submit');
@@ -270,11 +271,42 @@ it('b7 组织首次范围先于兼职写权，保留范围时仍查兼职写权'
   expect(await result(await send())).toEqual([404, adjustmentMissing]);
 });
 
-it('b2 审批编辑取消职位后再改挂旧职位，仍须复核旧侧首次组织', async () => {
+it('DEC-1566 b2 审批编辑取消职位后再改挂旧职位，仍须复核旧侧首次组织', async () => {
   const f = await fixture('position');
   const { w, id, pt, move } = f;
   const { send } = await run(f, 'edit', { [position]: cell(pt, null) });
   await success(await w.act(id, w.hrbp, 'edit', { fields: move }));
   f.scope(w.sub);
   expect(await result(await send())).toEqual([404, editMissing]);
+});
+
+it('DEC-1566 b6 整单刷新取持锁判权的上级职位组织，不能存命令前快照', async () => {
+  const { db } = testDb();
+  let afterSnapshot: (() => Promise<void>) | undefined;
+  const traced = new Proxy(db, {
+    get(target, key, receiver) {
+      if (key !== 'transaction') return Reflect.get(target, key, receiver);
+      return async (work: (tx: Tx) => Promise<unknown>, config?: Parameters<typeof db.transaction>[1]) => {
+        const value = await target.transaction(work, config);
+        if (config?.accessMode === 'read only' && config.isolationLevel === 'repeatable read' && afterSnapshot) {
+          const move = afterSnapshot;
+          afterSnapshot = undefined;
+          await move();
+        }
+        return value;
+      };
+    },
+  });
+  const f = await fixture('both', false, traced);
+  const { w, parentPositionId } = f;
+  afterSnapshot = async () => {
+    const moved = await w.editPosition(parentPositionId!, { orgId: w.a });
+    expect(moved.orgId).toBe(w.a);
+  };
+  const { stored, send } = await run(f, 'rebase');
+  expect(afterSnapshot).toBeUndefined();
+  const position = { anchors: [w.src, w.a], count: 2 };
+  expect(await stored()).toMatchObject({ partTime: { entries: [{ refs: { position } }] } });
+  f.scope(w.src);
+  await success(await send());
 });
