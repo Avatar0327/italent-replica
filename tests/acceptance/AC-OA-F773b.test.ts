@@ -53,10 +53,10 @@ async function fixture(kind: 'department' | 'position' | 'both' | 'new', viaOrg 
   const nodes = oaNodes([{ editableFields }]);
   const w = await deactivationWorld(testDb().db, 'f773b', { nodes });
   const { id, effectiveDate } = w.view;
-  const org = (await w.item(id, newOrg(w.src))).items[0]!.id;
+  const org = (await w.item(id, newOrg(kind === 'position' ? w.a : w.src))).items[0]!.id;
   const path = `${BASE}/${id}/position-items`;
   const parentPositionId = kind === 'both' ? (await w.position(w.sub, '合成上级职位')).id : undefined;
-  const target = viaOrg ? { orgItemId: org } : { orgId: w.src };
+  const target = viaOrg ? { orgItemId: org } : { orgId: kind === 'department' ? w.a : w.src };
   const body = { adjustType: 1, name: '合成明细职位', postId: w.post.id, parentPositionId, ...target };
   const made = await success(await w.call('POST', path, { ifMatch: await w.revisionOf(id), body }), 201);
   const pos = (made.items as { id: string }[])[0]!.id;
@@ -71,7 +71,7 @@ async function fixture(kind: 'department' | 'position' | 'both' | 'new', viaOrg 
   const scope = (allowed: string) => {
     w.access.org = only(w.subject, w.a, w.b, allowed);
   };
-  return { w, id, org, pos, pt, path, move, change, scope, parentPositionId };
+  return { w, id, org, pos, pt, path, move, change, scope };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -135,6 +135,8 @@ for (const kind of ['department', 'position'] as const) {
     if (whole) {
       // 整单仍判当前行。改挂后当前行不可见须拒绝，移除后才能单独验证首次引用不会误拒。
       scope(w.src);
+      expect((await send()).status).toBe(404);
+      scope(w.sub);
       expect((await send()).status).toBe(404);
       w.access.org = ALL;
       await partTime(w, {}, pt);
@@ -242,7 +244,7 @@ it.each(['name', 'orgItems.name'])('b7 撤回删两行，调动目标范围先�
   };
   revoke();
   const denied = await result(await send(randomUUID()));
-  expect(denied).toEqual([404, adjustmentMissing]);
+  expect(denied).toEqual([404, absent('组织不存在')]);
   w.access.org = ALL;
   w.access.deniedFields.clear();
   const first = await success(await send());
@@ -252,4 +254,27 @@ it.each(['name', 'orgItems.name'])('b7 撤回删两行，调动目标范围先�
   expect(await success(await send())).toEqual(first);
   revoke();
   expect(await result(await send())).toEqual(denied);
+});
+
+it('b7 组织首次范围先于兼职写权，保留范围时仍查兼职写权', async () => {
+  const f = await fixture('new');
+  const { w, id, org, pt } = f;
+  const { send } = await run(f, 'submit');
+  await success(await w.withdraw(id));
+  await partTime(w, {}, pt);
+  await success(await w.deleteItem(id, org));
+  await success(await w.call('DELETE', `${f.path}/${f.pos}`, { ifMatch: await w.revisionOf(id) }));
+  w.access.deniedFields.add(end);
+  expect((await send()).status).toBe(403);
+  f.scope(w.sub);
+  expect(await result(await send())).toEqual([404, adjustmentMissing]);
+});
+
+it('b2 审批编辑取消职位后再改挂旧职位，仍须复核旧侧首次组织', async () => {
+  const f = await fixture('position');
+  const { w, id, pt, move } = f;
+  const { send } = await run(f, 'edit', { [position]: cell(pt, null) });
+  await success(await w.act(id, w.hrbp, 'edit', { fields: move }));
+  f.scope(w.sub);
+  expect(await result(await send())).toEqual([404, editMissing]);
 });
