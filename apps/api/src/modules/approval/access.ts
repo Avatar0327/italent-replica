@@ -29,6 +29,7 @@ import type { TenantContext } from '../../tenant-context.js';
 import { requireAssessmentResubmitRight } from '../employment/assessment-access.js';
 import { employmentCreator } from '../employment/context.js';
 import { authorizeIntentionApproval } from '../employment/retirement-intention-access.js';
+import type { WholeReceipt } from '../org-adjustment/submission.js';
 import type { WholeGuard } from '../org-adjustment/whole-command.js';
 import type { ApproverEditRecord } from '../org-adjustment/transfer-access.js';
 import { isStageMentor, mentorSourcesOf } from '../idp/plan-mentor.js';
@@ -223,7 +224,8 @@ export function resubmitGuard(
   instanceId: string,
   corrections: Readonly<Record<string, unknown>> = {},
   whole = false,
-): WholeGuard & { checkAdjustmentRevision(): Promise<void> } {
+): WholeGuard & { checkAdjustmentRevision(): Promise<WholeReceipt> } {
+  let lockedReceipt: WholeReceipt | undefined;
   let snapshotRevision: number | undefined;
   let lockedRevision: number | undefined;
   return {
@@ -238,13 +240,21 @@ export function resubmitGuard(
         if (!lock && !mayResubmit(instance.initiatorUserId, ctx.userId)) {
           throw approvalError('FORBIDDEN', 'APPROVAL_NOT_INITIATOR', '只有原发起人可以重新提交');
         }
-        const revision = await orgAdjustmentOwner(tx, deps, ctx, instance, 'resubmit', lock);
-        if (lock) lockedRevision = revision;
-        else snapshotRevision = revision;
+        const { revision, receipt } = await orgAdjustmentOwner(tx, deps, ctx, instance, 'resubmit', lock);
+        if (lock) {
+          lockedRevision = revision;
+          lockedReceipt = receipt || undefined;
+        } else snapshotRevision = revision;
       }
     },
+    replayed: async (tx, result) => {
+      if (!whole) return;
+      const instance = await loadInstance(tx, ctx.tenantId, instanceId);
+      const { replayResubmit } = await import('../org-adjustment/submission.js');
+      await replayResubmit(tx, deps, ctx, instance, result.body);
+    },
     checkAdjustmentRevision: async () => {
-      if (snapshotRevision !== undefined && snapshotRevision === lockedRevision) return;
+      if (snapshotRevision !== undefined && snapshotRevision === lockedRevision && lockedReceipt) return lockedReceipt;
       const error = new AppError('REVISION_CONFLICT', '申请单已被修改，请刷新后重试');
       // 已判完锁内权限且台账未命中。保留本次拒绝，避免失败回查时再次变化的字段权将 409 改成 403。
       await holdFailClosed(error);

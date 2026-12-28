@@ -6,12 +6,13 @@ import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import { XLSX_CONTENT_TYPE } from '../analytics/stat-report-export.js';
 import { attachmentHeader, columnLetters, StatSheet } from '../analytics/stat-xlsx.js';
-import { getModuleViewableFieldsInTransaction, tenantDepsInTransaction } from '../permission/module-access.js';
+import { tenantDepsInTransaction } from '../permission/module-access.js';
 import { registered, requireImportBatch } from './import-access.js';
 import type { ImportViewer } from './import-authority.js';
 import { overwritePage } from './import-overwrites.js';
 import type { ImportFileColumn, ImportKindHandler, ImportSourceRow } from './import-kind.js';
-import { projectImportResults, REASON_DISCLOSURE } from './import-projection.js';
+import { importColumnAccess, visibleReason } from './import-columns.js';
+import { projectImportResults } from './import-projection.js';
 import { importWorkbook } from './import-workbook.js';
 import { rowsOf } from './record-store.js';
 
@@ -33,32 +34,24 @@ const headers = {
   'error-file': ['结果与失败原因', '原文件行号'],
   'receipt-file': ['结果', '失败原因', '原文件行号', '目标编码', '覆盖字段名清单'],
 };
-const fieldReasons = new Set(['REF_NOT_FOUND', 'FIELD_WRITE_FORBIDDEN', 'IGNORED_ON_OVERWRITE']);
 const missing = () => new AppError('NOT_FOUND', '导入批次不存在');
 
 function write(sheet: StatSheet, row: number, cells: string[]) {
   cells.forEach((cell, i) => sheet.set(columnLetters(i + 1) + row, String(cell)));
 }
 
-async function columnPlan(tx: Tx, ctx: ImportViewer, columns: readonly ImportFileColumn[], op: FileOp) {
+function columnPlan(columns: readonly ImportFileColumn[], op: FileOp) {
   const titles = new Map(columns.map((c) => [c.letter, c.title]));
-  const visible = new Set<string>();
-  const rights = new Map<string, ReadonlySet<string> | undefined>();
   // DEC-1537② 只按登记列定宽，原始行中的尾格不能改变布局。
   let width = 0;
-  for (const { letter, object, field } of columns) {
+  for (const { letter } of columns) {
     if (!/^[A-Z]{1,3}$/.test(letter)) continue;
     const index = [...letter].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
     width = Math.max(width, index);
-    if (object === null && field === null) visible.add(letter);
-    else if (object && field) {
-      if (!rights.has(object)) rights.set(object, await getModuleViewableFieldsInTransaction(ctx, ctx, object, tx));
-      if (rights.get(object)?.has(field)) visible.add(letter);
-    }
   }
   if (width + headers[op].length > 16384) throw missing();
   const letters = Array.from({ length: width }, (_, i) => columnLetters(i + 1));
-  return { letters, visible, headers: letters.map((letter) => titles.get(letter) ?? letter) };
+  return { letters, headers: letters.map((letter) => titles.get(letter) ?? letter) };
 }
 
 async function overwriteNames(
@@ -101,13 +94,14 @@ async function loadFileBatch(tx: Tx, ctx: ImportViewer, id: string, op: FileOp) 
   )
     throw missing();
 
-  return { batch, handler, columns: handler.fileColumns.bind(handler) };
+  return { batch, handler };
 }
 
 async function generateFile(tx: Tx, bound: TenantRouteDeps, ctx: ImportViewer, id: string, op: FileOp) {
   const { tenantId } = ctx;
   const source = op === 'source-file';
-  const { batch, handler, columns } = await loadFileBatch(tx, ctx, id, op);
+  const { batch, handler } = await loadFileBatch(tx, ctx, id, op);
+  const columnsFor = importColumnAccess(tx, ctx, handler);
   const view = await projectImportResults(tx, ctx, id, undefined, { file: true });
   const items = view.items.filter((row) => op !== 'error-file' || row.errors.length);
   if (!items.length) throw missing();
@@ -128,22 +122,16 @@ async function generateFile(tx: Tx, bound: TenantRouteDeps, ctx: ImportViewer, i
       if (!values || 'exit' in row) throw missing();
       return { ...row, values };
     });
-    const cols = await columnPlan(tx, ctx, columns(sheet), op);
-    // DEC-1537① 无列号时，本行和回滚归因按同一规则隐藏字段相关原因。
-    function text(reason: string, column?: string | null) {
-      if (column !== null && column !== undefined)
-        return cols.visible.has(column) ? handler.reasonText(reason) : hidden;
-      const rule = REASON_DISCLOSURE.get(reason);
-      if (rule === 'file' || rule === 'reference' || fieldReasons.has(reason)) return hidden;
-      return handler.reasonText(reason);
-    }
+    const { columns, visible } = await columnsFor(sheet);
+    const cols = columnPlan(columns, op);
+    const text = (reason: string, column?: string | null) => handler.reasonText(visibleReason(visible, reason, column));
     const output = new StatSheet();
     sheets.set(sheet, output);
     write(output, 1, [...headers[op], ...cols.headers]);
     let line = 1;
     for (const row of rows) {
       const { rowNo, errors, status, values, targetId, targetType, causeReason, causeColumn } = row;
-      const cells = cols.letters.map((letter) => (cols.visible.has(letter) ? (values[letter] ?? '') : hidden));
+      const cells = cols.letters.map((letter) => (visible.has(letter) ? (values[letter] ?? '') : hidden));
       if (source) {
         write(output, rowNo, cells);
         continue;

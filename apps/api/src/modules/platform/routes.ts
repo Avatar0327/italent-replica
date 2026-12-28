@@ -20,6 +20,7 @@ import {
 import { isValidTimeZone } from '@italent/domain';
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import { z } from 'zod';
+import { currentAuditRequest } from '../../audit/request-context.js';
 import { AppError } from '../../errors.js';
 import type { IdentityResolver } from '../../identity.js';
 import { etag, ifMatch, parseBody } from '../permission/http.js';
@@ -100,7 +101,7 @@ const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 function capturePlatformFailures(db: Db): MiddlewareHandler<PlatformEnv> {
   return async (c, next) => {
     // 请求级“已记录”状态（第四轮 N3）：执行器在本次请求内记过失败，路由再把错误转换成别的应用错误也不重复记录
-    const scope = { recorded: false };
+    const scope = currentAuditRequest()?.state.commands ?? { recorded: false };
     await runInPlatformFailureScope(scope, () => next());
     const error = c.error;
     const commandId = c.req.header('idempotency-key');

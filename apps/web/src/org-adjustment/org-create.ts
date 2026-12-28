@@ -28,7 +28,7 @@ export function route(entry: unknown, partition: unknown, id = ':id') {
 
 export interface OrgWrite {
   section?: 'position' | 'transfer';
-  entry: OrgEntry | 'position' | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
+  entry: OrgEntry | 'position' | 'transfer' | 'edit' | 'delete' | 'rebase' | 'rebaseAll';
   itemId?: string;
   baseline?: Values;
   body(values: Values): Values;
@@ -123,6 +123,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
         const receipt = await api
           .request(path + suffix, { method, command: { ...sent, body: write.body(sent.body) } })
           .catch((error: unknown) => {
+            if (entry === 'transfer' && error instanceof ApiError && error.status === 412)
+              throw new ApiError(409, 'REVISION_CONFLICT', 'refresh', error.message, { message: error.serverMessage });
             if (error instanceof ApiError && error.status === 409 && error.code !== 'REVISION_CONFLICT')
               preview.refresh();
             throw error;

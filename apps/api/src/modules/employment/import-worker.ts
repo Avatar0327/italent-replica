@@ -25,6 +25,17 @@ export interface ClaimedImportBatch {
 type PendingReason = Extract<ImportReason, 'SUBMITTER_FORBIDDEN' | 'SYSTEM_ERROR'>;
 const rowErrors = (reason: ImportReason) => JSON.stringify([{ column: null, reason }]);
 
+/**
+ * 处理器抛出业务拒绝时，整单元回滚后把同一份原因记到每一待执行行。
+ * DEC-1537① file 类、reference 类、REF_NOT_FOUND、FIELD_WRITE_FORBIDDEN、IGNORED_ON_OVERWRITE
+ * 必须带列号，否则查看人只能看到隐藏文案。
+ */
+export class ImportUnitError extends AppError {
+  constructor(readonly errors: readonly { column: string | null; reason: string }[]) {
+    super('VALIDATION_FAILED', '导入单元校验失败');
+  }
+}
+
 export interface Closing {
   /** 收尾前把本批剩余的 pending 行统一记成这条行级错误（同一事务，且只有仍持有本次领取的执行者能记）。 */
   readonly pending?: { readonly column: null; readonly reason: PendingReason };
@@ -76,7 +87,8 @@ async function pendingUnits(db: Db, tenantId: string, batchId: string): Promise<
   const rows = await withTenant(db, tenantId, async (tx) =>
     rowsOf<{ sheet: string; row_no: number; unit_key: string | null }>(
       await tx.execute(sql`SELECT sheet, row_no, unit_key FROM import_row_results WHERE tenant_id=${tenantId}
-        AND batch_id=${batchId}::uuid AND status='pending' ORDER BY sheet, row_no LIMIT ${PAGE}`),
+        AND batch_id=${batchId}::uuid AND status='pending'
+        ORDER BY sheet, block_no NULLS LAST, row_no LIMIT ${PAGE}`),
     ),
   );
   const seen = new Set<string>();
@@ -145,7 +157,10 @@ async function runUnit(
     });
   } catch (error) {
     if (!(error instanceof AppError) || error.status >= 500) throw error;
-    const errors = rowErrors(importReason(error.code));
+    const errors =
+      error instanceof ImportUnitError && error.errors.length
+        ? JSON.stringify(error.errors.map(({ column, reason }) => ({ column, reason: importReason(reason) })))
+        : rowErrors(importReason(error.code));
     return withTenant(db, tenantId, async (tx) => {
       if (!(await owned(tx, tenantId, batch))) return false;
       await tx.execute(sql`UPDATE import_row_results SET status='failed', errors=${errors}::jsonb WHERE ${where}`);
