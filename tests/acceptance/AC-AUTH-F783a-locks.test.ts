@@ -6,6 +6,7 @@ import { getUser, pgErrorCode, setUserStatus, sql, withTenant, type Db } from '@
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { runOfferSyncSweep } from '../../apps/api/src/modules/offer/sync-scheduler.js';
+import { changeRehireLoginEmail } from '../../apps/api/src/modules/permission/user-provisioning.js';
 import { installProfile } from '../../apps/api/src/modules/permission/standard-profiles.js';
 import { overrideSetting } from '../../apps/api/src/modules/tenant-settings/service.js';
 import { loginEmailOf } from './AC-EMP-support.js';
@@ -478,3 +479,46 @@ it.runIf(testDbMode() === 'pg')('R4 邮箱命中只排斥目标 SHARE，允许�
     ).rejects.toSatisfy((error: unknown) => pgErrorCode(error) === '55P03');
   });
 });
+
+it.runIf(testDbMode() === 'pg')(
+  'R5 无会话重聘读取登录名后并发改名，拒绝改绑并回滚新账号和成员恢复',
+  async () => {
+    const { db } = database();
+    const f = await offerFixture(db, true, false);
+    const { t, x, w } = f;
+    const original = (await getUser(db, x))!;
+    const renamed = uniqueSuffix() + '@example.com';
+    const rename = side(
+      () =>
+        withTenant(db, t, async (tx) => {
+          const write = { tenantId: t, userId: w.user.id, commandId: randomUUID(), now };
+          expect(await changeRehireLoginEmail(tx, write, x, renamed)).not.toBeNull();
+          // 另一连接仍读到旧邮箱。等它请求账号锁时再提交改名。
+          await tx.execute(sql`SELECT pg_backend_pid()`);
+          return 'renamed';
+        }),
+      /select pg_backend_pid/,
+    );
+    const sync = side(f.sync(false).call, /tenant_lock_account/);
+    expect(await compete(db, sync, rename, false)).toEqual(['failed', 'renamed']);
+    const offer = await w.read(f.offerId);
+    expect(offer).toMatchObject({
+      syncStatus: 'failed',
+      syncReason: 'USER_REBIND_FORBIDDEN',
+      pendingEntryBusinessId: null,
+    });
+    expect((await w.recordsOf(offer.linkedEmployeeId!)).map((r) => r.kind)).toEqual(['hire', 'leave']);
+    expect(
+      await read(
+        db,
+        t,
+        sql`SELECT m.user_id,m.status,m.revision FROM tenant_memberships m
+      JOIN permission_user_person_links l USING(tenant_id,user_id) WHERE l.employee_id=${offer.linkedEmployeeId}`,
+      ),
+    ).toEqual([{ user_id: x, status: 'revoked', revision: f.revoked.revision }]);
+    const accounts = await db.execute(sql`SELECT id,email FROM users WHERE email IN (${original.email},${renamed})`);
+    expect(rowsOf(accounts)).toEqual([{ id: x, email: renamed }]);
+    await expectConsistent(db, x, (actual, expected) => expect(actual).toEqual(expected));
+  },
+  45000,
+);

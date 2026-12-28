@@ -3,6 +3,7 @@ import { pgErrorCode, sql, withTenant } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { newTenant, rowsOf } from './support/auth-s1a.js';
+import { migrateThrough } from './support/auth-upgrade.js';
 
 const database = useTestDb({ migrateBefore: '_f783a_rehire_lock' });
 
@@ -34,7 +35,7 @@ it('U1 保留存量任务，两个函数各只改变邮箱命中账号的锁，�
     },
   ];
   const previous = await Promise.all(changes.map((change) => definition(change.signature)));
-  await migrate();
+  await migrateThrough(migrate, '_f783a_rehire_lock');
   for (const [index, change] of changes.entries()) {
     const old = previous[index]!;
     expect(old.body.split(change.from)).toHaveLength(2);
