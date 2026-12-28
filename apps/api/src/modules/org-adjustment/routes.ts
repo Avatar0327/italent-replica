@@ -81,7 +81,7 @@ import {
   submitAdjustment,
   withdrawAdjustment,
 } from './submission.js';
-import { rejudgeBasis, rejudgeBases } from './judged-basis.js';
+import { rejudgeBases, rejudgeScope, rejudgeWrites } from './judged-basis.js';
 import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, rejudgeTransfers, transferGate, type TransferReceipt } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
@@ -230,18 +230,17 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         partTime = await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
         detailBasis = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
       },
-      // 当前行范围在查台账前判；命中后先复核首次组织锚点，再复核字段（DEC-1206）。
+      // DEC-1566：查台账前仍判当前行；首次组织范围先于明细，组织写权在全部明细之后。
       replayed: async (tx, view) => {
         const receipt = readWhole(view, ctx, id, 'submit');
         const { authorized: basis, partTime: saved } = receipt;
-        await authorizePartTimeRows(tx, deps, ctx, { id, saved }, { submission: true });
         const isOrgBasis = (entry: AuthorizedBasis[number]) => entry.objectCode === MODULE_OBJECTS.organization.code;
         const orgBasis = basis?.find(isOrgBasis);
         if (!orgBasis) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-        await rejudgeBasis(tx, deps, ctx, view, orgBasis);
-        await authorizeSubmissionItemFields(tx, deps, ctx, orgScope.items);
+        await rejudgeScope(tx, deps, ctx, view, orgBasis);
         await authorizeTransferRows(tx, deps, ctx, view);
         await rejudgeTransfers(tx, deps, ctx, view, receipt.transfers);
+        await authorizePartTimeRows(tx, deps, ctx, { id, saved }, { submission: true });
         await rejudgeBases(
           tx,
           deps,
@@ -249,6 +248,8 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
           view,
           basis?.filter((entry) => !isOrgBasis(entry)),
         );
+        await authorizeSubmissionItemFields(tx, deps, ctx, await loadItems(tx, ctx.tenantId, id));
+        await rejudgeWrites(tx, deps, ctx, orgBasis);
       },
       conflicted: (tx) => authorizeSubmissionFields(tx, deps, ctx, orgScope),
       execute: async (tx, commandCtx) => {

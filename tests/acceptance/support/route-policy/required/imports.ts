@@ -229,12 +229,12 @@ const columns = source + '/import-columns.ts#importColumnAccess';
 const columnEvidence: Evidence[] = [
   { role: 'scope', unit: columns, anchor: 'await getModuleViewableFieldsInTransaction(ctx, ctx, object, tx)' },
   { role: 'impl', unit: columns, anchor: 'if (rights.get(object)?.has(field)) visible.add(letter)' },
-  {
-    role: 'impl',
-    unit: source + '/import-columns.ts#visibleReason',
-    anchor: "visible.has(column) ? reason : 'FIELD_HIDDEN'",
-  },
 ];
+const reasonEvidence: Evidence = {
+  role: 'impl',
+  unit: source + '/import-columns.ts#visibleReason',
+  anchor: "visible.has(column) ? reason : 'FIELD_HIDDEN'",
+};
 
 function rowObligations(): Obligation[] {
   const path = batches + '/:id/rows';
@@ -245,6 +245,7 @@ function rowObligations(): Obligation[] {
     { role: 'scope', unit: row, anchor: 'visibleReason(visible, error.reason, error.column)' },
     { role: 'scope', unit: row, anchor: 'visibleReason(visible, row.causeReason, origin?.column)' },
     ...columnEvidence,
+    reasonEvidence,
   ];
   return checks.map((check) => ({ ...check, at: [...check.at, ...trim] }));
 }
@@ -265,10 +266,16 @@ function fileObligations(op: 'error-file' | 'receipt-file' | 'source-file'): Obl
     {
       role: 'scope',
       unit: unit + 'generateFile',
-      anchor: 'handler.reasonText(visibleReason(visible, reason, column))',
+      anchor: "visible.has(letter) ? (values[letter] ?? '') : hidden",
     },
     ...columnEvidence,
   ];
+  if (op !== 'source-file')
+    download.push(reasonEvidence, {
+      role: 'scope',
+      unit: unit + 'generateFile',
+      anchor: 'handler.reasonText(visibleReason(visible, reason, column))',
+    });
   if (op === 'receipt-file')
     download.push(
       { role: 'impl', unit: unit + 'overwriteNames', anchor: 'await auditViewer(bound, ctx)' },

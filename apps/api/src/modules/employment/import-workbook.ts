@@ -26,7 +26,10 @@ function sheetName(name: string, used: Set<string>) {
 }
 
 // §7.6：工作簿、关系和内容类型共用同一编号。zipFiles 按所有条目压缩前的总字节数限流。
-export function importWorkbook(sheets: Map<string, StatSheet>) {
+export function importWorkbook(
+  sheets: Map<string, StatSheet>,
+  textColumns?: ReadonlyMap<string, readonly [number, number]>,
+) {
   const used = new Set<string>();
   const entries = new Map<string, string>();
   let types = `<Override PartName="/xl/workbook.xml" ContentType="${mime}.sheet.main+xml"/>`;
@@ -38,7 +41,25 @@ export function importWorkbook(sheets: Map<string, StatSheet>) {
     types += `<Override PartName="/xl/${path}" ContentType="${mime}.worksheet+xml"/>`;
     names += `<sheet name="${sheetName(name, used)}" sheetId="${id}" r:id="rId${id}"/>`;
     links += `<Relationship Id="rId${id}" Type="${rel}/worksheet" Target="${path}"/>`;
-    entries.set('xl/' + path, sheet.xml());
+    entries.set('xl/' + path, sheet.xml(textColumns?.get(name)));
+  }
+  if (textColumns?.size) {
+    types += `<Override PartName="/xl/styles.xml" ContentType="${mime}.styles+xml"/>`;
+    links += `<Relationship Id="styles" Type="${rel}/styles" Target="styles.xml"/>`;
+    // StatSheet.xml 用样式 1 指定整列文本，内建格式 49。
+    entries.set(
+      'xl/styles.xml',
+      `<styleSheet xmlns="${ns}">
+      <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill>
+        <fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border/></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" xfId="0"/>
+        <xf numFmtId="49" xfId="0" applyNumberFormat="1"/></cellXfs>
+      <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+    </styleSheet>`,
+    );
   }
   entries.set(
     '[Content_Types].xml',
