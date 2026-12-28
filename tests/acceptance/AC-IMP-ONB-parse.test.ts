@@ -1,6 +1,18 @@
+import { sql } from '@italent/db';
+import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { FIELD_HIDDEN_TEXT, isImportReason } from '../../apps/api/src/modules/employment/import-reasons.js';
 import { parseOnboardRows } from '../../apps/api/src/modules/employment/onboard-import.js';
+
+const database = useTestDb();
+
+async function lowerCodes(codes: string[]) {
+  const rows = await database()
+    .db.select({ key: sql<string>`lower(code)` })
+    .from(sql`jsonb_array_elements_text(${JSON.stringify(codes)}::jsonb) WITH ORDINALITY AS input(code, pos)`)
+    .orderBy(sql`pos`);
+  return rows.map(({ key }) => key);
+}
 
 const today = '2032-02-29';
 const row = (rowNo: number, more: Record<string, string> = {}) => ({
@@ -15,7 +27,7 @@ const row = (rowNo: number, more: Record<string, string> = {}) => ({
     ...more,
   },
 });
-const one = (values: Record<string, string>) => parseOnboardRows([row(2, values)], today)[0];
+const one = async (values: Record<string, string>) => (await parseOnboardRows([row(2, values)], today, lowerCodes))[0];
 const issue = (column: string, reason = 'INVALID_FORMAT') => ({ column, reason });
 const required = {
   sourceCode: 'S2',
@@ -26,8 +38,8 @@ const required = {
   entryDate: today,
 };
 
-it('AC-IMP-ONB DEC-1553 V5 必填、空白默认、可选列、单列教育信息', () => {
-  expect(one({})).toEqual({
+it('AC-IMP-ONB DEC-1553 V5 必填、空白默认、可选列、单列教育信息', async () => {
+  expect(await one({})).toEqual({
     rowNo: 2,
     data: { ...required, employType: 'internal' },
     education: null,
@@ -35,11 +47,11 @@ it('AC-IMP-ONB DEC-1553 V5 必填、空白默认、可选列、单列教育信�
     managerRowNo: null,
     level: 0,
   });
-  expect(one({ Z: '  ', X: '  ' })).toEqual(one({}));
-  expect(one({ Z: '内部员工' })).toEqual(one({}));
-  expect(one({ Z: '外部人员' })?.data?.employType).toBe('external');
+  expect(await one({ Z: '  ', X: '  ' })).toEqual(await one({}));
+  expect(await one({ Z: '内部员工' })).toEqual(await one({}));
+  expect((await one({ Z: '外部人员' }))?.data?.employType).toBe('external');
   expect(
-    one({
+    await one({
       H: '01',
       I: '02',
       J: '03',
@@ -95,11 +107,11 @@ it('AC-IMP-ONB DEC-1553 V5 必填、空白默认、可选列、单列教育信�
       remarks: '备注',
     },
   });
-  expect(one({ X: '学校' })).toMatchObject({ education: { school: '学校' } });
-  expect(one({ Y: '专业' })).toMatchObject({ education: { major: '专业' } });
+  expect(await one({ X: '学校' })).toMatchObject({ education: { school: '学校' } });
+  expect(await one({ Y: '专业' })).toMatchObject({ education: { major: '专业' } });
 });
 
-it('AC-IMP-ONB DEC-1553 V6 每列一次汇总，按列序，原因已登记，失败不产生写入数据', () => {
+it('AC-IMP-ONB DEC-1553 V6 每列一次汇总，按列序，原因已登记，失败不产生写入数据', async () => {
   const long = '文'.repeat(2001);
   const errors = [
     issue('B', 'REQUIRED'),
@@ -123,7 +135,7 @@ it('AC-IMP-ONB DEC-1553 V6 每列一次汇总，按列序，原因已登记，�
     issue('AC', 'TOO_LONG'),
   ];
   expect(
-    one({
+    await one({
       AC: long,
       Z: 'internal',
       W: 'x',
@@ -153,25 +165,25 @@ it('AC-IMP-ONB DEC-1553 V6 每列一次汇总，按列序，原因已登记，�
     issue('G', 'DATE_IN_FUTURE'),
   ])
     expect(isImportReason(reason)).toBe(true);
-  expect(one({ B: '1'.repeat(101) })?.errors).toEqual([issue('B', 'TOO_LONG')]);
-  expect(one({ L: long.slice(1), AC: long.slice(1) })?.errors).toEqual([]);
+  expect((await one({ B: '1'.repeat(101) }))?.errors).toEqual([issue('B', 'TOO_LONG')]);
+  expect((await one({ L: long.slice(1), AC: long.slice(1) }))?.errors).toEqual([]);
 });
 
-it('AC-IMP-ONB DEC-1553 V7 去空白后整格隐藏文案优先于所有校验和重复检测', () => {
+it('AC-IMP-ONB DEC-1553 V7 去空白后整格隐藏文案优先于所有校验和重复检测', async () => {
   const columns = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'AA', 'AB', 'AC'];
   const values = Object.fromEntries(columns.map((c) => [c, ' ' + FIELD_HIDDEN_TEXT + '  ']));
-  const rows = parseOnboardRows([row(2, values), row(3, values)], today);
+  const rows = await parseOnboardRows([row(2, values), row(3, values)], today, lowerCodes);
   expect(rows.map((r) => r.errors)).toEqual([columns.map((c) => issue(c)), columns.map((c) => issue(c))]);
-  for (const c of columns) expect(one({ [c]: values[c]! })).toMatchObject({ data: null, errors: [issue(c)] });
+  for (const c of columns) expect(await one({ [c]: values[c]! })).toMatchObject({ data: null, errors: [issue(c)] });
   const remarks = '可见内容' + FIELD_HIDDEN_TEXT;
-  expect(one({ AC: remarks })).toMatchObject({ data: { remarks }, errors: [] });
+  expect(await one({ AC: remarks })).toMatchObject({ data: { remarks }, errors: [] });
 });
 
-it('AC-IMP-ONB DEC-1563 V8 源编码按原文，工号及邮箱忽略大小写，所有重复行都报，空值不重复', () => {
+it('AC-IMP-ONB DEC-1563 V8 源编码按原文，工号及邮箱忽略大小写，所有重复行都报，空值不重复', async () => {
   const duplicates = ['B', 'C', 'E'].map((c) => issue(c, 'DUPLICATE_IN_FILE'));
   const missing = ['B', 'C', 'E'].map((c) => issue(c, 'REQUIRED'));
   const empty = { B: ' ', C: '', E: ' ' };
-  const rows = parseOnboardRows(
+  const rows = await parseOnboardRows(
     [
       row(2),
       row(3, { B: ' S2 ', C: 'c2', E: 'user2@example.com', D: ' ' }),
@@ -180,6 +192,7 @@ it('AC-IMP-ONB DEC-1563 V8 源编码按原文，工号及邮箱忽略大小写�
       row(6, { C: 'C2' }),
     ],
     today,
+    lowerCodes,
   );
   expect(rows.map((r) => r.errors)).toEqual([
     duplicates,
@@ -190,20 +203,22 @@ it('AC-IMP-ONB DEC-1563 V8 源编码按原文，工号及邮箱忽略大小写�
   ]);
 });
 
-it('AC-IMP-ONB DEC-1553 V9 比较传入的租户日期并验证真实日期', () => {
-  expect(one({ G: today })?.errors).toEqual([]);
-  expect(one({ G: '2032/3/1' })?.errors).toEqual([issue('G', 'DATE_IN_FUTURE')]);
-  expect(one({ G: '2032-02-30' })?.errors).toEqual([issue('G', 'INVALID_DATE')]);
-  expect(parseOnboardRows([row(2)], '2032-02-28')[0]?.errors).toEqual([issue('G', 'DATE_IN_FUTURE')]);
+it('AC-IMP-ONB DEC-1553 V9 比较传入的租户日期并验证真实日期', async () => {
+  expect((await one({ G: today }))?.errors).toEqual([]);
+  expect((await one({ G: '2032/3/1' }))?.errors).toEqual([issue('G', 'DATE_IN_FUTURE')]);
+  expect((await one({ G: '2032-02-30' }))?.errors).toEqual([issue('G', 'INVALID_DATE')]);
+  expect((await parseOnboardRows([row(2)], '2032-02-28', lowerCodes))[0]?.errors).toEqual([
+    issue('G', 'DATE_IN_FUTURE'),
+  ]);
 });
 
-it('AC-IMP-ONB DEC-1553 V10 乱序三层、文件外、两键同人和异人、自指、环及下游', () => {
+it('AC-IMP-ONB DEC-1553 V10 乱序三层、文件外、两键同人和异人、自指、环及下游', async () => {
   const managers = ['c4', '外部', 'S3', 'C5', 'S7', 'C6', 'C7', 'C3', 'S10', 'S10'];
   const rows = managers.map((AB, i) => row(i + 2, { AB }));
   rows[7]!.values.B = 'C3';
   rows[8]!.values.C = 'S10';
   const cycle = [issue('AB', 'MANAGER_CYCLE')];
-  expect(parseOnboardRows(rows, today).map((r) => [r.managerRowNo, r.level, r.errors])).toEqual([
+  expect((await parseOnboardRows(rows, today, lowerCodes)).map((r) => [r.managerRowNo, r.level, r.errors])).toEqual([
     [4, 2, []],
     [null, 0, []],
     [3, 1, []],
@@ -218,8 +233,8 @@ it('AC-IMP-ONB DEC-1553 V10 乱序三层、文件外、两键同人和异人、�
 });
 
 const chain = Array.from({ length: 1000 }, (_, i) => row(i + 2, { AB: 'C' + (i + 3) }));
-it('AC-IMP-ONB DEC-1553 V10 V11 1000 行倒序单链，无递归', () => {
-  const rows = parseOnboardRows(chain, today);
+it('AC-IMP-ONB DEC-1553 V10 V11 1000 行倒序单链，无递归', async () => {
+  const rows = await parseOnboardRows(chain, today, lowerCodes);
   expect(rows).toHaveLength(1000);
   rows.forEach((r, i) => {
     expect(r.errors).toEqual([]);
@@ -228,7 +243,7 @@ it('AC-IMP-ONB DEC-1553 V10 V11 1000 行倒序单链，无递归', () => {
   });
 });
 
-it('AC-IMP-ONB DEC-1553 V11 整批拒绝超限、未知列、重复行号、非文本、无效形状', () => {
+it('AC-IMP-ONB DEC-1553 V11 整批拒绝超限、未知列、重复行号、非文本、无效形状', async () => {
   for (const input of [
     [...chain, row(1002)],
     [row(2), row(3, { AD: '' })],
@@ -242,53 +257,123 @@ it('AC-IMP-ONB DEC-1553 V11 整批拒绝超限、未知列、重复行号、非�
     null,
     [{ rowNo: 2, values: JSON.parse('{"__proto__":"x"}') }],
   ])
-    expect(() => parseOnboardRows(input, today)).toThrow(expect.objectContaining({ code: 'VALIDATION_FAILED' }));
+    await expect(async () => parseOnboardRows(input, today, lowerCodes)).rejects.toThrow(
+      expect.objectContaining({ code: 'VALIDATION_FAILED' }),
+    );
 });
 
-it('AC-IMP-ONB DEC-1553 V8 非空重复邮箱即使格式不合也一次报全', () => {
-  const rows = parseOnboardRows([row(2, { E: 'bad' }), row(3, { E: ' BAD ' })], today);
+it('AC-IMP-ONB DEC-1553 V8 非空重复邮箱即使格式不合也一次报全', async () => {
+  const rows = await parseOnboardRows([row(2, { E: 'bad' }), row(3, { E: ' BAD ' })], today, lowerCodes);
   const both = [issue('E', 'INVALID_EMAIL'), issue('E', 'DUPLICATE_IN_FILE')];
   expect(rows.map((r) => r.errors)).toEqual([both, both]);
 });
 
-it.each(['B', 'AB'])('AC-IMP-ONB DEC-1563① V11 原型上的 %s 整批拒绝', (column) => {
+it.each(['B', 'AB'])('AC-IMP-ONB DEC-1563① V11 原型上的 %s 整批拒绝', async (column) => {
   const values = Object.assign(Object.create(column === 'B' ? { B: 'INHERITED' } : { AB: 7 }), row(3).values);
   if (column === 'B') delete values.B;
-  expect(() => parseOnboardRows([row(2), { rowNo: 3, values }], today)).toThrow(
+  await expect(async () => parseOnboardRows([row(2), { rowNo: 3, values }], today, lowerCodes)).rejects.toThrow(
     expect.objectContaining({ code: 'VALIDATION_FAILED' }),
   );
 });
 
-const ranks = (input: ReturnType<typeof row>[]) =>
-  parseOnboardRows(input, today).map(({ managerRowNo, level, errors }) => [managerRowNo, level, errors]);
+const ranks = async (input: ReturnType<typeof row>[]) =>
+  (await parseOnboardRows(input, today, lowerCodes)).map(({ managerRowNo, level, errors }) => [
+    managerRowNo,
+    level,
+    errors,
+  ]);
 
-it('AC-IMP-ONB DEC-1563② V8 V10 工号按字符小写，词尾大写西格玛也参与重复和歧义', () => {
+it('AC-IMP-ONB DEC-1563② V8 V10 工号按字符小写，词尾大写西格玛也参与重复和歧义', async () => {
   const duplicate = [issue('C', 'DUPLICATE_IN_FILE')];
-  expect(ranks([row(2, { C: 'ΟΣ' }), row(3, { C: 'οσ' }), row(4, { AB: 'οσ' })])).toEqual([
+  expect(await ranks([row(2, { C: 'ΟΣ' }), row(3, { C: 'οσ' }), row(4, { AB: 'οσ' })])).toEqual([
     [null, 0, duplicate],
     [null, 0, duplicate],
     [null, null, [issue('AB', 'REF_AMBIGUOUS')]],
   ]);
-  expect(ranks([row(2, { C: 'οσ' }), row(3, { AB: 'ΟΣ' })])).toEqual([
+  expect(await ranks([row(2, { C: 'οσ' }), row(3, { AB: 'ΟΣ' })])).toEqual([
     [null, 0, []],
     [2, 1, []],
   ]);
 });
 
-it('AC-IMP-ONB DEC-1563④ V8 V10 源编码去首尾空白后区分大小写', () => {
-  expect(ranks([row(2, { B: 'A1' }), row(3, { B: ' a1 ' }), row(4, { AB: ' a1 ' })])).toEqual([
+it('AC-IMP-ONB DEC-1563④ V8 V10 源编码去首尾空白后区分大小写', async () => {
+  expect(await ranks([row(2, { B: 'A1' }), row(3, { B: ' a1 ' }), row(4, { AB: ' a1 ' })])).toEqual([
     [null, 0, []],
     [null, 0, []],
     [3, 1, []],
   ]);
 });
 
-it('AC-IMP-ONB DEC-1563⑤ V10 歧义行下游仅保留上级行号', () => {
+it('AC-IMP-ONB DEC-1563⑤ V10 歧义行下游仅保留上级行号', async () => {
   const duplicate = [issue('C', 'DUPLICATE_IN_FILE')];
-  expect(ranks([row(2, { C: 'KEY' }), row(3, { C: 'key' }), row(4, { AB: 'KEY' }), row(5, { AB: 'C4' })])).toEqual([
+  expect(
+    await ranks([row(2, { C: 'KEY' }), row(3, { C: 'key' }), row(4, { AB: 'KEY' }), row(5, { AB: 'C4' })]),
+  ).toEqual([
     [null, 0, duplicate],
     [null, 0, duplicate],
     [null, null, [issue('AB', 'REF_AMBIGUOUS')]],
     [4, null, []],
   ]);
+});
+
+it.each([
+  ['İ', 'i', 'İ'],
+  ['İ', 'i', 'i'],
+  ['Ⓐ', 'ⓐ', 'Ⓐ'],
+  ['Ⓐ', 'ⓐ', 'ⓐ'],
+])('AC-IMP-ONB DEC-1568 V8 V10 工号 %s / %s、上级 %s 与当前库 lower(code) 一致', async (left, right, AB) => {
+  const [first, second, manager] = await lowerCodes([left, right, AB]);
+  const rows = await ranks([row(2, { C: left }), row(3, { C: right }), row(4, { AB })]);
+  const duplicate = [issue('C', 'DUPLICATE_IN_FILE')];
+  if (first === second) {
+    expect(rows).toEqual([
+      [null, 0, duplicate],
+      [null, 0, duplicate],
+      [null, null, [issue('AB', 'REF_AMBIGUOUS')]],
+    ]);
+  } else {
+    expect(rows).toEqual([
+      [null, 0, []],
+      [null, 0, []],
+      [manager === first ? 2 : 3, 1, []],
+    ]);
+  }
+});
+
+it('AC-IMP-ONB DEC-1568 V8 V10 判重和上级匹配都按传入的批量映射合并或分开工号', async () => {
+  const keys = new Map([
+    ['X', 'shared'],
+    ['Y', 'shared'],
+    ['alias', 'shared'],
+    ['A', 'first'],
+    ['a', 'second'],
+  ]);
+  const rows = await parseOnboardRows(
+    [
+      row(2, { C: 'X' }),
+      row(3, { C: 'Y' }),
+      row(4, { C: 'A' }),
+      row(5, { C: 'a' }),
+      row(6, { AB: 'alias' }),
+      row(7, { AB: 'A' }),
+      row(8, { AB: 'a' }),
+    ],
+    today,
+    async (codes) => codes.map((code) => keys.get(code) ?? code),
+  );
+  const duplicate = [issue('C', 'DUPLICATE_IN_FILE')];
+  expect(rows.map(({ managerRowNo, level, errors }) => [managerRowNo, level, errors])).toEqual([
+    [null, 0, duplicate],
+    [null, 0, duplicate],
+    [null, 0, []],
+    [null, 0, []],
+    [null, null, [issue('AB', 'REF_AMBIGUOUS')]],
+    [4, 1, []],
+    [5, 1, []],
+  ]);
+});
+
+it.each(['少', '多'])('AC-IMP-ONB DEC-1568 工号小写结果偏%s时拒绝整批', async (direction) => {
+  const wrongCount = async (codes: string[]) => (direction === '少' ? codes.slice(1) : [...codes, 'extra']);
+  await expect(async () => parseOnboardRows([row(2), row(3, { AB: 'C2' })], today, wrongCount)).rejects.toThrow();
 });
