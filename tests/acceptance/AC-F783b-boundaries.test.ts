@@ -1,6 +1,7 @@
 import './support/exit-gate-enforced.js';
 import { randomUUID } from 'node:crypto';
 import {
+  auditEvents,
   commandLedger,
   eq,
   onboardingIntegrationPlans,
@@ -23,6 +24,8 @@ import { conflict, failures, expectPlatformFailure } from './AC-F783b-support.js
 import { FUTURE_LAST_WORK_DATE, handoverWorld } from './AC-EXIT-handover-support.js';
 import { prepWorld, json } from './AC-EN-BE16-06-support.js';
 import { offerApprovalWorld } from './AC-OF-BE14a3-support.js';
+import { flowWorld } from './AC-OA-approval-support.js';
+import { BASE as adjustmentBase } from './AC-OA-head-support.js';
 import { base, world } from './support/integration-plans-world.js';
 import { uniqueSuffix } from './support/unique.js';
 
@@ -96,6 +99,40 @@ it('AC-F783b-D2 执行期死锁回查为确定失败，原键原内容重发后�
   expect(await (await w.lookup()).json()).toMatchObject({ status: 'succeeded', httpStatus: 200 });
 });
 
+function ledgerRows(db: Db, tenant: string, key: string) {
+  return withTenant(db, tenant, (tx) => tx.select().from(commandLedger).where(eq(commandLedger.commandId, key)));
+}
+
+async function expectInternalDeadlock(db: Db, tenant: string, key: string, response: Response) {
+  expect.soft(response.status).toBe(500);
+  expect.soft(await response.json()).toEqual({ error: internal });
+  expect
+    .soft(await failures(db, tenant, key))
+    .toEqual([expect.objectContaining({ outcome: 'business_failed', httpStatus: 500, errorCode: '40P01' })]);
+}
+
+it('AC-F783b-D2 P2-1 成功台账写入遇死锁仍为 500，原键作废且不可重用', async () => {
+  const { db } = database();
+  const w = await setting(db);
+  const afterInsert = vi.fn(() => {
+    throw fault();
+  });
+  const response = await w.put(tenantApi(withLedgerFault(db, afterInsert)));
+  expect(afterInsert).toHaveBeenCalledTimes(1);
+  await expectInternalDeadlock(db, w.tenant, w.key, response);
+  expect(await w.read()).toEqual({ revisions: [], ledger: [409] });
+  const rows = await ledgerRows(db, w.tenant, w.key);
+  expect(rows[0]!.responseBody).toEqual({ code: 'COMMAND_VOIDED', rollbackHttpStatus: 500 });
+  const result = await w.lookup();
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ commandId: w.key, status: 'not_executed', httpStatus: 500 });
+  const retry = await w.put();
+  expect(retry.status).toBe(409);
+  expect(await retry.json()).toEqual({ error: { code: 'COMMAND_VOIDED', message: '原命令已作废，请核对后重新提交' } });
+  expect(await w.read()).toEqual({ revisions: [], ledger: [409] });
+  expect(await ledgerRows(db, w.tenant, w.key)).toEqual(rows);
+});
+
 it.each(['55P03', '40001', '22023'])('AC-F783b-D5 未映射的 %s 仍是 500，回查 404', async (code) => {
   const { db } = database();
   const w = await setting(db);
@@ -150,6 +187,60 @@ it('AC-F783b-D4 成功台账已提交，独立投影抛 40P01，失败审计不�
     expect.objectContaining({ errorCode: '40P01', httpStatus: 500 }),
   ]);
   expect(await (await w.lookup()).json()).toMatchObject({ status: 'succeeded', httpStatus: 200 });
+});
+
+// 只拦截整单只读快照的台账查询，保留命令事务、失败回查和审计使用的真实连接。
+function interruptSnapshotLedger(db: Db) {
+  const transaction = db.transaction.bind(db);
+  const hit = vi.fn(() => {
+    throw fault();
+  });
+  vi.spyOn(db, 'transaction').mockImplementation((fn, config) =>
+    transaction(async (tx) => {
+      if (config?.accessMode === 'read only' && config.isolationLevel === 'repeatable read') {
+        const select = tx.select.bind(tx);
+        tx.select = ((...args: Parameters<typeof select>) => {
+          const query = select(...args);
+          query.from = new Proxy(query.from, {
+            apply(target, receiver, tables) {
+              if (tables[0] === commandLedger) hit();
+              return Reflect.apply(target, receiver, tables);
+            },
+          });
+          return query;
+        }) as typeof tx.select;
+      }
+      return fn(tx);
+    }, config),
+  );
+  return hit;
+}
+
+it('AC-F783b-D4 P2-3 组织调整重放在整单快照读台账时死锁仍为 500，原提交不变', async () => {
+  const { db } = database();
+  const w = await flowWorld(db, 'f783b-snapshot');
+  const { id } = await w.draft();
+  const key = randomUUID();
+  const ifMatch = await w.revisionOf(id);
+  const submit = () => w.call('POST', `${adjustmentBase}/${id}/submit`, { ifMatch, idempotencyKey: key, body: {} });
+  const committed = async () => ({
+    ledger: await ledgerRows(db, w.tenant.id, key),
+    audits: await withTenant(db, w.tenant.id, async (tx) => {
+      const events = await tx.select().from(auditEvents).where(eq(auditEvents.objectId, id));
+      return events.filter((event) => event.action === 'org-adjustment.submit');
+    }),
+    state: await w.state(id),
+  });
+  expect((await submit()).status).toBe(200);
+  const before = await committed();
+  expect(before.ledger).toEqual([expect.objectContaining({ responseStatus: 200 })]);
+  expect(before.audits).toHaveLength(1);
+  expect(before.state.approval).toBe(1);
+  const hit = interruptSnapshotLedger(db);
+  const replay = await submit();
+  expect(hit).toHaveBeenCalledTimes(1);
+  await expectInternalDeadlock(db, w.tenant.id, key, replay);
+  expect(await committed()).toEqual(before);
 });
 
 const revision = { code: 'REVISION_CONFLICT', message: '数据正在变更，请刷新后显式重提' };
