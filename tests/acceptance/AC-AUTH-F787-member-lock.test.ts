@@ -196,10 +196,10 @@ describe.skipIf(testDbMode() !== 'pg')('DEC-1527 成员行锁（真 PG）', () =
       const outcomes = [first, await second];
       const conflict = 'ACCOUNT_BOUND_TO_OTHER_PERSON';
       const mixed = forward ? [conflict, 'ok'] : ['ok', conflict];
-      // 0277 在初读无成员、等到 state 后发现成员已出现时直接返回 conflict。
-      const later = missing ? 'BUSY' : 'USER_ALREADY_MEMBER';
+      // DEC-1561：后到者先等账号更新锁，检查成员时已能看到先到者提交的登记。
+      const later = 'USER_ALREADY_MEMBER';
       expect(outcomes).toEqual(a !== b ? mixed : ['ok', bound ? 'ok' : later]);
-      expect(waiting).toBe(!missing && !bound ? '等待成员行' : '等待其他行');
+      expect(waiting).toBe('等待其他行');
       await check();
     });
   }
