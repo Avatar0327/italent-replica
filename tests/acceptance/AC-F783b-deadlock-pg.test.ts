@@ -483,7 +483,7 @@ async function succession(
   return party(edit, point(/auth_hold_tenant/));
 }
 
-async function offerScene(db: Db): Promise<Scene> {
+async function offerScene(db: Db) {
   const w = await syncWorld(db, 'f783-' + uniqueSuffix());
 
   const t = w.tenant.id,
@@ -497,7 +497,7 @@ async function offerScene(db: Db): Promise<Scene> {
   JOIN tenant_memberships m ON m.tenant_id=l.tenant_id AND m.user_id=l.user_id WHERE l.employee_id=${person.id}`,
   );
   const x = link!.id;
-  await unmember(db, t, x, link!.r);
+  const revoked = await unmember(db, t, x, link!.r);
   const draft = await w.social({ personalEmail: loginEmailOf(person.id) });
   const linked = await w.request('POST', '/' + draft.id + '/link-employee', {
     ifMatch: draft.revision,
@@ -536,10 +536,10 @@ async function offerScene(db: Db): Promise<Scene> {
   );
 
   const b = party(call, point(/from tenant_memberships .*for update/, /tenant_lock_account/));
-  return { a, b, t, x, bTenant: other };
+  return { a, b, t, x, bTenant: other, w, offer, employee: person.id, revoked, bRevision: m!.r };
 }
 
-const cases: Scenario[] = ['a', 'b', 'c', 'd', 'f'];
+const cases: Scenario[] = ['a', 'b', 'c', 'd'];
 const orders = ['A', 'B'] as const;
 it.runIf(testDbMode() === 'pg').each(cases.flatMap((name) => orders.map((first) => ({ name, first }))))(
   'AC-F783b-D1 $name 最后放行 $first，核对每方独有写入、台账、审计和失败方同键重提',
@@ -588,6 +588,98 @@ it.runIf(testDbMode() === 'pg').each(cases.flatMap((name) => orders.map((first) 
       if (direct) expect(retry).toBe('disabled');
       else expect(retry).toMatchObject({ status: 200 });
       expect((await receipts(db, tenants, p))[0]).toBe(1);
+    }
+  },
+  120000,
+);
+
+// DEC-1577：A 是 HR 的 POST /api/tenant/offers/:id/sync 立即同步，B 是 X 在另一租户修改自己的外部身份。
+// A 首次锁 X 就取 NO KEY UPDATE。先到者沿用持锁后的暂停点，后到者只在第一次取账号锁前暂停。
+async function queueOnAccount(db: Db, { a, b, x }: Scene, first: 'A' | 'B') {
+  const second = first === 'A' ? 'B' : 'A';
+  const parties = { A: a, B: b };
+  const holder = parties[first].pause;
+  const lock = second === 'A' ? 'auth_hold_tenant(' : 'tenant_lock_account(';
+  const waiter = point(second === 'A' ? /auth_hold_tenant\(/ : /tenant_lock_account\(/);
+  const spy = intercept(db, { [first]: holder, [second]: waiter });
+  const tasks: Promise<Result>[] = [];
+  async function start(side: 'A' | 'B', pause: Point) {
+    const p = parties[side];
+    const task = who.run(side, () => p.call(p.id));
+    tasks.push(task);
+    await Promise.race([
+      pause.at.ready,
+      task.then((result) => {
+        throw Error(side + ' 未到达暂停点 ' + JSON.stringify(result));
+      }),
+    ]);
+  }
+  try {
+    await start(first, holder);
+    await start(second, waiter);
+    waiter.go.release();
+    await vi.waitFor(
+      async () => {
+        const [edge] = rowsOf<{ query: string }>(
+          await db.execute(sql`SELECT a.query FROM pg_stat_activity a
+            JOIN pg_locks l ON l.pid=a.pid AND l.locktype='tuple' AND l.relation='users'::regclass
+            JOIN users u ON u.ctid::text='('||l.page||','||l.tuple||')'
+            WHERE a.pid=${waiter.pid} AND a.state='active' AND u.id=${x}
+              AND ${holder.pid}::int=ANY(pg_blocking_pids(a.pid))`),
+        );
+        expect(edge?.query.toLowerCase()).toContain(lock);
+      },
+      { interval: 5, timeout: 5000 },
+    );
+    holder.go.release();
+    expect(await Promise.all(tasks)).toEqual([{ status: 200 }, { status: 200 }]);
+    expect([holder.dead, waiter.dead], '驱动层 40P01').toEqual([false, false]);
+  } finally {
+    holder.go.release();
+    waiter.go.release();
+    await Promise.allSettled(tasks);
+    spy.mockRestore();
+  }
+}
+
+it.runIf(testDbMode() === 'pg').each(orders)(
+  'AC-F783b f HR 立即同步重聘 Offer 与 X 跨租户写入，%s 先锁账号，另一方排队后双方成功',
+  async (first) => {
+    const { db } = database();
+    const s = await offerScene(db);
+    const { w, offer, employee, t, x, bTenant } = s;
+    await queueOnAccount(db, s, first);
+    const saved = await w.read(offer.id);
+    expect(saved).toMatchObject({ revision: offer.revision + 1, syncStatus: 'success', syncAttempts: 1 });
+    expect((await w.entryOf(saved)).employeeId).toBe(employee);
+    expect((await w.recordsOf(employee)).map((r) => r.kind)).toEqual(['hire', 'leave', 'rehire']);
+    expect(await tenantRows(db, t, sql`SELECT status,revision FROM tenant_memberships WHERE user_id=${x}`)).toEqual([
+      { status: 'active', revision: s.revoked.revision + 1 },
+    ]);
+    expect(
+      await tenantRows(
+        db,
+        bTenant,
+        sql`SELECT user_type,business_identity,revision FROM tenant_memberships WHERE user_id=${x}`,
+      ),
+    ).toEqual([{ user_type: 'external', business_identity: '合成顾问', revision: s.bRevision + 1 }]);
+
+    // 立即同步还会记录关联业务的审计，只对各自入口的动作和对象精确计数。
+    for (const [tenant, party, action, object] of [
+      [t, s.a, 'offer.sync', offer.id],
+      [bTenant, s.b, 'tenant_user.update', x],
+    ] as const) {
+      const [ledgers, , failed] = await receipts(db, [t, bTenant], party);
+      expect({ ledgers, failed }).toEqual({ ledgers: 1, failed: 0 });
+      expect(
+        await tenantRows(
+          db,
+          tenant,
+          sql`SELECT c.response_status,e.object_id FROM command_ledger c
+          JOIN audit_events e USING (tenant_id,command_id)
+          WHERE c.command_id=${party.id} AND e.action=${action}`,
+        ),
+      ).toEqual([{ response_status: 200, object_id: object }]);
     }
   },
   120000,
