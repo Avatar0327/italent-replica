@@ -1,4 +1,5 @@
 import { messages } from '../foundation/forms/messages.js';
+import type { TransferCatalog } from '../transfer/types.js';
 import type { Values } from '../foundation/forms/values.js';
 import type { text } from './messages.js';
 import {
@@ -47,6 +48,7 @@ export interface OrgItem {
   employeeId?: string;
   generatedByItemId?: string | null;
   positionItemId?: string | null;
+  postId?: string | null;
   reasonCode?: string | null;
   transferTypeCode?: string;
   baseVersionId?: string | null;
@@ -181,6 +183,15 @@ export function positionBody(values: Values, nodes: PreviewNode[], adjustType?: 
   const org = nodes.find((node) => node.key === orgId);
   const reference = org && !org.orgId ? { orgItemId: org.itemId } : orgId !== undefined && { orgId };
   return { ...body, ...reference, ...(adjustType !== undefined && { adjustType }) };
+}
+export function transferBody(values: Values, nodes: PreviewNode[], catalog: TransferCatalog): Values {
+  const { departmentId, ...body } = itemBody(values, nodes, false);
+  const department = nodes.find((node) => node.key === departmentId);
+  const type = catalog.types.find((entry) => entry.code === body.transferTypeCode);
+  if (!department || !type) throw new Error(messages.failedRead);
+  // 未选择继承表单，只有显式清空才发 null。
+  if (body.dottedManagerId === 'clear') body.dottedManagerId = null;
+  return { ...body, department: refOf(department), formId: type.formId };
 }
 export function itemValues(item: OrgItem, section: 'org' | 'position' | 'transfer' = 'org'): Values {
   if (section === 'transfer') return { ...item };
