@@ -76,6 +76,8 @@ export async function runPlatformCommand<T>(
   input: unknown,
   execute: (ctx: PlatformCommandContext) => Promise<T>,
 ): Promise<T> {
+  const scope = requestScope.getStore();
+  if (scope) scope.commandCount = (scope.commandCount ?? 0) + 1;
   const requestHash = platformRequestHash(meta, op, input);
   let phase: CommandPhase = 'execute';
   try {
@@ -104,8 +106,13 @@ export async function runPlatformCommand<T>(
     // DEC-199：平台命令失败写平台层受限通道（仅平台运营可读），原错误照常抛给调用方
     const failure = classifyCommandFailure(final, phase, recheckFailed);
     await recordPlatformFailure(db, meta, op, input, failure);
-    const scope = requestScope.getStore();
-    if (scope) scope.recorded = true;
+    if (scope) {
+      scope.recorded = true;
+      // DEC-1556：仅把本事务回滚的原异常带回请求，平台审计仍保留原始 SQLSTATE。
+      if (final === error && !recheckFailed && failure.outcome === 'business_failed' && failure.errorCode === '40P01') {
+        scope.deadlock = { error, operation: op };
+      }
+    }
     if (final !== null && typeof final === 'object') classified.set(final, failure);
     throw final;
   }
@@ -118,6 +125,9 @@ export async function runPlatformCommand<T>(
  */
 export interface PlatformFailureScope {
   recorded: boolean;
+  /** 同一 HTTP 请求可能先后进入平台和租户执行器。 */
+  commandCount?: number;
+  deadlock?: { error: unknown; operation: string };
 }
 
 const requestScope = new AsyncLocalStorage<PlatformFailureScope>();
