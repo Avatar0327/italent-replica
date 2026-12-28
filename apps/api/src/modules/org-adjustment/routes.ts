@@ -73,12 +73,17 @@ import {
   authorizeSubmissionItemFields,
   authorizeSubmissionScope,
   type AuthorizedBasis,
+  type WholeReceipt,
+  readWhole,
+  rejudgeDetails,
+  rebaseReceipt,
+  wholeReceipt,
   submitAdjustment,
   withdrawAdjustment,
 } from './submission.js';
 import { rejudgeBasis, rejudgeBases } from './judged-basis.js';
 import { createSchema, normalizeHead, patchSchema } from './validation.js';
-import { authorizeTransferRows, transferGate } from './transfer-access.js';
+import { authorizeTransferRows, rejudgeTransfers, transferGate, type TransferReceipt } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
 import { positionCommand, registerPositionRoutes } from './position-routes.js';
 import { authorizePositionCascade, loadPositions, persistPosition, positionBase } from './position-items.js';
@@ -206,6 +211,7 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     await button(deps, ctx, OBJECT, 'EditAdjustOrgDetailBtn', 'detail');
     let orgScope: Awaited<ReturnType<typeof authorizeSubmissionScope>>;
     let detailBasis: AuthorizedBasis = [];
+    let transfers: TransferReceipt;
     let partTime: PartTimeReceipt;
     return headCommand(c, deps, ctx, input, 200, {
       first: (tx) => authorizeSubmissionFields(tx, deps, ctx, orgScope),
@@ -220,12 +226,14 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
           lock,
         );
         orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
-        await authorizeTransferRows(tx, deps, ctx, stored);
+        transfers = await authorizeTransferRows(tx, deps, ctx, stored);
         partTime = await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
         detailBasis = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
       },
       // 当前行范围在查台账前判；命中后先复核首次组织锚点，再复核字段（DEC-1206）。
-      replayed: async (tx, view, basis, saved) => {
+      replayed: async (tx, view) => {
+        const receipt = readWhole(view, ctx, id, 'submit');
+        const { authorized: basis, partTime: saved } = receipt;
         await authorizePartTimeRows(tx, deps, ctx, { id, saved }, { submission: true });
         const isOrgBasis = (entry: AuthorizedBasis[number]) => entry.objectCode === MODULE_OBJECTS.organization.code;
         const orgBasis = basis?.find(isOrgBasis);
@@ -233,6 +241,7 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         await rejudgeBasis(tx, deps, ctx, view, orgBasis);
         await authorizeSubmissionItemFields(tx, deps, ctx, orgScope.items);
         await authorizeTransferRows(tx, deps, ctx, view);
+        await rejudgeTransfers(tx, deps, ctx, view, receipt.transfers);
         await rejudgeBases(
           tx,
           deps,
@@ -253,7 +262,7 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             approvalFields(deps, ctx),
             establishmentObjectsReadable(tx, deps, ctx),
           );
-          return { ...submitted, partTime, authorized: [orgBasis, ...detailBasis] };
+          return { ...submitted, ...wholeReceipt(transfers, partTime, [orgBasis, ...detailBasis]) };
         } catch (error) {
           const folded = foldHiddenError(error, await hiddenEnvelopeIds(tx, deps, ctx, id));
           // 发起人提交出口：停用的新上级与审批中心重提同口径（F-427）；其余出口按命中的字段判
@@ -426,7 +435,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const [code, level] = HEAD_BUTTONS.update;
     await button(deps, ctx, OBJECT, code, level);
     const gate = transferGate(deps, ctx);
-    let partTime: PartTimeReceipt;
+    let receipt: WholeReceipt;
     return itemCommand(c, deps, ctx, id, input, {
       button: [OBJECT, code, level],
       orgIds: ({ items }) => rowOrgs(items),
@@ -436,9 +445,9 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         if ((await hiddenTransferIds(tx, deps, ctx, id, rows.hidden)).size > 0) {
           throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         }
-        partTime = await authorizeDetailRows(tx, deps, ctx, view);
+        receipt = await authorizeDetailRows(tx, deps, ctx, view);
       },
-      execute: async (tx, commandCtx) => {
+      execute: async (tx, commandCtx, orgIds) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         for (const before of await loadPositions(tx, ctx.tenantId, id)) {
@@ -458,8 +467,8 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
             });
         }
         await rebaseAllTransfers(tx, commandCtx, id, gate);
-        await rebasePartTimes(tx, commandCtx, view, partTime.entries);
-        return { status: 200, result: { ...(await rebaseAll(tx, commandCtx, id)), partTime } };
+        await rebasePartTimes(tx, commandCtx, view, receipt.partTime.entries);
+        return { status: 200, result: rebaseReceipt(await rebaseAll(tx, commandCtx, id), receipt, orgIds) };
       },
     });
   });
@@ -487,14 +496,14 @@ async function authorizeStored(
   return stored;
 }
 
-type HeadReceipt = AdjustmentView & { authorized?: AuthorizedBasis; partTime?: PartTimeReceipt };
+type HeadReceipt = AdjustmentView & Partial<WholeReceipt>;
 
 interface HeadCommand {
   before(tx: Tx, lock?: boolean): Promise<unknown>;
   /** 仅提交：首次在 execute 才判的组织字段，快照未命中台账时同样要判。 */
   first?(tx: Tx): Promise<unknown>;
   conflicted?(tx: Tx): Promise<unknown>;
-  replayed?(tx: Tx, view: AdjustmentView, basis?: AuthorizedBasis, partTime?: PartTimeReceipt): Promise<void>;
+  replayed?(tx: Tx, view: HeadReceipt): Promise<void>;
   execute(tx: Tx, ctx: ScopeBusinessContext): Promise<HeadReceipt>;
 }
 
@@ -523,15 +532,23 @@ async function headCommand(
         await command.conflicted?.(tx);
       },
       replayed: async (tx, stored) => {
-        const { authorized, partTime, ...view } = stored.body as HeadReceipt;
+        const view = stored.body as HeadReceipt;
+        if (command.first && !Array.isArray(view?.adjustmentRange))
+          throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         const head = { subjectOrgId: view.approvalSubjectOrgId, rangeOrgIds: view.adjustmentRange };
         await asAdjustmentMissing(() => authorizeHeadScopes(tx, deps, ctx, head));
-        await command.replayed?.(tx, view, authorized, partTime);
+        await command.replayed?.(tx, view);
       },
     },
     execute: async (tx, commandId) => ({ status, body: await command.execute(tx, { ...ctx, commandId }) }),
   });
-  const { authorized: _authorized, partTime: _partTime, ...view } = result.body as HeadReceipt;
+  const {
+    authorized: _authorized,
+    partTime: _partTime,
+    transfers: _transfers,
+    counts: _counts,
+    ...view
+  } = result.body as HeadReceipt;
   c.header('ETag', `"${view.revision}"`);
   const visible = await trimModuleResponse(deps, ctx, OBJECT, view);
   if (command.first) return c.json(ordered(visible, HEAD_KEYS), result.status as 200);
@@ -596,7 +613,7 @@ interface ItemCommand {
   readonly authorizeTransfers?: (tx: Tx, view: AdjustmentView, rows: StoredRows) => Promise<void>;
   /** 写组织明细会生成 / 删除调动行（换负责人，§8.2）：同键重放时按当前权限复核本单现有的生成行。 */
   readonly generated?: TransferGate;
-  execute(tx: Tx, ctx: ScopeBusinessContext): Promise<ItemWrite>;
+  execute(tx: Tx, ctx: ScopeBusinessContext, orgIds: OrgIds): Promise<ItemWrite>;
 }
 
 /**
@@ -611,6 +628,7 @@ async function itemCommand(
   body: unknown,
   command: ItemCommand,
 ) {
+  let lockedOrgIds: OrgIds = [];
   const result = await runWholeCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body },
@@ -636,11 +654,15 @@ async function itemCommand(
           orgIds: command.orgIds({ items, hidden }),
         };
         await authorizeItem(tx, deps, ctx, input);
+        // DEC-1539：新增组织行也判了上级，但不在刷新结果里。只保留持锁这次的判权输入。
+        if (command.whole && lock) lockedOrgIds = input.orgIds;
         await command.authorizeFields?.(tx, { items, hidden });
         await command.authorizeTransfers?.(tx, stored, { items, hidden });
       },
       replayed: async (tx, stored) => {
         // 只复核本条命令实际生成 / 删除的生成行（台账里的授权依据）：旧值按删除口径、新值按保存口径，不看别的命令的生成行
+        const receipt = command.whole ? readWhole(stored.body, ctx, id, 'rebase') : undefined;
+        if (receipt) await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, receipt.rebaseOrgIds!));
         const basis = (stored.body as ItemsResult).generated;
         if (command.generated && (basis?.removed.length || basis?.created.length || basis?.positions?.length)) {
           const view = await loadAdjustment(tx, ctx.tenantId, id);
@@ -665,6 +687,7 @@ async function itemCommand(
           if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
           const items = await loadItems(tx, ctx.tenantId, id);
           await command.authorizeTransfers(tx, view, { items, hidden: await hiddenAmong(tx, deps, ctx, items) });
+          if (receipt) await rejudgeDetails(tx, deps, ctx, view, receipt);
         }
         const orgIds = rowOrgs((stored.body as ItemsResult).items).filter((orgId): orgId is string => Boolean(orgId));
         await orgScopeAuthorizer(deps, ctx)(tx, [...new Set(orgIds)]);
@@ -672,7 +695,7 @@ async function itemCommand(
     },
     execute: async (tx, commandId) => {
       try {
-        const written = await command.execute(tx, { ...ctx, commandId });
+        const written = await command.execute(tx, { ...ctx, commandId }, lockedOrgIds);
         return { status: written.status, body: written.result };
       } catch (error) {
         // 编码重复等错误带出的被占用编码随 orgItems.code 查看权（F-343 ②）

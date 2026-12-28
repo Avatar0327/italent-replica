@@ -402,7 +402,10 @@ const withFacts = (obligation: Obligation, extra: readonly string[], at: readonl
 });
 /** 提交按新建口径逐行重判调动行：authorizeTransferRows → transferGate.rejudge → saveRow（来源员工、写权、联动授权）。 */
 const TRANSFER_SUBMIT: Evidence[] = [
-  rowAt('authorizeTransferRows', 'await transferGate(deps, ctx).rejudge(tx, view, rows)'),
+  rowAt(
+    'authorizeTransferRows',
+    "await transferGate(deps, ctx, 'applicant', undefined, record).rejudge(tx, view, rows)",
+  ),
   rowAt('transferGate', 'await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null)'),
   rowAt('saveRow', 'const access = await authorizeChange(tx, env, view,'),
 ];
@@ -421,7 +424,10 @@ const REBASE_ITEM_CHAIN: Evidence[] = [
 const REBASE_ALL_CHAIN: Evidence[] = [
   call('POST', REBASE_ALL, 'await authorizeDetailRows(tx, deps, ctx, view)'),
   DETAIL_ROWS,
-  rowAt('authorizeTransferRows', 'await transferGate(deps, ctx).rejudge(tx, view, rows)'),
+  rowAt(
+    'authorizeTransferRows',
+    "await transferGate(deps, ctx, 'applicant', undefined, record).rejudge(tx, view, rows)",
+  ),
   rowAt('transferGate', 'await saveRow(tx, env, view, row.employeeId, row, previous?.[index] ?? null)'),
   rowAt('saveRow', 'const access = await authorizeChange(tx, env, view,'),
 ];

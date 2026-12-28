@@ -133,6 +133,7 @@ interface Env {
   readonly button?: typeof HEAD_BUTTONS.update | typeof HEAD_BUTTONS.approve;
   /** 职位明细两侧（审批人改单 / 分批复制的重放，P2-12）；不给时按库里当前的职位明细判。 */
   readonly positionSides?: PositionSides;
+  readonly record?: PositionRecord;
 }
 type View = Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>;
 
@@ -306,7 +307,14 @@ export function assertLinkageSupported(linkage: unknown): void {
   });
 }
 
-type PositionReferences = Pick<ItemWorld, 'positions'> & Partial<Pick<ItemWorld, 'items' | 'view'>>;
+interface PositionRecord {
+  positions: ItemWorld['positions'];
+  references: { positionItemId: string; anchors: string[]; count: number }[];
+}
+type PositionReferences = Pick<ItemWorld, 'positions'> &
+  Partial<Pick<ItemWorld, 'items' | 'view'>> & {
+    anchors?: string[];
+  };
 type PositionSides = { before: PositionReferences; after: PositionReferences };
 
 async function authorizePositionReference(
@@ -318,11 +326,14 @@ async function authorizePositionReference(
 ) {
   const position = state.positions.find((item) => item.id === row.positionItemId);
   const sideView = state.view ?? view;
-  if (position)
-    await authorizeItem(tx, env.deps, env.base, {
-      subjectOrgId: sideView.approvalSubjectOrgId,
-      orgIds: await positionOrganizations(tx, position, sideView.effectiveDate, state.items),
-    });
+  if (position) {
+    const anchors = state.anchors ?? (await positionOrganizations(tx, position, sideView.effectiveDate, state.items));
+    await authorizeItem(tx, env.deps, env.base, { subjectOrgId: sideView.approvalSubjectOrgId, orgIds: anchors });
+    if (env.record) {
+      env.record.positions = state.positions;
+      env.record.references.push({ positionItemId: position.id, anchors, count: anchors.length });
+    }
+  }
   positionReference(state.positions, row);
 }
 
@@ -362,6 +373,7 @@ async function saveRow(
   // 手写行引用共享职位时，同单不能已有把它搬走的职位明细（生成行由生成 / 改目标自己判，P2-3）
   if (draft.positionId && env.button && !isGeneratedRow(before, draft)) {
     const positions = positionSides?.after.positions ?? (await loadPositions(tx, ctx.tenantId, view.id));
+    if (env.record) env.record.positions = positions;
     await assertNoMovedReference(tx, ctx.tenantId, view, new Set([draft.positionId]), positions);
   }
   const virtual = draft.positionItemId || before?.positionItemId;
@@ -525,9 +537,10 @@ export function transferGate(
   base: TenantContext,
   actor: TransferActor = 'applicant',
   positionSides?: PositionSides,
+  record?: PositionRecord,
 ): TransferGate {
   const button = actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve;
-  const env: Env = { deps, base, actor, button, positionSides };
+  const env: Env = { deps, base, actor, button, positionSides, record };
   return {
     save: (tx, view, employeeId, draft, before) =>
       saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
@@ -558,9 +571,29 @@ export async function authorizeTransferRows(
   deps: TransferAuthorityDeps,
   ctx: TenantContext,
   view: AdjustmentView,
-): Promise<void> {
+) {
   const rows = await loadTransfers(tx, ctx.tenantId, view.id);
-  if (rows.length) await transferGate(deps, ctx).rejudge(tx, view, rows);
+  const record: PositionRecord = { positions: [], references: [] };
+  if (rows.length) await transferGate(deps, ctx, 'applicant', undefined, record).rejudge(tx, view, rows);
+  return { rows, count: rows.length, ...record, positionCount: record.positions.length };
+}
+
+export type TransferReceipt = Awaited<ReturnType<typeof authorizeTransferRows>>;
+
+/** DEC-1539：行内引用和搬走检查只用当时的职位行，组织锚点按首次逐行解析的次序取。 */
+export async function rejudgeTransfers(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  { rows, positions, references }: TransferReceipt,
+) {
+  let index = 0;
+  for (const row of rows) {
+    const anchors = row.positionItemId ? references[index++]!.anchors : undefined;
+    const side = { positions, anchors };
+    await transferGate(deps, ctx, 'applicant', { before: side, after: side }).rejudge(tx, view, [row]);
+  }
 }
 
 /** 首次审批编辑的授权依据，存入命令台账供重放。空侧表示生成行的新建或删除。 */

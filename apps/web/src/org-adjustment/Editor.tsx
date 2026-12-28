@@ -71,9 +71,7 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
         </Space>
         <Button onClick={back}>{text.back}</Button>
       </div>
-      {views.transfer && (
-        <TransferItems key={views.snapshot.revision} editor={props} row={views.snapshot} remote={views.remote} />
-      )}
+      {views.transfer && <TransferItems editor={props} row={views.snapshot} remote={views.remote} />}
       {views.position && <PositionEditor {...props} remote={views.remote} />}
       {list && <OrgList {...props} views={views} />}
       {showPreview && renderPreview()}

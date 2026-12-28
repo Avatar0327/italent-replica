@@ -15,6 +15,11 @@ export const labels = {
 export const text = {
   transferView: '明细调整（人员）',
   transferItems: '人员调动明细',
+  addTransfer: '新增调动',
+  localPosition: '本单职位',
+  inheritDotted: '按调动表单',
+  clearDotted: '清空虚线经理',
+  postMismatch: '职务与本单职位的职务不一致',
   transferFields: {
     employeeId: '员工',
     originalDepartmentName: '原部门',

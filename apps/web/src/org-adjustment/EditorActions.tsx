@@ -119,6 +119,7 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
               {text.remove}
             </Button>
             <Modal
+              key={section === 'transfer' ? removing : undefined}
               open={removing === id}
               destroyOnHidden={section === 'transfer'}
               title={text.removeTitle}
