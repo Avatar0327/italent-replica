@@ -4,8 +4,18 @@ import { resolve } from 'node:path';
 import { useTestDb } from '@italent/testkit';
 import { Window } from 'happy-dom';
 import { afterAll, expect, it, vi } from 'vitest';
-import { detailPath, itemValues, orgReceipt, type OrgItem } from '../../apps/web/src/org-adjustment/model.js';
+import {
+  detailPath,
+  itemValues,
+  orgReceipt,
+  transferBody,
+  type OrgItem,
+} from '../../apps/web/src/org-adjustment/model.js';
 import { FORM_ID, TRANSFER_TYPE, transferWorld } from './AC-OA-11cb-support.js';
+
+import { deactivationWorld } from './AC-OA-33-support.js';
+import { newOrg, rename } from './AC-OA-items-support.js';
+import { flatten, reader } from './AC-OA-read-support.js';
 
 // 同 F110-14，只补渲染需要的 DOM，PGlite 和真实 API 保留 Node 的 URL、Request 和 Response。
 const browser = new Window({ url: 'http://localhost' });
@@ -121,4 +131,53 @@ it('AC-FE-R2e2-4c-1a 真实手工行读回、前端 DELETE 路径与回执，重
   expect(res.headers.get('etag')).toBe('"' + (saved.revision + 1) + '"');
   expect(orgReceipt(await res.json(), id, saved.revision, itemId, 'delete')).toEqual({ id });
   expect(await read()).toEqual([]);
+});
+
+it('A7 前端新增体经真实调动接口提交、读回与删除，拒绝重复员工及变更组织引用', async () => {
+  const w = await deactivationWorld(db().db, 'fe4c');
+  const { id } = w.view;
+  const read = reader(w);
+  const position = await w.position(w.b, '合成职位');
+  const added = (await w.item(id, newOrg(w.a))).items[0]!;
+  const changed = (await w.item(id, rename(w.a))).items[0]!;
+  const nodes = flatten((await read.preview(id)).roots);
+  const url = detailPath(id) + '/transfer-items';
+  const catalog = { types: [{ code: TRANSFER_TYPE, name: '跨部门', formId: FORM_ID }], reasons: [] };
+  let revision = await w.revisionOf(id);
+  async function send(method: string, body: object, status: number, itemId?: string) {
+    const res = await w.call(method, itemId ? url + '/' + itemId : url, { body, ifMatch: revision });
+    expect(res.status, await res.clone().text()).toBe(status);
+    const data = (await res.json()) as { items: OrgItem[]; error?: { details?: { reason?: string } } };
+    if (res.ok) {
+      expect(orgReceipt(data, id, revision, itemId, itemId ? 'delete' : 'transfer')).toEqual({ id });
+      expect(res.headers.get('etag')).toBe('"' + ++revision + '"');
+    }
+    return data;
+  }
+  const add = async (departmentId: string, extra = {}) => {
+    const employeeId = await w.staff(w.a);
+    const body = transferBody({ employeeId, departmentId, transferTypeCode: TRANSFER_TYPE, ...extra }, nodes, catalog);
+    const saved = await send('POST', body, 201);
+    return { employeeId, body, itemId: saved.items[0]!.id };
+  };
+  const first = await add(w.b);
+  expect((await send('POST', first.body, 409)).error?.details?.reason).toBe('ORG_ADJUSTMENT_ITEM_DUPLICATE');
+  const second = await add(added.id);
+  const third = await add(w.b, { positionId: position.id, postId: w.post.id });
+  const fourth = await add(w.b, { dottedManagerId: 'clear' });
+  expect(fourth.body).toHaveProperty('dottedManagerId', null);
+  const invalid = { ...first.body, employeeId: await w.staff(w.a), department: { itemId: changed.id } };
+  await send('POST', invalid, 400);
+  const result = await read.itemsRes(id, 'transfer');
+  expect(result.status).toBe(200);
+  const rows = (await result.json()) as { items: OrgItem[] };
+  const values = rows.items.map((row) => itemValues(row, 'transfer'));
+  expect(values).toMatchObject([
+    { employeeId: first.employeeId, departmentId: w.b, transferTypeCode: TRANSFER_TYPE, formId: FORM_ID },
+    { employeeId: second.employeeId, departmentItemId: added.id },
+    { employeeId: third.employeeId, positionId: position.id },
+    { employeeId: fourth.employeeId, dottedManagerId: null },
+  ]);
+  await send('DELETE', {}, 200, first.itemId);
+  expect((await w.transferRows(id)).map((row) => row.employee_id)).not.toContain(first.employeeId);
 });
