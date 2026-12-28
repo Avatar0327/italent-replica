@@ -861,8 +861,8 @@ function registerInstanceRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
       { id, input },
       async (tx, context) => {
         // 只有首次执行才比较申请单版本。同键重放时，赢家已把申请单增版。
-        if (guard.whole) await guard.checkAdjustmentRevision();
-        return resubmit(
+        const receipt = guard.whole ? await guard.checkAdjustmentRevision() : undefined;
+        const outcome = await resubmit(
           tx,
           {
             ...context,
@@ -872,6 +872,8 @@ function registerInstanceRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) 
           id,
           input.fields,
         );
+        if (!receipt || outcome.status !== 200) return outcome;
+        return { ...outcome, body: { ...outcome.body, ...receipt } };
       },
       guard,
     );

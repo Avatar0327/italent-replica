@@ -143,6 +143,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/approval/store.ts#loadInstance',
     'apps/api/src/modules/employment/assessment-access.ts#requireAssessmentResubmitRight',
     'apps/api/src/modules/employment/retirement-intention-access.ts#authorizeIntentionApproval',
+    'apps/api/src/modules/org-adjustment/submission.ts#replayResubmit',
     'packages/domain/src/approval/policies.ts#mayResubmit',
   ],
   'apps/api/src/modules/approval/access.ts#withdrawGuard': [
