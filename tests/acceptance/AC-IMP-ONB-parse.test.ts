@@ -26,7 +26,7 @@ const required = {
   entryDate: today,
 };
 
-it('V5 必填、空白默认、可选列、单列教育信息', () => {
+it('AC-IMP-ONB DEC-1553 V5 必填、空白默认、可选列、单列教育信息', () => {
   expect(one({})).toEqual({
     rowNo: 2,
     data: { ...required, employType: 'internal' },
@@ -99,7 +99,7 @@ it('V5 必填、空白默认、可选列、单列教育信息', () => {
   expect(one({ Y: '专业' })).toMatchObject({ education: { major: '专业' } });
 });
 
-it('V6 每列一次汇总，按列序，原因已登记，失败不产生写入数据', () => {
+it('AC-IMP-ONB DEC-1553 V6 每列一次汇总，按列序，原因已登记，失败不产生写入数据', () => {
   const long = '文'.repeat(2001);
   const errors = [
     issue('B', 'REQUIRED'),
@@ -157,7 +157,7 @@ it('V6 每列一次汇总，按列序，原因已登记，失败不产生写入�
   expect(one({ L: long.slice(1), AC: long.slice(1) })?.errors).toEqual([]);
 });
 
-it('V7 去空白后整格隐藏文案优先于所有校验和重复检测', () => {
+it('AC-IMP-ONB DEC-1553 V7 去空白后整格隐藏文案优先于所有校验和重复检测', () => {
   const columns = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'AA', 'AB', 'AC'];
   const values = Object.fromEntries(columns.map((c) => [c, ' ' + FIELD_HIDDEN_TEXT + '  ']));
   const rows = parseOnboardRows([row(2, values), row(3, values)], today);
@@ -167,7 +167,7 @@ it('V7 去空白后整格隐藏文案优先于所有校验和重复检测', () =
   expect(one({ AC: remarks })).toMatchObject({ data: { remarks }, errors: [] });
 });
 
-it('V8 三键忽略大小写，所有重复行都报，空值不重复', () => {
+it('AC-IMP-ONB DEC-1553 V8 三键忽略大小写，所有重复行都报，空值不重复', () => {
   const duplicates = ['B', 'C', 'E'].map((c) => issue(c, 'DUPLICATE_IN_FILE'));
   const missing = ['B', 'C', 'E'].map((c) => issue(c, 'REQUIRED'));
   const empty = { B: ' ', C: '', E: ' ' };
@@ -190,14 +190,14 @@ it('V8 三键忽略大小写，所有重复行都报，空值不重复', () => {
   ]);
 });
 
-it('V9 比较传入的租户日期并验证真实日期', () => {
+it('AC-IMP-ONB DEC-1553 V9 比较传入的租户日期并验证真实日期', () => {
   expect(one({ G: today })?.errors).toEqual([]);
   expect(one({ G: '2032/3/1' })?.errors).toEqual([issue('G', 'DATE_IN_FUTURE')]);
   expect(one({ G: '2032-02-30' })?.errors).toEqual([issue('G', 'INVALID_DATE')]);
   expect(parseOnboardRows([row(2)], '2032-02-28')[0]?.errors).toEqual([issue('G', 'DATE_IN_FUTURE')]);
 });
 
-it('V10 乱序三层、文件外、两键同人和异人、自指、环及下游', () => {
+it('AC-IMP-ONB DEC-1553 V10 乱序三层、文件外、两键同人和异人、自指、环及下游', () => {
   const managers = ['c4', '外部', 'S3', 'C5', 'S7', 'C6', 'C7', 'C3', 'S10', 'S10'];
   const rows = managers.map((AB, i) => row(i + 2, { AB }));
   rows[7]!.values.B = 'C3';
@@ -218,7 +218,7 @@ it('V10 乱序三层、文件外、两键同人和异人、自指、环及下游
 });
 
 const chain = Array.from({ length: 1000 }, (_, i) => row(i + 2, { AB: 'C' + (i + 3) }));
-it('V10 V11 1000 行倒序单链，无递归', () => {
+it('AC-IMP-ONB DEC-1553 V10 V11 1000 行倒序单链，无递归', () => {
   const rows = parseOnboardRows(chain, today);
   expect(rows).toHaveLength(1000);
   rows.forEach((r, i) => {
@@ -228,7 +228,7 @@ it('V10 V11 1000 行倒序单链，无递归', () => {
   });
 });
 
-it('V11 整批拒绝超限、未知列、重复行号、非文本、无效形状', () => {
+it('AC-IMP-ONB DEC-1553 V11 整批拒绝超限、未知列、重复行号、非文本、无效形状', () => {
   for (const input of [
     [...chain, row(1002)],
     [row(2), row(3, { AD: '' })],
@@ -243,4 +243,10 @@ it('V11 整批拒绝超限、未知列、重复行号、非文本、无效形状
     [{ rowNo: 2, values: JSON.parse('{"__proto__":"x"}') }],
   ])
     expect(() => parseOnboardRows(input, today)).toThrow(expect.objectContaining({ code: 'VALIDATION_FAILED' }));
+});
+
+it('AC-IMP-ONB DEC-1553 V8 非空重复邮箱即使格式不合也一次报全', () => {
+  const rows = parseOnboardRows([row(2, { E: 'bad' }), row(3, { E: ' BAD ' })], today);
+  const both = [issue('E', 'INVALID_EMAIL'), issue('E', 'DUPLICATE_IN_FILE')];
+  expect(rows.map((r) => r.errors)).toEqual([both, both]);
 });

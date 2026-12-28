@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { EMPLOYEE_EDITABLE_FIELDS, SUBSETS } from '@italent/domain';
+import { EMPLOYEE_EDITABLE_FIELDS, SUBSETS, EXIT_IMPORT_BODY_LIMIT, IMPORT_BODY_LIMIT } from '@italent/domain';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 import { presetFieldsSchema } from '../../apps/api/src/modules/employment/fields.js';
@@ -128,7 +128,7 @@ function check(schema: string[], included: string[], omitted: string[] = []) {
   expect([...included, ...omitted].sort()).toEqual([...schema].sort());
 }
 
-it('V1 M-03a 新建、档案、任职和教育逐一双向核对', () => {
+it('AC-IMP-ONB DEC-1553 V1 M-03a 新建、档案、任职和教育逐一双向核对', () => {
   const fields = (object: string) => ONBOARD_COLUMNS.filter((c) => c.object === object).map((c) => c.field!);
   const master = fields(employee).filter((f) => f !== 'sourceCode');
   if (ONBOARD_COLUMNS.some((c) => c.key === 'email')) master.push('loginEmail');
@@ -184,7 +184,9 @@ const titles = [
 ];
 const letters = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'AA', 'AB', 'AC'];
 
-it('V2 模板实际读回，两页签、表头、样式、逐列说明和 DEC-1546', () => {
+it('AC-IMP-ONB DEC-1553 V2 模板实际读回，两页签、表头、样式、逐列说明和 DEC-1546', () => {
+  expect(IMPORT_BODY_LIMIT).toBe(1024 * 1024);
+  expect(EXIT_IMPORT_BODY_LIMIT).toBe(IMPORT_BODY_LIMIT);
   const book = readXlsx(onboardTemplate());
   expect(book.sheetNames).toEqual(['人员', '填写说明']);
   expect(book.cells.size).toBe(29);
@@ -206,7 +208,7 @@ it('V2 模板实际读回，两页签、表头、样式、逐列说明和 DEC-15
   );
 });
 
-it('V4 下载按列定义逐一绑定对象和字段，未知页签默认空', () => {
+it('AC-IMP-ONB DEC-1553 V4 下载按列定义逐一绑定对象和字段，未知页签默认空', () => {
   const columns = onboardFileColumns('人员');
   expect(columns).toBe(ONBOARD_COLUMNS);
   expect(columns.map((c) => [c.letter, c.title])).toEqual(letters.map((l, i) => [l, titles[i]]));

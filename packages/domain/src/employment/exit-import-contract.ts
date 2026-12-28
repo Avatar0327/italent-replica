@@ -64,7 +64,8 @@ export const EXIT_IMPORT_PROVINCE_COLUMNS = [
 export type ExitImportProvinceKey = NonNullable<(typeof EXIT_IMPORT_PROVINCE_COLUMNS)[number]['key']>;
 
 /** 请求体上限 1 MiB（设计 §5）：app.ts 的 limitBody 例外与前端预判共用。 */
-export const EXIT_IMPORT_BODY_LIMIT = 1024 * 1024;
+export const IMPORT_BODY_LIMIT = 1024 * 1024;
+export const EXIT_IMPORT_BODY_LIMIT = IMPORT_BODY_LIMIT;
 /** 系统错误重试上限（设计 §6.3）：达到后仍失败，剩余行记 SYSTEM_ERROR。 */
 export const EXIT_IMPORT_MAX_ATTEMPTS = 5;
 /** 批次完成后错误文件与原文件保留天数（DEC-840①，设计 §8.3）。 */

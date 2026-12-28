@@ -8,7 +8,7 @@ import { tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
 
-it('V3 不传文本列参数，三个 HTTP 下载文件保持基线字节', async () => {
+it('AC-IMP-ONB DEC-1553 V3 不传文本列参数，三个 HTTP 下载文件保持基线字节', async () => {
   const { db } = database();
   const { ctx, id } = await batchWorld(db, 'assignment');
   const { kinds, tenantId, userId } = ctx;
