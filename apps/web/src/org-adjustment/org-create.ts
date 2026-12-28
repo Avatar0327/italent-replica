@@ -123,7 +123,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
         const receipt = await api
           .request(path + suffix, { method, command: { ...sent, body: write.body(sent.body) } })
           .catch((error: unknown) => {
-            if (entry === 'transfer' && error instanceof ApiError && error.status === 412)
+            const transfer = entry === 'transfer' || (entry === 'edit' && write.section === 'transfer');
+            if (transfer && error instanceof ApiError && error.status === 412)
               throw new ApiError(409, 'REVISION_CONFLICT', 'refresh', error.message, { message: error.serverMessage });
             if (error instanceof ApiError && error.status === 409 && error.code !== 'REVISION_CONFLICT')
               preview.refresh();
@@ -137,20 +138,28 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     if (result.error instanceof ApiError && result.error.status === 409) throw undefined;
     throw result.error;
   }
-  const error = command.state?.error;
   const waiting = waitingForConflictRead(command.state, preview);
   const view = cancelRead.has(row) ? preview : { ...preview, data: undefined };
   const state = waiting ? undefined : conflictView(command.state, dateVisible, view);
   const confirm = () => state && !state.readError && command.confirm();
   const form = { ...command, reload: reread, queryResult, state, confirm };
-  const notice =
-    error instanceof ApiError &&
+  return { form, save, readItem: (id: string) => readItem(api, path, id), notice: itemNotice(state) };
+}
+
+function itemNotice(state?: Submission) {
+  const error = state?.error;
+  if (
+    state?.context?.section === 'transfer' &&
+    state.readError instanceof Error &&
+    state.readError.message === text.itemGone
+  )
+    return text.itemGone;
+  return error instanceof ApiError &&
     error.status >= 400 &&
     error.status < 500 &&
-    (command.status === 'conflict' || rejectionMessage(error) !== error.serverMessage)
-      ? error.serverMessage
-      : undefined;
-  return { form, save, readItem: (id: string) => readItem(api, path, id), notice: waiting ? undefined : notice };
+    (state?.status === 'conflict' || rejectionMessage(error) !== error.serverMessage)
+    ? error.serverMessage
+    : undefined;
 }
 
 export async function readItem(
@@ -176,11 +185,20 @@ async function latestOf(
 ) {
   const itemId = context?.entry === 'edit' && context.itemId;
   const section = partitionOf(context?.section);
-  const cancelled = new Promise<never>((_, reject) => cancelRead.set(row, reject));
+  let cancelledRead = false;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancelRead.set(row, (reason) => {
+      cancelledRead = true;
+      reject(reason);
+    });
+  });
   const active = <T>(read: Promise<T>) => Promise.race([read, cancelled]);
   const latest = await active(api.request<Detail>(path));
   // 先提交明细加载态，再让命令槽发布可核对的版本。
-  const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items, section, latest));
+  const publish = (items?: OrgItem[]) => {
+    // readItem 在 Promise.race 之外发布列表，切区作废后也不能再覆盖新列表。
+    if (!cancelledRead) flushSync(() => preview.refresh(items, section, latest));
+  };
   const item =
     typeof itemId === 'string' ? itemValues(await active(readItem(api, path, itemId, publish, section)), section) : {};
   // 删除后允许行消失。等详情期间可能已切到别的分区，仍要重读原命令的调动列表。

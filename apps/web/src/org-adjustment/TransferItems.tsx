@@ -1,10 +1,10 @@
-import type { TableColumnsType } from 'antd';
+import { Space, type TableColumnsType } from 'antd';
 import { usePermissions } from '../foundation/Permissions.js';
 import { ReferenceName } from '../job/ReferenceName.js';
 import { pageText } from '../job/messages.js';
 import { PersonName } from '../org/PersonFields.js';
 import { useRemote, type RemoteState } from '../org/page-support.js';
-import { catalogPath, people } from './TransferFields.js';
+import { catalogPath, inputs, people, type TransferOptions } from './TransferFields.js';
 import type { TransferCatalog } from '../transfer/types.js';
 import { jobReferences } from '../transfer/messages.js';
 import { flat } from './ChangeActions.js';
@@ -42,25 +42,33 @@ export function TransferItems(props: Input) {
   const employment = snapshot.objects[record];
   const { field: job } = useCreateAccess(true);
   const access = (key: string) => field('transferItems.' + (follows[key] ?? key));
-  const allowed =
-    employment?.dataOperations.create === true &&
-    !employment.summary &&
-    can('Transfer.Hr') &&
-    access('employeeId').editable &&
-    access('departmentId').editable;
+  const write = employment?.dataOperations.create === true && !employment.summary && can('Transfer.Hr');
+  const allowed = write && access('employeeId').editable && access('departmentId').editable;
+  const editable = write && inputs.some((key) => key !== 'employeeId' && access(key).editable);
   // 重读只重挂列表和它的名称查询。弹窗与可写版本仍属于同一张原单。
-  const table = <TransferTable key={row.revision} {...props} access={access} allowed={allowed} />;
-  if (!editor) return table;
+  const table: TransferOptions['table'] = (editButton) => (
+    <TransferTable
+      key={row.revision}
+      {...props}
+      access={access}
+      allowed={allowed}
+      editButton={editable && editButton}
+    />
+  );
+  if (!editor) return table();
   const showLocal = access('positionId').visible && ['name', 'orgId', 'adjustType'].every((key) => job(key).visible);
-  const local = showLocal && access('positionId').editable;
+  const local = access('positionId').visible && job('name').visible;
   const path = local && row.sections.position?.count ? detailPath(row.id) + '/items/position' : null;
   const transfer = { allowed, access, showLocal, path, table, revision: row.revision };
   return <PositionEditor {...editor} remote={remote} transfer={transfer} />;
 }
 
-type TableProps = Input & { allowed: boolean; access: ReturnType<typeof useAdjustmentAccess>['field'] };
+type TableProps = Input &
+  Pick<TransferOptions, 'allowed' | 'access'> & {
+    editButton?: false | ((item: OrgItem) => React.ReactNode);
+  };
 
-function TransferTable({ row, remote, editor, positions, orgs, access, allowed }: TableProps) {
+function TransferTable({ row, remote, editor, positions, orgs, access, allowed, editButton }: TableProps) {
   const { field: job } = useCreateAccess(true);
   const { field: org, dateVisible } = useCreateAccess();
   const date = dateVisible ? row.effectiveDate : undefined;
@@ -125,7 +133,12 @@ function TransferTable({ row, remote, editor, positions, orgs, access, allowed }
   }
   columns.push({
     title: text.action,
-    render: (_, item) => removable(item) && <EditorActions {...editor} section="transfer" item={item} canRemove />,
+    render: (_, item) => (
+      <Space wrap>
+        {editButton && item.generatedByItemId === null && editButton(item)}
+        {removable(item) && <EditorActions {...editor} section="transfer" item={item} canRemove />}
+      </Space>
+    ),
   });
   return itemsTable(remote, columns);
 }
