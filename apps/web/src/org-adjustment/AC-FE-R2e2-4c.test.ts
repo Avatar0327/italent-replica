@@ -1351,3 +1351,20 @@ it('E6 编辑结果未知时回查原单只显示名称，保持锁定和草稿�
   expect(document.body.textContent).not.toMatch(uuid);
   expect(writes).toEqual([patch({ directManagerId: b })]);
 });
+
+it('E2 换部门和类型时只读旧职位、旧原因也从草稿中消失，拒绝后不回弹', async () => {
+  readonly.add('transferItems.positionId');
+  readonly.add('transferItems.reasonCode');
+  await startEdit();
+  expect(field('职位')?.textContent).toContain('现有职位');
+  expect(field('调动原因')?.textContent).toContain('平调原因');
+  await pick('目标部门', '本单部门1');
+  await pick('调动类型', '晋升');
+  expect(field('职位')?.textContent).toContain('--');
+  expect(field('调动原因')?.textContent).toContain('--');
+  status = 403;
+  await click('保存');
+  expect(field('职位')?.textContent).toContain('--');
+  expect(field('调动原因')?.textContent).toContain('--');
+  expect(modal().textContent).toContain('保存被拒403');
+});
