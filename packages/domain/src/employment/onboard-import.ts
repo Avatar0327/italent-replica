@@ -18,10 +18,10 @@ function column<K extends string>(
   return { letter, title, key, object, field, rule, limit, required: title.startsWith('*') };
 }
 
-// F-645 A1，DEC-1536② 原系统编码不借用工号的查看权，未定义 sourceCode 权限时隐藏。
+// F-645 A1，DEC-1562 原系统人员编码沿用工号的查看权，源编码仍独立用于判重和引用。
 export const ONBOARD_COLUMNS = [
   { letter: 'A', title: '导入结果', key: null, object: null, field: null, required: false, rule: '请留空' },
-  column('B', '*原系统人员编码', 'sourceCode', employee, '最多100字符，文件内唯一', 'sourceCode', 100),
+  column('B', '*原系统人员编码', 'sourceCode', employee, '最多100字符，文件内唯一', 'code', 100),
   column('C', '*工号', 'code', employee, '最多100字符，不区分大小写，租户内唯一', 'code', 100),
   column('D', '*姓名', 'name', employee, '最多200字符', 'name', 200),
   column('E', '*电子邮件', 'email', profile, '兼作登录邮箱，文件内唯一', 'email', 320),

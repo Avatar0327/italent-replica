@@ -103,18 +103,25 @@ function parseRow({ rowNo, values }: ImportSourceRow, today: string): Row {
   const data: Data = { employType: 'internal' };
   const errors: Issue[] = [];
   for (const column of ONBOARD_COLUMNS) {
-    const reason = parseCell(data, column, values[column.letter]?.trim() ?? '', today);
+    const text = Object.hasOwn(values, column.letter) ? values[column.letter]!.trim() : '';
+    const reason = parseCell(data, column, text, today);
     if (reason) errors.push({ column: column.letter, reason });
   }
   return { rowNo, data, errors, managerRowNo: null, level: null };
 }
 
+// DEC-1563② 工号按字符小写，避免整串转换把词尾的 Σ 改成 ς。
+function employeeCodeKey(code: string) {
+  return Array.from(code, (letter) => letter.toLowerCase()).join('');
+}
+
 // 保留所有命中，避免引用重复键时任意挑选上级。
-function indexRows(rows: Row[], key: Key) {
+function indexRows(rows: Row[], key: Key, normalize: (value: string) => string) {
   const index = new Map<string, Row[]>();
   for (const row of rows) {
-    const value = row.data[key]?.toLowerCase();
-    if (!value) continue;
+    const raw = row.data[key];
+    if (!raw) continue;
+    const value = normalize(raw);
     const group = index.get(value) ?? [];
     group.push(row);
     index.set(value, group);
@@ -128,14 +135,14 @@ function indexRows(rows: Row[], key: Key) {
 }
 
 function rankManagers(rows: Row[]) {
-  const sources = indexRows(rows, 'sourceCode');
-  const codes = indexRows(rows, 'code');
+  const sources = indexRows(rows, 'sourceCode', (value) => value);
+  const codes = indexRows(rows, 'code', employeeCodeKey);
   const column = letterOf('directManagerCode');
   const parents = new Map<Row, Row>();
   const done = new Set<Row>();
   for (const row of rows) {
-    const key = row.data.directManagerCode?.toLowerCase() ?? '';
-    const matches = new Set([...(sources.get(key) ?? []), ...(codes.get(key) ?? [])]);
+    const key = row.data.directManagerCode ?? '';
+    const matches = new Set([...(sources.get(key) ?? []), ...(codes.get(employeeCodeKey(key)) ?? [])]);
     if (matches.size > 1) {
       row.errors.push({ column, reason: 'REF_AMBIGUOUS' });
       done.add(row);
@@ -174,7 +181,13 @@ const sourceRow = z.strictObject({
       !!v &&
       typeof v === 'object' &&
       !Array.isArray(v) &&
-      Object.entries(v).every(([k, value]) => letters.includes(k) && typeof value === 'string'),
+      (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null) &&
+      Reflect.ownKeys(v).every(
+        (k) =>
+          typeof k === 'string' &&
+          letters.includes(k) &&
+          typeof Object.getOwnPropertyDescriptor(v, k)?.value === 'string',
+      ),
   ),
 });
 
@@ -185,7 +198,7 @@ export function parseOnboardRows(input: unknown, today: string) {
   if (!parsed.success || new Set(parsed.data.map((r) => r.rowNo)).size !== input.length)
     throw new AppError('VALIDATION_FAILED', '请检查导入行号和单元格');
   const rows = parsed.data.map((row) => parseRow(row, today));
-  indexRows(rows, 'email');
+  indexRows(rows, 'email', (value) => value.toLowerCase());
   rankManagers(rows);
   return rows.map((row) => {
     row.errors.sort((a, b) => letters.indexOf(a.column) - letters.indexOf(b.column));
