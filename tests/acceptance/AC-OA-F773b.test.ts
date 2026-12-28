@@ -112,7 +112,7 @@ async function run(f: Fixture, route: Route, fields: object = f.change) {
     const missing = edit ? editMissing : wholeMissing;
     expect(await result(await send(bad)), path).toEqual([404, missing]);
   };
-  return { send, first, summary, stored, incomplete };
+  return { key, send, first, summary, stored, incomplete };
 }
 
 for (const kind of ['department', 'position'] as const) {
@@ -310,3 +310,58 @@ it('DEC-1566 b6 整单刷新取持锁判权的上级职位组织，不能存命�
   f.scope(w.src);
   await success(await send());
 });
+
+it.each(['rebase', 'single'] as const)(
+  'F-773b r1 %s 首次已无组织明细查看权，原键原版本仍回首次刷新结果',
+  async (route) => {
+    const f = await fixture('department');
+    const { w, id } = f;
+    w.access.hiddenFields = new Set(ORG_ADJUSTMENT_SECTION_FIELDS.orgItems);
+    const { key, first, send } = await run(f, route);
+    const snapshot = () =>
+      w.inTenant(async (tx) =>
+        resultRows(
+          await tx.execute(sql`
+        SELECT to_jsonb(a) AS head, to_jsonb(l) AS ledger,
+          (SELECT jsonb_agg(o ORDER BY seq) FROM org_adjustment_org_items o WHERE adjustment_id=a.id) AS orgs,
+          (SELECT jsonb_agg(p ORDER BY seq) FROM org_adjustment_position_items p WHERE adjustment_id=a.id) AS positions,
+          (SELECT jsonb_agg(t ORDER BY seq) FROM org_adjustment_part_time_items t WHERE adjustment_id=a.id) AS jobs
+        FROM org_adjustments a JOIN command_ledger l ON l.tenant_id=a.tenant_id
+        WHERE a.id=${id} AND l.command_id=${key}
+      `),
+        ),
+      );
+    const before = await snapshot();
+    expect(before).toHaveLength(1);
+    expect(await result(await send())).toEqual([200, first]);
+    expect(await snapshot()).toEqual(before);
+  },
+);
+
+it.each(['submit', 'resubmit'] as const)(
+  'F-773b r1 %s 隐藏组织明细后，重放与新键同报组织字段写权不足',
+  async (route) => {
+    const f = await fixture('department');
+    const { w, id, org, pt } = f;
+    const { send } = await run(f, route);
+    if (route === 'submit') await success(await w.withdraw(id));
+    else await w.acted(id, w.hrbp, 'reject');
+
+    const revoke = () => {
+      w.access.hiddenFields = new Set(ORG_ADJUSTMENT_SECTION_FIELDS.orgItems);
+      w.access.deniedFields.add('orgItems.name');
+    };
+    revoke();
+    const fresh = route === 'submit' ? await w.submit(id) : await w.instanceAction(id, 'resubmit');
+    const denied = await result(fresh);
+    expect(denied).toMatchObject([403, { error: { code: 'FORBIDDEN' } }]);
+
+    // 移除当前行，确保重放的拒绝来自首次记录的写字段。
+    w.access.hiddenFields.clear();
+    w.access.deniedFields.clear();
+    await partTime(w, {}, pt);
+    await success(await w.deleteItem(id, org));
+    revoke();
+    expect(await result(await send())).toEqual(denied);
+  },
+);
