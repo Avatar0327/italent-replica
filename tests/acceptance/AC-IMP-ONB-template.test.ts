@@ -130,7 +130,7 @@ function check(schema: string[], included: string[], omitted: string[] = []) {
 
 it('AC-IMP-ONB DEC-1553 V1 M-03a 新建、档案、任职和教育逐一双向核对', () => {
   const fields = (object: string) => ONBOARD_COLUMNS.filter((c) => c.object === object).map((c) => c.field!);
-  const master = fields(employee).filter((f) => f !== 'sourceCode');
+  const master = ONBOARD_COLUMNS.filter((c) => c.object === employee && c.key !== 'sourceCode').map((c) => c.field!);
   if (ONBOARD_COLUMNS.some((c) => c.key === 'email')) master.push('loginEmail');
   check(schemaKeys('routes.ts', "router.post('/employees',"), master);
   const editable = EMPLOYEE_EDITABLE_FIELDS.filter((f) => !f.system).map((f) => f.code);
