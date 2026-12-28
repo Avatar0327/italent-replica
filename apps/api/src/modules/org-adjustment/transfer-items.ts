@@ -15,12 +15,12 @@ import { rowsOf } from '../employment/record-store.js';
 import type { PresetFields } from '../employment/types.js';
 import { invalid } from '../org/validation.js';
 import type { TransferInput } from '../transfer/service.js';
-import { TRANSFER_DEPARTMENT_FIELD } from './envelope.js';
+import { TRANSFER_DEPARTMENT_FIELD, TRANSFER_POSITION_MISMATCH } from './envelope.js';
 import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { bumpRevision } from './items-store.js';
 import { itemRef, loadWorld, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
 import type { CopyNeed } from './deactivation-transfer.js';
-import type { PositionChange } from './position-items.js';
+import { jobOrgsAt, positionMissing, type PositionChange } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import {
   auditTransfer,
@@ -216,6 +216,7 @@ export async function addTransferItem(
   const seq = await nextTransferSeq(tx, ctx.tenantId, id);
   const row = newTransferRow(ctx, id, input.employeeId, draft, prepared, seq, base, null);
   assertTransferInRange(world, row, base.departmentId);
+  await assertTransferPosition(tx, row, view.effectiveDate);
   await insertTransfer(tx, row);
   return { status: 201, result: await finish(tx, ctx, world, 'org-adjustment.transfer-item.create', [[null, row]]) };
 }
@@ -289,6 +290,7 @@ export async function patchTransferItem(
   const prepared = await gate.save(tx, view, before.employeeId, merged, before);
   const after: TransferItem = { ...before, ...merged, ...resolved(prepared) };
   assertTransferInRange(world, after, world.transferSources.get(before.id) ?? null);
+  await assertTransferPosition(tx, after, view.effectiveDate);
   await updateTransfer(tx, after);
   const positions = before.generatedByItemId ? await settle(tx, ctx, world, gate, after, placed?.change ?? null) : [];
   const result = await finish(tx, ctx, world, 'org-adjustment.transfer-item.update', [[before, after]]);
@@ -396,6 +398,38 @@ export function assertOrgItemTarget(world: ItemWorld, draft: TransferContent, hi
   const item = world.items.find((row) => row.id === draft.departmentItemId);
   if (!item || hidden.has(item.id)) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
   if (item.adjustType !== 1) throw invalid('department', '调动目标只能引用本单新增的组织明细');
+}
+
+/** DEC-1575①：整单按生效日批取已有职位。新组织还没有正式 ID，不可能拥有已有职位。 */
+export async function transferPositionIssues(
+  tx: Tx,
+  tenantId: string,
+  date: string,
+  rows: readonly TransferItem[],
+  mode: 'save' | 'check',
+) {
+  const manual = rows.flatMap((row) =>
+    !row.generatedByItemId && row.positionId ? [{ row, positionId: row.positionId }] : [],
+  );
+  if (!manual.length) return [];
+  const ids = [...new Set(manual.map(({ positionId }) => positionId))];
+  const positions = await jobOrgsAt(tx, tenantId, ids, date);
+  return manual.flatMap(({ row, positionId }) => {
+    const position = positions.get(positionId);
+    // 写入陌生 ID 与引用陌生职位明细同形；整单检查须保留行问题，交给信封折叠和裁剪。
+    if (!position && mode === 'save') throw positionMissing();
+    if (row.departmentId && position?.orgId === row.departmentId) return [];
+    return [{ section: 'transfer' as const, itemId: row.id, seq: row.seq, ...TRANSFER_POSITION_MISMATCH }];
+  });
+}
+
+/** 只在首次保存或单行刷新、完成授权后调用。提交和审批编辑由整单检查列出问题行，重放不重判归属。 */
+export async function assertTransferPosition(tx: Tx, row: TransferItem, date: string) {
+  const [problem] = await transferPositionIssues(tx, row.tenantId, date, [row], 'save');
+  if (problem) {
+    const { reason, message, fields } = problem;
+    throw new AppError('VALIDATION_FAILED', message, { reason, fields });
+  }
 }
 
 const generatedError = () =>

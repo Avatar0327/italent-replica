@@ -14,7 +14,7 @@ import { BASELINE_CHANGED } from './item-check.js';
 import { generationBasisIssues } from './head-change.js';
 import { liveTransfers, OUT_OF_RANGE, type ItemWorld } from './item-tree.js';
 import { positionReference } from './position-items.js';
-import { transferMiss } from './transfer-items.js';
+import { transferMiss, transferPositionIssues } from './transfer-items.js';
 import type { TransferItem } from './transfer-items-store.js';
 
 const issue = (row: TransferItem, reason: string, message: string): ItemIssue => ({
@@ -58,7 +58,8 @@ export async function transferBaselineIssues(tx: Tx, world: ItemWorld): Promise<
 export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<ItemIssue[]> {
   const issues: ItemIssue[] = [];
   const orgItems = new Map(world.items.map((item) => [item.id, item]));
-  for (const row of liveTransfers(world)) {
+  const rows = liveTransfers(world);
+  for (const row of rows) {
     if (transferMiss(world, row, world.transferSources.get(row.id) ?? null)) {
       issues.push(issue(row, OUT_OF_RANGE, '调动的来源或目标组织不在本单调整范围内'));
     }
@@ -73,5 +74,6 @@ export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<Item
       issues.push(issue(row, 'ORG_ADJUSTMENT_STAGED_REFERENCE', '调动目标引用的组织明细不存在或仍是暂存'));
     }
   }
+  issues.push(...(await transferPositionIssues(tx, world.tenantId, world.view.effectiveDate, rows, 'check')));
   return [...issues, ...(await transferBaselineIssues(tx, world))];
 }

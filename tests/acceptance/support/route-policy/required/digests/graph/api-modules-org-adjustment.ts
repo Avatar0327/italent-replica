@@ -588,6 +588,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#scopeAllows',
   ],
   'apps/api/src/modules/org-adjustment/disclosure.ts#visibleItems': ['#orgInScope'],
+  'apps/api/src/modules/org-adjustment/envelope.ts#TRANSFER_POSITION_MISMATCH': ['#POSITION_MESSAGE'],
   'apps/api/src/modules/org-adjustment/envelope.ts#WholeCheckError': ['#wholeVerdict'],
   'apps/api/src/modules/org-adjustment/envelope.ts#capIssues': ['#CHECK_LIMIT'],
   'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenError': [
@@ -597,6 +598,11 @@ export const GRAPH: Graph = {
     '#foldHiddenRowIssues',
   ],
   'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenRowIssues': ['#HIDDEN_ROW_INVALID', '#without'],
+  'apps/api/src/modules/org-adjustment/envelope.ts#hidePositionMismatch': [
+    '#TRANSFER_DEPARTMENT_FIELD',
+    '#TRANSFER_POSITION_MISMATCH',
+    '#sees',
+  ],
   'apps/api/src/modules/org-adjustment/envelope.ts#hideUsedCode': [
     '#ORG_CODE_DUPLICATE',
     '#codeUsedMessage',
@@ -609,11 +615,17 @@ export const GRAPH: Graph = {
     '#TARGET_ORG_FIELD',
     'apps/api/src/modules/org-adjustment/range.ts#ORG_INACTIVE',
   ],
-  'apps/api/src/modules/org-adjustment/envelope.ts#transferMismatchMessage': ['#EMPLOYEE_FIELD', '#sees'],
+  'apps/api/src/modules/org-adjustment/envelope.ts#transferMismatchMessage': [
+    '#EMPLOYEE_FIELD',
+    '#HIDDEN_VALIDATION_MESSAGE',
+    '#sees',
+  ],
   'apps/api/src/modules/org-adjustment/envelope.ts#trimError': [
     '#EMPLOYEE_FIELD',
     '#FIELD_KEY',
+    '#HIDDEN_VALIDATION_MESSAGE',
     '#capIssues',
+    '#hidePositionMismatch',
     '#hideUsedCode',
     '#sees',
     '#sourceFields',
@@ -622,6 +634,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/envelope.ts#trimIssues': [
     '#FIELD_KEY',
+    '#HIDDEN_VALIDATION_MESSAGE',
+    '#hidePositionMismatch',
     '#hideUsedCode',
     '#sees',
     '#sourceFields',
@@ -2593,6 +2607,7 @@ export const GRAPH: Graph = {
     '#issue',
     '#transferBaselineIssues',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#transferMiss',
+    'apps/api/src/modules/org-adjustment/transfer-items.ts#transferPositionIssues',
   ],
   'apps/api/src/modules/org-adjustment/transfer-check.ts#transferBaselineIssues': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
@@ -2633,6 +2648,7 @@ export const GRAPH: Graph = {
     '#assertOrgItemTarget',
     '#assertTransferInRange',
     '#assertTransferLimit',
+    '#assertTransferPosition',
     '#captureBaseline',
     '#draftOf',
     '#duplicate',
@@ -2650,6 +2666,7 @@ export const GRAPH: Graph = {
     '#transferMiss',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferLimit': ['#TRANSFER_ITEM_LIMIT'],
+  'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferPosition': ['#transferPositionIssues'],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#captureBaseline': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -2690,6 +2707,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#updateTransfer',
     '#assertOrgItemTarget',
     '#assertTransferInRange',
+    '#assertTransferPosition',
     '#finish',
     '#patchDraft',
     '#placeCopy',
@@ -2716,6 +2734,11 @@ export const GRAPH: Graph = {
     'packages/domain/src/org-adjustment/range.ts#isInAdjustmentRange',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferMisses': ['#transferMiss'],
+  'apps/api/src/modules/org-adjustment/transfer-items.ts#transferPositionIssues': [
+    'apps/api/src/modules/org-adjustment/envelope.ts#TRANSFER_POSITION_MISMATCH',
+    'apps/api/src/modules/org-adjustment/position-items.ts#jobOrgsAt',
+    'apps/api/src/modules/org-adjustment/position-items.ts#positionMissing',
+  ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw': ['#transferTargetFields'],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#employmentAllowed': [
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#transferBaselineDepartment',
@@ -2764,6 +2787,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-rebase.ts#rebaseTransferRows': [
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#auditTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#updateTransfer',
+    'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferPosition',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#captureBaseline',
   ],
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#OBJECT': [
