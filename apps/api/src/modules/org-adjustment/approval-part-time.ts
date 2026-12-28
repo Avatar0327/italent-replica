@@ -187,6 +187,7 @@ async function visibleEdits(
     ctx,
     oldView,
     rows,
+    'required',
     forPreview(beforeWorld, rows, preview),
     saved?.map((r) => r.beforeRefs),
   );
@@ -201,6 +202,7 @@ async function visibleEdits(
       ctx,
       view,
       refs,
+      'required',
       forPreview(beforeWorld, refs, preview),
       bases,
     );
@@ -212,6 +214,7 @@ async function visibleEdits(
     ctx,
     view,
     targets,
+    'required',
     forPreview(world, targets, preview),
     saved?.map((r) => r.afterRefs),
   );

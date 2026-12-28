@@ -204,6 +204,28 @@ it.each(routes)('DEC-1566 b6 %s 职位归属与上级组织都入台账，首次
   );
   for (const section of ['positionItems', 'orgItems'] as const) {
     w.access.hiddenFields = new Set(ORG_ADJUSTMENT_SECTION_FIELDS[section]);
+    if (section === 'orgItems' && route !== 'edit') {
+      // DEC-1573：重提成功后按现权重读审批详情，只允许这三个组织字段消失。
+      const expected = route === 'resubmit' ? structuredClone(first) : first;
+      if (route === 'resubmit') {
+        const { values } = expected.form as { values: Record<string, unknown> };
+        for (const key of ['orgItems.adjustType', 'orgItems.name', 'orgItems.parentOrgId']) {
+          expect(first).toHaveProperty(['form', 'values', key]);
+          delete values[key];
+        }
+      }
+      const replay = await success(await send());
+      expect(JSON.stringify(replay)).not.toMatch(
+        /"(editRecords|partTime|refs|beforeRefs|afterRefs|previewRefs|anchors|basis|sourceOrg)":/,
+      );
+      if (route === 'resubmit') {
+        expect(replay).toStrictEqual(expected);
+        expect(JSON.stringify(replay)).not.toMatch(/"orgItems\.[^"]*":/);
+        continue;
+      }
+      expect(replay).toStrictEqual(first);
+      continue;
+    }
     expect((await send()).status, section).toBe(404);
   }
 });
@@ -312,7 +334,7 @@ it('DEC-1566 b6 整单刷新取持锁判权的上级职位组织，不能存命�
 });
 
 it.each(['rebase', 'single'] as const)(
-  'F-773b r1 %s 首次已无组织明细查看权，原键原版本仍回首次刷新结果',
+  'DEC-1566 F-773b r1 %s 首次已无组织明细查看权，原键原版本仍回首次刷新结果',
   async (route) => {
     const f = await fixture('department');
     const { w, id } = f;
@@ -322,13 +344,16 @@ it.each(['rebase', 'single'] as const)(
       w.inTenant(async (tx) =>
         resultRows(
           await tx.execute(sql`
-        SELECT to_jsonb(a) AS head, to_jsonb(l) AS ledger,
-          (SELECT jsonb_agg(o ORDER BY seq) FROM org_adjustment_org_items o WHERE adjustment_id=a.id) AS orgs,
-          (SELECT jsonb_agg(p ORDER BY seq) FROM org_adjustment_position_items p WHERE adjustment_id=a.id) AS positions,
-          (SELECT jsonb_agg(t ORDER BY seq) FROM org_adjustment_part_time_items t WHERE adjustment_id=a.id) AS jobs
-        FROM org_adjustments a JOIN command_ledger l ON l.tenant_id=a.tenant_id
-        WHERE a.id=${id} AND l.command_id=${key}
-      `),
+            SELECT to_jsonb(a) AS head, to_jsonb(l) AS ledger,
+              (SELECT jsonb_agg(o ORDER BY seq)
+               FROM org_adjustment_org_items o WHERE adjustment_id=a.id) AS orgs,
+              (SELECT jsonb_agg(p ORDER BY seq)
+               FROM org_adjustment_position_items p WHERE adjustment_id=a.id) AS positions,
+              (SELECT jsonb_agg(t ORDER BY seq)
+               FROM org_adjustment_part_time_items t WHERE adjustment_id=a.id) AS part_times
+            FROM org_adjustments a JOIN command_ledger l ON l.tenant_id=a.tenant_id
+            WHERE a.id=${id} AND l.command_id=${key}
+          `),
         ),
       );
     const before = await snapshot();
@@ -339,7 +364,7 @@ it.each(['rebase', 'single'] as const)(
 );
 
 it.each(['submit', 'resubmit'] as const)(
-  'F-773b r1 %s 隐藏组织明细后，重放与新键同报组织字段写权不足',
+  'DEC-1566 F-773b r1 %s 隐藏组织明细后，重放与新键同报组织字段写权不足',
   async (route) => {
     const f = await fixture('department');
     const { w, id, org, pt } = f;
@@ -363,5 +388,27 @@ it.each(['submit', 'resubmit'] as const)(
     await success(await w.deleteItem(id, org));
     revoke();
     expect(await result(await send())).toEqual(denied);
+  },
+);
+
+it.each(['submit', 'resubmit'] as const)(
+  'DEC-1570 %s 仅收回组织明细查看权，新键首次成功且不返回组织明细',
+  async (route) => {
+    const { w, id, org } = await fixture('both');
+    if (route === 'resubmit') {
+      await w.submitted(id);
+      await w.acted(id, w.hrbp, 'reject');
+    }
+    const item = (await w.rows(id)).find((row) => row.id === org)!;
+    expect(item.name).toBeTruthy();
+    w.access.hiddenByUser.set(w.hr.id, new Set(ORG_ADJUSTMENT_SECTION_FIELDS.orgItems));
+    const fresh = route === 'submit' ? await w.submit(id) : await w.instanceAction(id, 'resubmit');
+    const body = JSON.stringify(await success(fresh));
+    // §4.5：兼职部门的 itemRef 和职位所属组织仍有查看权，检查组织分区自身的字段和行。
+    expect(body).not.toMatch(/"orgItems[."]/);
+    expect(body).not.toContain(`"itemId":"${org}"`);
+    expect(body).not.toContain(`"id":"${org}"`);
+    expect(body).not.toContain(item.name);
+    expect(body).not.toContain('"parentOrgId"');
   },
 );

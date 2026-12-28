@@ -279,6 +279,7 @@ export async function assertPartTimesVisible(
   ctx: TenantContext,
   view: { id: string; effectiveDate: string },
   rows: PartTimeItem[],
+  orgSection: 'required' | 'scopeOnly',
   candidate?: ItemWorld,
   saved?: PartTimeRefs[],
 ) {
@@ -288,7 +289,7 @@ export async function assertPartTimesVisible(
   const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
   const employmentScope = await resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT);
   const viewer = { fields, orgScope, orgCreators, employmentScope };
-  if ((candidate || saved) && !orgSectionDisclosed(viewer) && rows.some((row) => row.departmentItemId))
+  if (orgSection === 'required' && !orgSectionDisclosed(viewer) && rows.some((row) => row.departmentItemId))
     throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
   if (saved) {
     for (const { department, position } of saved) {

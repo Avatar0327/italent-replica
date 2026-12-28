@@ -44,7 +44,16 @@ export async function authorizePartTimeRows(
   const selected = itemId ? rows.filter((row) => row.id === itemId) : rows;
   if (itemId && selected.length !== 1) throw missing();
   const savedRefs = saved?.entries.map((entry) => entry.refs);
-  const { scope, refs } = await assertPartTimesVisible(tx, deps, ctx, view, selected, undefined, savedRefs);
+  const { scope, refs } = await assertPartTimesVisible(
+    tx,
+    deps,
+    ctx,
+    view,
+    selected,
+    'scopeOnly',
+    undefined,
+    savedRefs,
+  );
   const entries: Entry[] = [];
   try {
     // DEC-1487：整单先判完各行任职范围，不执行 authorizeSide 返回的字段和按钮检查。
