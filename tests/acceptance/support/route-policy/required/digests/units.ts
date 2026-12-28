@@ -1715,7 +1715,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/org-adjustment/routes.ts': {
     OBJECT: 'b007f3f6067a',
     authorizeStored: 'd69fc38713be',
-    itemCommand: '7bba0fc3c887',
+    itemCommand: 'b522ac3b8b69',
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': 'ff98bd391e29',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id': '7b91e0bea590',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '2a63343ee85d',
@@ -1731,7 +1731,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/org-adjustment/submission.ts': {
     authorizeDetailRows: 'fa6a0628a2c3',
     authorizeStoredOrgFields: '5109259ee153',
-    authorizeSubmissionFields: '3a76a11e50cd',
+    authorizeSubmissionFields: '37185e339f21',
     authorizeSubmissionScope: 'b9d65d240c23',
   },
   'apps/api/src/modules/org-adjustment/transfer-access.ts': {
@@ -3960,7 +3960,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '06879342edd3',
   'apps/api/src/modules/org-adjustment/routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/routes.ts#authorizeStored': '9acd0df6d5a6',
-  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': 'c1e682027a61',
+  'apps/api/src/modules/org-adjustment/routes.ts#itemCommand': '225f7e500d2c',
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
     '68a6201da194',
   'apps/api/src/modules/org-adjustment/routes.ts#route:PATCH /api/tenant/org-adjustment/adjustments/:id':

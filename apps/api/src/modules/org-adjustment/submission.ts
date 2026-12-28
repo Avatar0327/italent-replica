@@ -195,11 +195,10 @@ export async function authorizeSubmissionFields(
   deps: OwnerDeps,
   ctx: TenantContext,
   { items, anchors }: Awaited<ReturnType<typeof authorizeSubmissionScope>>,
-  resubmit = false,
 ): Promise<JudgedBasis> {
   const fields = await authorizeSubmissionItemFields(tx, deps, ctx, items);
   const writes = await authorizeStoredOrgFields(tx, deps, ctx, items);
-  if (resubmit && items.length) writes.unshift(judgedWrite(ORG_ADJUSTMENT_OBJECT_CODE, 'update', fields));
+  if (items.length) writes.unshift(judgedWrite(ORG_ADJUSTMENT_OBJECT_CODE, 'update', fields));
   return { objectCode: MODULE_OBJECTS.organization.code, anchors, writes };
 }
 
@@ -229,7 +228,7 @@ async function authorizeStoredOrgFields(tx: Tx, deps: OwnerDeps, ctx: TenantCont
 export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   const orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
   const partTime = await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
-  const org = await authorizeSubmissionFields(tx, deps, ctx, orgScope, true);
+  const org = await authorizeSubmissionFields(tx, deps, ctx, orgScope);
   const transfers = await authorizeTransferRows(tx, deps, ctx, stored);
   const details = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
   return wholeReceipt(transfers, partTime, [org, ...details]);
@@ -384,8 +383,11 @@ export async function rejudgeDetails(
   const { effectiveDate, approvalSubjectOrgId } = saved.partTime;
   const view = { ...current, effectiveDate, approvalSubjectOrgId };
   await authorizeItem(tx, deps, ctx, { subjectOrgId: approvalSubjectOrgId, orgIds: [] });
+  const org = saved.authorized.filter((basis) => basis.objectCode === MODULE_OBJECTS.organization.code);
+  const details = saved.authorized.filter((basis) => !org.includes(basis));
+  await rejudgeBases(tx, deps, ctx, view, org);
   await rejudgeTransfers(tx, deps, ctx, view, saved.transfers);
-  await rejudgeBases(tx, deps, ctx, view, saved.authorized);
+  await rejudgeBases(tx, deps, ctx, view, details);
 }
 
 export async function replayResubmit(
@@ -400,6 +402,7 @@ export async function replayResubmit(
   if ((body as { instanceId?: string }).instanceId !== instance.id) throw new AppError('NOT_FOUND', NOT_FOUND);
   const current = await loadAdjustment(tx, ctx.tenantId, id);
   if (!current) throw new AppError('NOT_FOUND', NOT_FOUND);
+  await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, saved.authorized[0]!.anchors));
   await authorizePartTimeRows(tx, deps, ctx, { id, saved: saved.partTime }, { submission: true });
   await rejudgeDetails(tx, deps, ctx, current, saved);
 }

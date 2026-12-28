@@ -2361,8 +2361,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeBases',
     'apps/api/src/modules/org-adjustment/transfer-access.ts#rejudgeTransfers',
+    'packages/domain/src/permission/module-actions.ts#MODULE_OBJECTS',
   ],
   'apps/api/src/modules/org-adjustment/submission.ts#replayResubmit': [
+    'apps/api/src/modules/org-adjustment/access.ts#asAdjustmentMissing',
+    'apps/api/src/modules/org-adjustment/access.ts#orgScopeAuthorizer',
     'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     '#NOT_FOUND',
