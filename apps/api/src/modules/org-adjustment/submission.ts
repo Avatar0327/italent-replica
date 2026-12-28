@@ -7,33 +7,37 @@
  * - 审批结果：通过 → 2（执行状态保持 1 未执行，BE-10c 不写执行队列）、驳回 → 6、不同意 → 3、审批侧撤回 → 0。
  * 锁序：申请单行 FOR UPDATE → 审批实例（引擎 openRun 经适配器 lock 再锁实例），不取组织锁（DEC-196）。
  */
+import { isDeepStrictEqual } from 'node:util';
 import { authorizeEstablishment, loadEstablishments } from './establishment-items.js';
-import { judgedWrite, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
-import { authorizePartTimeRows } from './part-time-rebase.js';
+import { judgedWrite, rejudgeBases, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
+import { authorizePartTimeRows, type PartTimeReceipt } from './part-time-rebase.js';
 import { authorizePosition, loadPositions } from './position-items.js';
-import { sql, type Tx } from '@italent/db';
-import { MODULE_OBJECTS, ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
+import { isUuid, orgAdjustmentPositionItems, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
+import { getTableColumns } from 'drizzle-orm';
+import { MODULE_OBJECTS, ORG_ADJUSTMENT_OBJECT_CODE, ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
 import type { Authorizer } from '../../authorization.js';
 import { AppError } from '../../errors.js';
 import type { TenantContext } from '../../tenant-context.js';
 import type { ApprovalContext, FieldAccess } from '../approval/context.js';
 import {
   asAdjustmentMissing,
+  authorizeItem,
   authorizeItemFieldWrites,
   authorizeOrgFields,
   authorizeOwnerAction,
   authorizeWithdraw,
   HEAD_BUTTONS,
+  type ItemAuthorization,
   orgScopeAuthorizer,
 } from './access.js';
 import { writtenItemFieldCodes } from './item-validation.js';
 import { trimmedForViewer } from './envelope.js';
 import { loadWorld } from './item-tree.js';
-import { loadItems, loadItemTrail, type OrgItem } from './items-store.js';
+import { loadItems, loadItemTrail, type ItemsResult, type OrgItem } from './items-store.js';
 import { audit, editable, loadAdjustment, type AdjustmentView, type WriteContext } from './service.js';
 import { approverReadable, type ReadableObjects } from './later-versions.js';
 import { assertWhole } from './whole-check.js';
-import { authorizeTransferRows } from './transfer-access.js';
+import { authorizeTransferRows, rejudgeTransfers, type TransferReceipt } from './transfer-access.js';
 
 const NOT_FOUND = '组织调整申请不存在';
 const BUSINESS = { businessType: 'org_adjustment' } as const;
@@ -161,7 +165,7 @@ interface OwnerDeps {
 export async function authorizeSubmission(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   const head = { subjectOrgId: stored.approvalSubjectOrgId, rangeOrgIds: stored.adjustmentRange };
   await authorizeOwnerAction(tx, deps, ctx, { ...head, button: HEAD_BUTTONS.update });
-  await authorizeSubmissionRows(tx, deps, ctx, stored);
+  return authorizeSubmissionRows(tx, deps, ctx, stored);
 }
 
 /**
@@ -180,7 +184,9 @@ export async function authorizeSubmissionScope(tx: Tx, deps: OwnerDeps, ctx: Ten
 /** 明细行用户写过的 orgItems.* 字段写权，含写过又清空的（F-428）。 */
 export async function authorizeSubmissionItemFields(tx: Tx, deps: OwnerDeps, ctx: TenantContext, items: OrgItem[]) {
   const trail = await loadItemTrail(tx, ctx.tenantId, items);
-  await authorizeItemFieldWrites(tx, deps, ctx, writtenItemFieldCodes(items, trail));
+  const fields = writtenItemFieldCodes(items, trail);
+  await authorizeItemFieldWrites(tx, deps, ctx, fields);
+  return fields;
 }
 
 /** 首提 / 重提用现值复核，首提把本次实际通过的组织授权交给回执（DEC-1206）。 */
@@ -190,8 +196,9 @@ export async function authorizeSubmissionFields(
   ctx: TenantContext,
   { items, anchors }: Awaited<ReturnType<typeof authorizeSubmissionScope>>,
 ): Promise<JudgedBasis> {
-  await authorizeSubmissionItemFields(tx, deps, ctx, items);
+  const fields = await authorizeSubmissionItemFields(tx, deps, ctx, items);
   const writes = await authorizeStoredOrgFields(tx, deps, ctx, items);
+  if (items.length) writes.unshift(judgedWrite(ORG_ADJUSTMENT_OBJECT_CODE, 'update', fields));
   return { objectCode: MODULE_OBJECTS.organization.code, anchors, writes };
 }
 
@@ -220,10 +227,11 @@ async function authorizeStoredOrgFields(tx: Tx, deps: OwnerDeps, ctx: TenantCont
  */
 export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
   const orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
-  await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
-  await authorizeSubmissionFields(tx, deps, ctx, orgScope);
-  await authorizeTransferRows(tx, deps, ctx, stored);
-  await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
+  const partTime = await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
+  const org = await authorizeSubmissionFields(tx, deps, ctx, orgScope);
+  const transfers = await authorizeTransferRows(tx, deps, ctx, stored);
+  const details = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
+  return wholeReceipt(transfers, partTime, [org, ...details]);
 }
 
 /**
@@ -249,10 +257,10 @@ export async function authorizePositionAndEstablishmentRows(
 
 /** 调动、职位、编制和兼职行一并重判；路由 9 整单刷新用。 */
 export async function authorizeDetailRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
-  await authorizeTransferRows(tx, deps, ctx, stored);
+  const transfers = await authorizeTransferRows(tx, deps, ctx, stored);
   const partTime = await authorizePartTimeRows(tx, deps, ctx, stored);
-  await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
-  return partTime;
+  const details = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
+  return wholeReceipt(transfers, partTime, details);
 }
 
 /** 撤回口径（路由 11、审批中心撤回）：没有按钮，主对象 update + 主体组织与调整范围（同路由 1）。 */
@@ -275,6 +283,126 @@ export async function authorizeOwnerOf(
 ) {
   const stored = await loadAdjustment(tx, ctx.tenantId, adjustmentId, lock);
   if (!stored) throw new AppError('NOT_FOUND', NOT_FOUND);
-  await (mode === 'withdraw' ? authorizeWithdrawal : authorizeSubmission)(tx, deps, ctx, stored);
-  return stored.revision;
+  const receipt = await (mode === 'withdraw' ? authorizeWithdrawal : authorizeSubmission)(tx, deps, ctx, stored);
+  return { revision: stored.revision, receipt };
+}
+
+const basisCounts = (bases: AuthorizedBasis) =>
+  bases.map((basis) => [basis.anchors.length, ...basis.writes.map((write) => write.fields.length)]);
+
+export function wholeReceipt(transfers: TransferReceipt, partTime: PartTimeReceipt, authorized: AuthorizedBasis) {
+  return { transfers, partTime, authorized, counts: basisCounts(authorized) };
+}
+export type WholeReceipt = ReturnType<typeof wholeReceipt>;
+
+/** 整单刷新回的组织行同时用于复核范围，缺行或漏掉可空的上级、转移目标都要拒绝。 */
+const rebaseOrgRows = (items: readonly OrgItem[]) =>
+  items.map((row) => [row?.id, row?.targetOrgId, row?.parentOrgId, row?.transferToOrgId]);
+
+export function rebaseReceipt(result: ItemsResult, receipt: WholeReceipt, orgIds: ItemAuthorization['orgIds']) {
+  const orgRows = rebaseOrgRows(result.items);
+  const rebaseOrgIds = [...new Set(orgIds.filter((id): id is string => Boolean(id)))];
+  return { ...result, ...receipt, orgRows, rebaseOrgIds, rebaseOrgCount: rebaseOrgIds.length };
+}
+
+const transferKeys = Object.keys(getTableColumns(orgAdjustmentTransferItems));
+const positionKeys = Object.keys(getTableColumns(orgAdjustmentPositionItems));
+
+/** DEC-1539：即便分区为空也须有回执。调动行的可空列被删同样会漏掉一次写权判定。 */
+export function readWhole(body: unknown, ctx: TenantContext, id: string, route: 'submit' | 'resubmit' | 'rebase') {
+  const saved = body as WholeReceipt &
+    Partial<AdjustmentView> & {
+      adjustmentId?: string;
+      items?: readonly OrgItem[];
+      orgRows?: ReturnType<typeof rebaseOrgRows>;
+      rebaseOrgIds?: string[];
+      rebaseOrgCount?: number;
+    };
+  const { transfers, partTime, authorized } = saved ?? {};
+  const invalid = () => new AppError('NOT_FOUND', NOT_FOUND);
+  if (partTime?.id !== id || !partTime.effectiveDate || !partTime.approvalSubjectOrgId) throw invalid();
+  if (
+    route === 'submit' &&
+    (saved.id !== id ||
+      saved.approvalSubjectOrgId !== partTime.approvalSubjectOrgId ||
+      saved.effectiveDate !== partTime.effectiveDate)
+  )
+    throw invalid();
+  if (route === 'rebase') {
+    if (saved.adjustmentId !== id || !Array.isArray(saved.items)) throw invalid();
+    if (!isDeepStrictEqual(saved.orgRows, rebaseOrgRows(saved.items))) throw invalid();
+    const ids = saved.rebaseOrgIds;
+    if (!Array.isArray(ids) || ids.length !== saved.rebaseOrgCount || new Set(ids).size !== ids.length) throw invalid();
+    if (!ids.every((id) => typeof id === 'string' && isUuid(id))) throw invalid();
+  }
+  if (!Array.isArray(authorized) || !Array.isArray(saved.counts)) throw invalid();
+  if (route !== 'rebase' && authorized[0]?.objectCode !== MODULE_OBJECTS.organization.code) throw invalid();
+  for (const basis of authorized) {
+    if (!basis?.objectCode || !Array.isArray(basis.anchors) || !Array.isArray(basis.writes)) throw invalid();
+    // 整单编制按主对象和编制对象判两次写权，没有单行按钮。职位还判申请单编辑按钮。
+    if (basis.objectCode !== MODULE_OBJECTS.organization.code) {
+      if (basis.objectCode === MODULE_OBJECTS.jobPosition.code) {
+        if (!isDeepStrictEqual(basis.button, [ORG_ADJUSTMENT_OBJECT_CODE, ...HEAD_BUTTONS.update])) throw invalid();
+      } else if (basis.objectCode !== MODULE_OBJECTS.establishment.code) throw invalid();
+      if (basis.writes.length !== 2 || basis.writes[1]?.objectCode !== basis.objectCode) throw invalid();
+    }
+    for (const write of basis.writes) {
+      if (!write?.objectCode || !write.operation || !Array.isArray(write.fields)) throw invalid();
+    }
+  }
+  if (!isDeepStrictEqual(saved.counts, basisCounts(authorized))) throw invalid();
+  const { rows, references, positions } = transfers ?? {};
+  if (!Array.isArray(rows) || rows.length !== transfers.count || !Array.isArray(references)) throw invalid();
+  if (!Array.isArray(positions) || positions.length !== transfers.positionCount) throw invalid();
+  const belongs = (row: { id: string; tenantId: string; adjustmentId: string }, keys: string[]) =>
+    row?.id && row.tenantId === ctx.tenantId && row.adjustmentId === id && keys.every((key) => Object.hasOwn(row, key));
+  if (!positions.every((row) => belongs(row, positionKeys))) throw invalid();
+  if (new Set(positions.map((row) => row.id)).size !== positions.length) throw invalid();
+  if (new Set(rows.map((row) => row?.id)).size !== rows.length) throw invalid();
+  let index = 0;
+  for (const row of rows) {
+    if (!belongs(row, transferKeys) || !row.employeeId) throw invalid();
+    if (!row.positionItemId) continue;
+    const ref = references[index++];
+    if (ref?.positionItemId !== row.positionItemId || !positions.some((p) => p.id === row.positionItemId))
+      throw invalid();
+    if (!Array.isArray(ref.anchors) || ref.anchors.length !== ref.count || !ref.anchors.every(Boolean)) throw invalid();
+  }
+  if (index !== references.length) throw invalid();
+  return saved;
+}
+
+/** 兼职回执即使没有兼职行也有首次单头。只取它的判权日期、主体，不能沿用当前单头。 */
+export async function rejudgeDetails(
+  tx: Tx,
+  deps: OwnerDeps,
+  ctx: TenantContext,
+  current: AdjustmentView,
+  saved: WholeReceipt,
+) {
+  const { effectiveDate, approvalSubjectOrgId } = saved.partTime;
+  const view = { ...current, effectiveDate, approvalSubjectOrgId };
+  await authorizeItem(tx, deps, ctx, { subjectOrgId: approvalSubjectOrgId, orgIds: [] });
+  const org = saved.authorized.filter((basis) => basis.objectCode === MODULE_OBJECTS.organization.code);
+  const details = saved.authorized.filter((basis) => !org.includes(basis));
+  await rejudgeBases(tx, deps, ctx, view, org);
+  await rejudgeTransfers(tx, deps, ctx, view, saved.transfers);
+  await rejudgeBases(tx, deps, ctx, view, details);
+}
+
+export async function replayResubmit(
+  tx: Tx,
+  deps: OwnerDeps,
+  ctx: TenantContext,
+  instance: { id: string; businessId: string },
+  body: unknown,
+) {
+  const id = instance.businessId;
+  const saved = readWhole(body, ctx, id, 'resubmit');
+  if ((body as { instanceId?: string }).instanceId !== instance.id) throw new AppError('NOT_FOUND', NOT_FOUND);
+  const current = await loadAdjustment(tx, ctx.tenantId, id);
+  if (!current) throw new AppError('NOT_FOUND', NOT_FOUND);
+  await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, saved.authorized[0]!.anchors));
+  await authorizePartTimeRows(tx, deps, ctx, { id, saved: saved.partTime }, { submission: true });
+  await rejudgeDetails(tx, deps, ctx, current, saved);
 }
