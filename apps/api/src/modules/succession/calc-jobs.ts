@@ -144,7 +144,7 @@ export async function dispatchCalcJobs(
         if (guard) await withTenant(deps.db, tenant.id, guard.before);
         const progress = round ? { advanced: false } : undefined;
         const status = await runCalcPage(deps.db, tenant.id, id, handlers, deps.clock(), progress, guard?.hold);
-        if (status === 'running') complete = false;
+        if (status === 'running' || status === 'pending') complete = false;
         if (!progress?.advanced) continue;
         if (status === 'succeeded') succeeded++;
         if (status === 'blocked' || status === 'partial') round?.fail(tenant.id, { code: 'INTERNAL_ERROR' });

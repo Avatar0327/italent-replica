@@ -476,6 +476,7 @@ export const successionCalcRuns = pgTable(
     status: text('status').$type<(typeof CALC_STATUSES)[number]>().notNull().default('pending'),
     blockReason: text('block_reason'),
     attemptNo: integer('attempt_no').notNull().default(1),
+    consecutiveConflicts: integer('consecutive_conflicts').notNull().default(0),
     lastErrorCode: text('last_error_code'),
     startedAt: timestamp('started_at', { withTimezone: true }),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
@@ -497,6 +498,7 @@ export const successionCalcRuns = pgTable(
       sql`${t.trigger} IN ('schedule','manual','review_sync','preferences_change','retry')`,
     ),
     check('succession_calc_runs_counters', sql`${t.phase} >= 0 AND ${t.attemptNo} > 0 AND ${t.revision} > 0`),
+    check('succession_calc_runs_conflicts', sql`${t.consecutiveConflicts} >= 0`),
     check('succession_calc_runs_owner', sql`${t.ownerUserId} IS NOT DISTINCT FROM ${t.principalUserId}`),
   ],
 );
