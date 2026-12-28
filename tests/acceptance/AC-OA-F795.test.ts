@@ -145,15 +145,126 @@ it('AC-OA-F795 V1 无写权、范围外和陌生部门仍先按原授权拒绝',
   expect(await outside.text()).toEqual(await missing.text());
 });
 
-it('AC-OA-F795 V1 陌生正式职位与陌生职位明细同形 404，不返回归属提示', async () => {
+it('AC-OA-F795 V1 陌生正式职位按归属不符回 400，陌生职位明细仍回 404', async () => {
   const { w, id, body } = await setup('f795-missing');
   const before = await snapshot(w);
   const unknown = randomUUID();
-  const missing = await w.addTransfer(id, { ...body(), positionId: unknown });
+  await rejected(w, () => w.addTransfer(id, { ...body(), positionId: unknown }));
   const reference = await w.addTransfer(id, { ...body(), positionId: null, positionItemId: unknown });
-  expect([missing.status, reference.status]).toEqual([404, 404]);
-  expect(await missing.text()).toEqual(await reference.text());
+  expect(reference.status).toBe(404);
+  expect(await reference.text()).not.toContain(FULL);
   expect(await snapshot(w)).toEqual(before);
+});
+
+function expire(w: DeactivationWorld, positionId: string) {
+  const { effectiveDate } = w.view;
+  return w.editPosition(positionId, {
+    effectiveDate: addDays(effectiveDate, -2),
+    stopDate: addDays(effectiveDate, -1),
+  });
+}
+
+for (const action of ['新建', '只换职位']) {
+  it.each(views)(`AC-OA-F795 V1/V8 ${action}四种不符的正式职位回执逐字段相同，$label`, async ({ label, hide }) => {
+    const { w, id, body, save } = await setup(`f795-uniform-${action}-${label}`);
+    const inside = await w.position(w.a, '合成范围内其他部门职位');
+    const outside = await w.position(w.src, '合成范围外职位');
+    const expired = await w.position(w.b, '合成到期职位');
+    await expire(w, expired.id);
+    const itemId = action === '新建' ? undefined : await save();
+    w.access.org = only(w.a, w.b);
+    w.access.position = only(w.a, w.b);
+    w.access.hiddenFields = new Set(hide);
+    const send = (positionId: string) =>
+      itemId ? w.patchTransfer(id, itemId, { positionId }) : w.addTransfer(id, { ...body(), positionId });
+    const before = await snapshot(w);
+    const text = await rejected(w, () => send(inside.id), !hide.length);
+    if (hide.length) await noDetails(text, w, inside);
+    const expected = { status: 400, body: JSON.parse(text) };
+    for (const [kind, positionId] of Object.entries({ 范围外: outside.id, 陌生: randomUUID(), 失效: expired.id })) {
+      const res = await send(positionId);
+      expect.soft({ status: res.status, body: await res.json() }, kind).toEqual(expected);
+    }
+    expect(await snapshot(w)).toEqual(before);
+  });
+}
+
+it('AC-OA-F795 V1 生效日已失效的职位单行刷新同样回 400，单据不变', async () => {
+  const { w, id, position, save } = await setup('f795-expired-refresh');
+  const itemId = await save();
+  await expire(w, position.id);
+  const text = await rejected(w, () => w.rebaseItem(id, itemId, undefined, 'transfer'));
+  const other = await w.position(w.src, '合成其他部门职位');
+  const patch = await rejected(w, () => w.patchTransfer(id, itemId, { positionId: other.id }));
+  expect(JSON.parse(text)).toEqual(JSON.parse(patch));
+});
+
+it.each(['新建', '审批编辑'])(
+  'AC-OA-F795 V8 %s错配失败，撤回职位查看权后按命令 ID 查审计只见通用码',
+  async (action) => {
+    const { w, id, body, save } = await setup('f795-audit-' + action);
+    const commandId = randomUUID();
+    const user = action === '新建' ? w.hr.id : w.hrbp.userId;
+    const send = (path: string, ifMatch: number, payload: unknown) =>
+      rejected(w, () => w.call('POST', path, { ifMatch, idempotencyKey: commandId, body: payload }, user));
+    let text: string;
+    if (action === '新建') {
+      text = await send(`${BASE}/${id}/transfer-items`, await w.revisionOf(id), body(w.src));
+    } else {
+      const itemId = await save();
+      await w.submitted(id);
+      const instance = await w.instance(id);
+      const task = instance.tasks.find((row) => row.status === 'pending')!;
+      const fields = { [DEPARTMENT]: [{ itemId, value: w.src }] };
+      text = await send(`/api/tenant/approval/tasks/${task.id}/edit`, instance.revision, { fields });
+    }
+    w.access.hiddenByUser.set(user, new Set([POSITION]));
+    const audit = await w.call('GET', `/api/tenant/audit/command-failures?commandId=${commandId}`, {}, user);
+    expect(audit.status).toBe(200);
+    const reason = 'VALIDATION_FAILED';
+    expect.soft(await audit.json()).toMatchObject({ items: [{ commandId, errorCode: reason, reason }] });
+    const { details } = JSON.parse(text).error;
+    expect.soft(details.reason).toBe(reason);
+    if (action === '审批编辑') expect(details.items).toMatchObject([{ reason }]);
+  },
+);
+
+it.each(['提交', '重提'])('AC-OA-F795 V4 %s检查与失败响应的错配行和顶层只用通用码', async (action) => {
+  const { w, id, save, move } = await setup('f795-reason-' + action);
+  const itemId = await save();
+  if (action === '重提') {
+    await w.submitted(id);
+    await w.acted(id, w.hrbp, 'reject');
+  }
+  await move();
+  const reason = 'VALIDATION_FAILED';
+  const row = { ...issue(itemId, 1, true), reason };
+  if (action === '提交') expect.soft((await w.checked(id)).errors).toMatchObject([row]);
+  const text = await rejected(w, () => (action === '提交' ? w.submit(id) : w.instanceAction(id, 'resubmit')));
+  expect(JSON.parse(text).error.details).toMatchObject({ reason, items: [row] });
+});
+
+it('AC-OA-F795 V4 提交后职位搬走，直接同意被拒且审批版本不变', async () => {
+  const { w, id, save, move } = await setup('f795-approve');
+  await save();
+  await w.submitted(id);
+  const { revision } = await w.instance(id);
+  await move();
+  await rejected(w, () => w.act(id, w.hrbp, 'approve'));
+  expect((await w.instance(id)).revision).toBe(revision);
+});
+
+it('AC-OA-F795 V4/V6 职位搬走后新键整单刷新成功，提交检查仍指出该行', async () => {
+  const { w, id, save, move } = await setup('f795-rebase-new');
+  const itemId = await save();
+  await move();
+  const res = await w.call('POST', `${BASE}/${id}/rebase`, {
+    ifMatch: await w.revisionOf(id),
+    idempotencyKey: randomUUID(),
+    body: {},
+  });
+  expect(res.status, await res.clone().text()).toBe(200);
+  expect(await w.checked(id)).toMatchObject({ valid: false, errors: [issue(itemId, 1, true)] });
 });
 
 function issue(itemId: string, seq: number, visible: boolean) {
