@@ -22,7 +22,8 @@ async function success(res: Response, status = 200) {
   return (await res.json()) as Record<string, unknown>;
 }
 
-async function start(w: TransferWorld | EstWorld, id: string, route: Route) {
+/** 给 `revoke` 时，首次执行前先收权用新键取一次回错 `outside`，恢复权限后再做首次成功。 */
+async function start(w: TransferWorld | EstWorld, id: string, route: Route, revoke?: () => void) {
   if (route === 'resubmit') {
     await w.submitted(id);
     await w.acted(id, w.hrbp, 'reject');
@@ -32,6 +33,15 @@ async function start(w: TransferWorld | EstWorld, id: string, route: Route) {
   const ifMatch = instance?.revision ?? (await w.revisionOf(id));
   const key = randomUUID();
   const send = (idempotencyKey: string = key) => w.call('POST', path, { ifMatch, idempotencyKey, body: {} });
+  let outside: unknown[] = [];
+  if (revoke) {
+    const { org, deniedFields } = w.access;
+    w.access.deniedFields = new Set(deniedFields);
+    revoke();
+    const refused = await send(randomUUID());
+    outside = [refused.status, await refused.json()];
+    Object.assign(w.access, { org, deniedFields });
+  }
   const first = await success(await send());
   const edit = async () => {
     if (route === 'submit') await success(await w.withdraw(id));
@@ -55,7 +65,7 @@ async function start(w: TransferWorld | EstWorld, id: string, route: Route) {
     await expectError(await send(), status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND');
     expect(await state()).toEqual(before);
   };
-  return { key, send, first, edit, replay, denied };
+  return { key, send, first, outside, edit, replay, denied };
 }
 
 async function transferCase(route: Route, dateSensitive = false) {
@@ -396,4 +406,75 @@ it.each([true, false])('DEC-1539 整单刷新删新增组织行，收回首次�
   const invalid = await call.send(blank);
   expect([invalid.status, await invalid.json()]).toEqual([404, missing]);
   await (await start(w, id, 'rebase')).replay();
+});
+
+type Revoke = (w: TransferWorld, renamed: string, department: string) => void;
+
+/**
+ * 首次成功后删掉全部明细，先保权重放（对照），再收权重放：回错须与首次就无权时逐字相同，业务数据与台账首次记录不变。
+ * 改名组织与调动目标部门都是调整范围内组织的下级，收回其中一个的范围不会先被当前单头的范围复核拦下。
+ */
+async function expectFirstOrder(route: Route, withTransfer: boolean, status: number, revoke: Revoke) {
+  const w = await transferWorld(testDb().db, 'f773a-order');
+  const renamed = await w.org(`改名下级${randomUUID()}`, w.a);
+  const department = await w.org(`目标下级${randomUUID()}`, w.a);
+  const { id, itemId } = await w.draft(rename(renamed));
+  const transferIds: string[] = [];
+  if (withTransfer) {
+    const body = w.transferBody(await w.staff(w.a), { orgId: department }, { reasonCode: 'lateral' });
+    transferIds.push((await w.transfer(id, body)).items[0]!.id);
+  }
+  const call = await start(w, id, route, () => revoke(w, renamed, department));
+  expect(call.outside).toEqual(status === 404 ? [404, missing] : [403, expect.anything()]);
+  await call.edit();
+  for (const transferId of transferIds) await success(await w.deleteTransfer(id, transferId));
+  await success(await w.deleteItem(id, itemId));
+  await call.replay();
+
+  const state = async () => ({
+    head: await w.stored(id),
+    items: await w.rows(id),
+    transfers: await w.transferRows(id),
+    audits: [await w.audits(id), await w.itemAudits(id), await w.transferAudits(id)],
+    version: await w.businessVersion(id),
+    ledger: await w.inTenant(async (tx) =>
+      resultRows(await tx.execute(sql`SELECT * FROM command_ledger WHERE command_id=${call.key}`)),
+    ),
+  });
+  const before = await state();
+  expect(before).toMatchObject({ items: [], transfers: [], ledger: [{ response_status: 200 }] });
+  revoke(w, renamed, department);
+  const res = await call.send();
+  expect([res.status, await res.json()]).toEqual(call.outside);
+  expect(await state()).toEqual(before);
+}
+
+it('DEC-1539 P2-1 提交后撤回删改名行，只收回 orgItems.name 写权，原键仍按首次依据拒绝', async () => {
+  await expectFirstOrder('submit', false, 403, (w) => w.access.deniedFields.add('orgItems.name'));
+});
+
+it.each(['rebase', 'resubmit'] as const)(
+  'DEC-1539 P2-2 %s 删改名行与调动行，同时收回改名组织范围和调动原因写权，先回申请不存在',
+  async (route) => {
+    await expectFirstOrder(route, true, 404, (w, _renamed, department) => {
+      w.access.org = only(w.subject, w.a, w.b, department);
+      w.access.deniedFields.add(REASON);
+    });
+  },
+);
+
+it.each(['orgItems.name', 'name'])(
+  'DEC-1539 P2-2 重提删行后同时收回 %s 写权和调动目标部门范围，先回组织字段无权',
+  async (field) => {
+    await expectFirstOrder('resubmit', true, 403, (w, renamed) => {
+      w.access.org = only(w.subject, w.a, w.b, renamed);
+      w.access.deniedFields.add(field);
+    });
+  },
+);
+
+it('DEC-1539 P3-1 整单刷新删改名行后收回目标组织范围，回错与首次就无权时一致', async () => {
+  await expectFirstOrder('rebase', false, 404, (w, _renamed, department) => {
+    w.access.org = only(w.subject, w.a, w.b, department);
+  });
 });
