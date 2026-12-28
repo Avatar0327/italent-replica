@@ -444,7 +444,7 @@ describe('AC-CI-F784 工作流接线', () => {
     expect(classify(fixture(), { PATH: join(dir, 'fail') + ':/usr/bin:/bin' }).mode).toBe('full');
   });
   it('reuse 运行轻量检查与审计，跳过全部分片与竞态', () => {
-    for (const id of ['light', 'audit-prod', ...shardJobs]) {
+    for (const id of ['light', 'light-evidence', 'audit-prod', ...shardJobs]) {
       const condition = /^ {4}if: (.*)$/m.exec(job(id))![1]!;
       const ctx = { github: { event: { pull_request: {} } }, needs: { changes: { outputs: { mode: 'reuse' } } } };
       expect(runInNewContext(condition, ctx)).toBe(!shardJobs.includes(id));
@@ -458,6 +458,7 @@ describe('AC-CI-F784 工作流接线', () => {
         MODE,
         CHANGES_RESULT: 'success',
         LIGHT_RESULT: MODE === 'docs' ? 'skipped' : 'success',
+        EVIDENCE_RESULT: MODE === 'docs' ? 'skipped' : 'success',
         AUDIT_RESULT: MODE === 'docs' ? 'skipped' : 'success',
         SHARDS_RESULT: shards,
         APP_ROLE_SHARDS_RESULT: shards,
@@ -498,5 +499,23 @@ describe('AC-CI-F784 工作流接线', () => {
     expect(new Set(groups).size).toBe(5);
     expect(groups[1]).toContain('101');
     expect(groups[3]).toContain('103');
+  });
+});
+
+describe('AC-CI-F792 E4 快检不计入复用所需的 29 项', () => {
+  function withEvidence() {
+    const data = fixture();
+    data.jobs.push({ name: 'light checks (F090b evidence, Node 24)', id: 100, conclusion: 'success' });
+    return data;
+  }
+
+  it('新增快检作业后仍复用', () => {
+    expect(classify(withEvidence()).mode).toBe('reuse');
+  });
+
+  it.each(names)('有快检但缺少 %s 时仍跑完整测试', (missing) => {
+    const data = withEvidence();
+    data.jobs = data.jobs.filter((item) => item.name !== missing);
+    full('b', data);
   });
 });
