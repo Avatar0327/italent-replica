@@ -35,7 +35,7 @@ type RefProps = {
   fallback?: string;
   onChange?: ChangeEventHandler<HTMLSelectElement>;
 };
-function RefSelect({ label, nodes, value, disabled, onChange, fallback }: RefProps) {
+export function RefSelect({ label, nodes, value, disabled, onChange, fallback }: RefProps) {
   return (
     <select aria-label={label} value={value ?? ''} disabled={disabled} onChange={onChange}>
       <option value="" />
