@@ -41,12 +41,26 @@ export async function rejudgeBasis(
   view: AdjustmentView,
   basis: JudgedBasis,
 ) {
+  await rejudgeScope(tx, deps, ctx, view, basis);
+  await rejudgeWrites(tx, deps, ctx, basis);
+}
+
+export async function rejudgeScope(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: AdjustmentView,
+  basis: JudgedBasis,
+) {
   await authorizeItem(tx, deps, ctx, { button: basis.button, subjectOrgId: view.approvalSubjectOrgId, orgIds: [] });
   if (basis.objectCode === MODULE_OBJECTS.organization.code) {
     await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, basis.anchors));
   } else if (!(await anchorsReachable(tx, deps, ctx, view, basis.objectCode, basis.anchors))) {
     throw basis.objectCode === ESTABLISHMENT ? establishmentMissing() : positionMissing();
   }
+}
+
+export async function rejudgeWrites(tx: Tx, deps: TransferAuthorityDeps, ctx: TenantContext, basis: JudgedBasis) {
   const authorize = authorizeInTransaction(deps.authorize, tx);
   for (const write of basis.writes) {
     const payload = Object.fromEntries(write.fields.map((field) => [field, null]));

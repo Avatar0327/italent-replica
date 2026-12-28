@@ -10,7 +10,7 @@ import { loadPartTimes, type PartTimeItem } from './part-time-items.js';
 import { partTimeSectionShown, visiblePartTimes } from './part-time-read.js';
 import { loadPositions, positionOrganizations } from './position-items.js';
 import { positionSectionShown, visiblePositions } from './position-read.js';
-import type { Tx } from '@italent/db';
+import { isUuid, type Tx } from '@italent/db';
 import { MODULE_OBJECTS, ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantContext } from '../../tenant-context.js';
@@ -24,6 +24,7 @@ import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 import {
   loadOrgCreators,
   orgAdjustmentDisclosure,
+  orgInScope,
   orgSectionDisclosed,
   visibleItems,
   type Disclosure,
@@ -159,7 +160,7 @@ async function hiddenPositions(
       : [],
   );
   const hidden = positions.filter((row) => !visible.has(row.id)).map((row) => row.id);
-  return { hidden, visible, items };
+  return { hidden, visible, items, positions, positionOrgs };
 }
 
 /**
@@ -197,7 +198,7 @@ async function hiddenPartTimes(
   view: { id: string; effectiveDate: string },
   disclosure: Pick<Disclosure, 'fields' | 'orgScope' | 'orgCreators'> & Partial<Pick<Disclosure, 'employmentScope'>>,
   deps: Deps,
-  positions: Awaited<ReturnType<typeof hiddenPositions>>,
+  positions: Pick<Awaited<ReturnType<typeof hiddenPositions>>, 'items' | 'visible'>,
   rows?: PartTimeItem[],
 ) {
   const partTimes = rows ?? (await loadPartTimes(tx, ctx.tenantId, view.id));
@@ -213,6 +214,64 @@ async function hiddenPartTimes(
   return partTimes.filter((row) => !ids.has(row.id)).map((row) => row.id);
 }
 
+interface Reference {
+  id: string;
+  anchors: string[];
+  count: number;
+}
+
+export interface PartTimeRefs {
+  rowId: string;
+  department: Reference | null;
+  position: Reference | null;
+}
+
+function matches(ref: Reference | null, id: string | null) {
+  if (id === null) return ref === null;
+  return (
+    ref?.id === id &&
+    Array.isArray(ref.anchors) &&
+    ref.anchors.length > 0 &&
+    ref.anchors.length === ref.count &&
+    ref.anchors.every((org) => typeof org === 'string' && isUuid(org))
+  );
+}
+
+export function completeRefs(row: PartTimeItem, refs: PartTimeRefs) {
+  return (
+    refs?.rowId === row.id &&
+    matches(refs.department, row.departmentItemId) &&
+    matches(refs.position, row.positionItemId)
+  );
+}
+
+// DEC-1566：复用本次可见性判定读到的版本。组织行沿 visibleItems 的引用关系取全，不能另查一次正式职位。
+function captureRefs(rows: PartTimeItem[], source: Awaited<ReturnType<typeof hiddenPositions>>) {
+  const items = new Map(source.items.map((item) => [item.id, item]));
+  const positions = new Map(source.positions.map((item) => [item.id, item]));
+  function reference(id: string, orgItemId: string | null, anchors: string[]) {
+    const pending = new Set([orgItemId]);
+    for (const ref of pending) {
+      const item = ref && items.get(ref);
+      if (!item) continue;
+      for (const org of [item.targetOrgId, item.parentOrgId, item.transferToOrgId]) {
+        if (org && !anchors.includes(org)) anchors.push(org);
+      }
+      pending.add(item.parentItemId).add(item.transferToItemId).add(item.cascadedFromItemId);
+    }
+    return { id, anchors, count: anchors.length };
+  }
+  const refs = new Map<string, PartTimeRefs>();
+  for (const { id, departmentItemId: dept, positionItemId: pos } of rows) {
+    refs.set(id, {
+      rowId: id,
+      department: dept ? reference(dept, dept, []) : null,
+      position: pos ? reference(pos, positions.get(pos)!.orgItemId, [...source.positionOrgs[pos]!]) : null,
+    });
+  }
+  return refs;
+}
+
 // 回执可能对应已删行，按首次内容和当前权限走与读接口相同的可见性判定。
 export async function assertPartTimesVisible(
   tx: Tx,
@@ -221,19 +280,34 @@ export async function assertPartTimesVisible(
   view: { id: string; effectiveDate: string },
   rows: PartTimeItem[],
   candidate?: ItemWorld,
+  saved?: PartTimeRefs[],
 ) {
-  if (!rows.length) return;
+  if (!rows.length) return { scope: undefined, refs: new Map<string, PartTimeRefs>() };
   const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
   const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
   const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
   const employmentScope = await resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT);
   const viewer = { fields, orgScope, orgCreators, employmentScope };
-  if (candidate && !orgSectionDisclosed(viewer) && rows.some((row) => row.departmentItemId))
+  if ((candidate || saved) && !orgSectionDisclosed(viewer) && rows.some((row) => row.departmentItemId))
     throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  if (saved) {
+    for (const { department, position } of saved) {
+      if (position && !positionSectionShown(viewer)) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+      for (const ref of [department, position]) {
+        if (ref?.anchors.some((id) => !orgInScope(viewer, id))) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+      }
+    }
+    // 本单引用已按首次锚点复核。员工、直选部门、原兼职等仍走原来的可见性判定。
+    const direct = rows.map((row) => ({ ...row, departmentItemId: null, positionItemId: null }));
+    const empty = { items: [], visible: new Set<string>() };
+    if ((await hiddenPartTimes(tx, ctx, view, viewer, deps, empty, direct)).length)
+      throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+    return { scope: employmentScope, refs: new Map(saved.map((ref) => [ref.rowId, ref])) };
+  }
   const positions = await hiddenPositions(tx, ctx, view, viewer, candidate);
   if ((await hiddenPartTimes(tx, ctx, view, viewer, deps, positions, rows)).length)
     throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
-  return employmentScope;
+  return { scope: employmentScope, refs: captureRefs(rows, positions) };
 }
 
 /** `detail`：编制行只按申请单明细可见性判，不叠加编制读授权（删组织行的级联例外用，见 hiddenEstablishments）。 */

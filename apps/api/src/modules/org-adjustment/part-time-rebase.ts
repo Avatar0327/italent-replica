@@ -6,7 +6,7 @@ import type { TenantContext } from '../../tenant-context.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { partTimeNotFound } from '../employment/part-time/read.js';
 import { ADJUSTMENT_NOT_FOUND, authorizeItem } from './access.js';
-import { assertPartTimesVisible, ROW_NOT_FOUND } from './hidden-rows.js';
+import { assertPartTimesVisible, completeRefs, ROW_NOT_FOUND, type PartTimeRefs } from './hidden-rows.js';
 import type { JudgedBasis } from './judged-basis.js';
 import { authorizePartTime, authorizeSide, completePartTimeSide } from './part-time-access.js';
 import { loadPartTimes, partTimeSources, persistPartTime, sourceIds, type PartTimeItem } from './part-time-items.js';
@@ -17,6 +17,7 @@ type Head = Pick<AdjustmentView, 'id' | 'effectiveDate' | 'approvalSubjectOrgId'
 type Replay = { id: string; saved?: PartTimeReceipt };
 interface Entry {
   row: PartTimeItem;
+  refs: PartTimeRefs;
   sourceOrg: string | null;
   basis: JudgedBasis;
   buttons: string[];
@@ -42,7 +43,8 @@ export async function authorizePartTimeRows(
   const rows = saved ? saved.entries.map((e) => e.row) : await loadPartTimes(tx, ctx.tenantId, id);
   const selected = itemId ? rows.filter((row) => row.id === itemId) : rows;
   if (itemId && selected.length !== 1) throw missing();
-  const scope = await assertPartTimesVisible(tx, deps, ctx, view, selected);
+  const savedRefs = saved?.entries.map((entry) => entry.refs);
+  const { scope, refs } = await assertPartTimesVisible(tx, deps, ctx, view, selected, undefined, savedRefs);
   const entries: Entry[] = [];
   try {
     // DEC-1487：整单先判完各行任职范围，不执行 authorizeSide 返回的字段和按钮检查。
@@ -71,7 +73,14 @@ export async function authorizePartTimeRows(
       // 现权已逐次判过写字段和按钮；只有与首判清单完全一致才可回放。
       if (prior && (!isDeepStrictEqual(basis, prior.basis) || !isDeepStrictEqual(buttons, prior.buttons)))
         throw partTimeNotFound();
-      entries.push({ row, sourceOrg, basis, buttons, revision: source?.base?.revision ?? null });
+      entries.push({
+        row,
+        refs: refs.get(row.id)!,
+        sourceOrg,
+        basis,
+        buttons,
+        revision: source?.base?.revision ?? null,
+      });
     }
   } catch (error) {
     if (!itemId && error instanceof AppError && error.code === 'NOT_FOUND') throw missing();
@@ -86,11 +95,14 @@ function receipt(ctx: TenantContext, { id, saved }: Replay, itemId?: string) {
   if (!saved || saved.id !== id || !saved.effectiveDate || !saved.approvalSubjectOrgId) throw missing();
   if (!Array.isArray(saved.entries) || saved.entries.length !== saved.count) throw missing();
   if (itemId && saved.count !== 1) throw missing();
+  const seen = new Set<string>();
   for (const entry of saved.entries) {
     const row = entry?.row;
     if (!row?.id || row.tenantId !== ctx.tenantId || row.adjustmentId !== id) throw missing();
     if (!entry.basis || !entry.buttons || entry.revision === undefined) throw missing();
     if (!completePartTimeSide(row) || !row.employeeId || ![1, 2, 3].includes(row.operation)) throw missing();
+    if (seen.has(row.id) || !completeRefs(row, entry.refs)) throw missing();
+    seen.add(row.id);
     if (row.operation !== 2 && !row.departmentId && !row.departmentItemId) throw missing();
     if (row.operation !== 1 && (!row.partTimeRecordId || !entry.sourceOrg)) throw missing();
   }

@@ -9,7 +9,7 @@ import { partTimeNotFound } from '../employment/part-time/read.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { invalid } from '../org/validation.js';
 import { authorizeItem } from './access.js';
-import { assertPartTimesVisible } from './hidden-rows.js';
+import { assertPartTimesVisible, completeRefs, type PartTimeRefs } from './hidden-rows.js';
 import type { ItemWorld } from './item-tree.js';
 import type { JudgedBasis } from './judged-basis.js';
 import { assertPartTimeInRange, authorizePartTime, authorizeSide, completePartTimeSide } from './part-time-access.js';
@@ -32,7 +32,13 @@ import { WholeCheckError } from './envelope.js';
 export const PART_TIME_PREFIX = 'partTimeItems.';
 const itemRef = z.strictObject({ itemRef: z.string() });
 type Patches = Map<string, PartTimePatch>;
-export interface PartTimeEdit {
+export interface EditRefs {
+  beforeRefs: PartTimeRefs;
+  afterRefs: PartTimeRefs;
+  previewRefs: PartTimeRefs | null;
+}
+
+export interface PartTimeEdit extends EditRefs {
   section: 'partTime';
   before: PartTimeItem;
   after: PartTimeItem;
@@ -73,10 +79,17 @@ function parentOf(tx: Tx, world: ItemWorld, row: PartTimeItem) {
   return orgItemId ? anchorOrg(tx, { ...row, orgItemId }, world.items) : null;
 }
 
-// 回执按首次实际部门复核，不能再沿当前明细解析上级。
-function visibleSide(row: PartTimeItem, parent?: string | null) {
-  if (!parent) return row;
-  return { ...row, departmentItemId: null, departmentId: parent };
+// 预检与最终判权之间正式职位可能换版；两次实际判过的组织均须保留。
+function includePreview(current: PartTimeRefs, preview: PartTimeRefs) {
+  for (const key of ['department', 'position'] as const) {
+    const ref = current[key];
+    if (!ref) continue;
+    for (const org of preview[key]?.anchors ?? []) {
+      if (!ref.anchors.includes(org)) ref.anchors.push(org);
+    }
+    ref.count = ref.anchors.length;
+  }
+  return current;
 }
 
 async function plan(tx: Tx, ctx: ApprovalContext, world: ItemWorld, patches: Patches, saved?: readonly PartTimeEdit[]) {
@@ -100,6 +113,15 @@ async function plan(tx: Tx, ctx: ApprovalContext, world: ItemWorld, patches: Pat
         if (row.operation === 1 ? prior.sourceOrg !== null : !row.partTimeRecordId || !prior.sourceOrg)
           throw partTimeNotFound();
       }
+      if (!completeRefs(prior.before, prior.beforeRefs) || !completeRefs(prior.after, prior.afterRefs))
+        throw partTimeNotFound();
+      if (prior.beforeParent && !prior.beforeRefs.department!.anchors.includes(prior.beforeParent))
+        throw partTimeNotFound();
+      if (prior.afterParent && !prior.afterRefs.department!.anchors.includes(prior.afterParent))
+        throw partTimeNotFound();
+      if (patch.departmentItemId || patch.positionItemId) {
+        if (!prior.previewRefs || !completeRefs(prior.after, prior.previewRefs)) throw partTimeNotFound();
+      } else if (prior.previewRefs !== null) throw partTimeNotFound();
       return { before: prior.before, after: prior.after, prior };
     }
     const before = rows.get(id);
@@ -142,32 +164,85 @@ function forPreview(world: ItemWorld, rows: PartTimeItem[], preview: boolean) {
   return { ...world, positions: world.positions.filter((row) => ids.has(row.id)) };
 }
 
+type Stage = { preview: boolean; captured: Map<string, EditRefs> } | { saved: readonly PartTimeEdit[] };
+
+async function visibleEdits(
+  tx: Tx,
+  ctx: ApprovalContext,
+  beforeWorld: ItemWorld,
+  world: ItemWorld,
+  patches: Patches,
+  stage: Stage,
+) {
+  const saved = 'saved' in stage ? stage.saved : undefined;
+  const preview = 'preview' in stage && stage.preview;
+  const { changes, deps, effectiveDate, approvalSubjectOrgId } = await plan(tx, ctx, world, patches, saved);
+  const view = { id: world.view.id, effectiveDate, approvalSubjectOrgId };
+  const rows = changes.map((c) => c.before);
+  const targets = changes.map((c) => c.after);
+  const oldView = saved ? view : beforeWorld.view;
+  const { scope, refs: beforeRefs } = await assertPartTimesVisible(
+    tx,
+    deps,
+    ctx,
+    oldView,
+    rows,
+    forPreview(beforeWorld, rows, preview),
+    saved?.map((r) => r.beforeRefs),
+  );
+  // DEC-1152：新引用在改挂前也须可达，生效日仍取新侧。
+  let original: Map<string, PartTimeRefs> | undefined;
+  if (preview || saved) {
+    const refs = targets.filter(({ id }) => patches.get(id)?.departmentItemId || patches.get(id)?.positionItemId);
+    const bases = saved?.flatMap((r) => r.previewRefs ?? []);
+    const checked = await assertPartTimesVisible(
+      tx,
+      deps,
+      ctx,
+      view,
+      refs,
+      forPreview(beforeWorld, refs, preview),
+      bases,
+    );
+    original = checked.refs;
+  }
+  const { refs: afterRefs } = await assertPartTimesVisible(
+    tx,
+    deps,
+    ctx,
+    view,
+    targets,
+    forPreview(world, targets, preview),
+    saved?.map((r) => r.afterRefs),
+  );
+  if (preview) {
+    for (const { id } of rows) {
+      stage.captured.set(id, {
+        beforeRefs: beforeRefs.get(id)!,
+        afterRefs: afterRefs.get(id)!,
+        previewRefs: original?.get(id) ?? null,
+      });
+    }
+  }
+  if (!saved) await assertTargets(tx, world, targets);
+  if (!scope) throw partTimeNotFound();
+  return { deps, changes, rows, view, scope, beforeRefs, afterRefs };
+}
+
 export async function judgePartTimeEdits(
   tx: Tx,
   ctx: ApprovalContext,
   beforeWorld: ItemWorld,
   world: ItemWorld,
   patches: Patches,
-  preview: boolean,
-  saved?: readonly PartTimeEdit[],
+  stage: Stage,
 ) {
   const edits: PartTimeEdit[] = [];
   if (!patches.size) return edits;
   try {
-    const { changes, deps, effectiveDate, approvalSubjectOrgId } = await plan(tx, ctx, world, patches, saved);
-    const view = { id: world.view.id, effectiveDate, approvalSubjectOrgId };
-    const rows = changes.map((c) => visibleSide(c.before, c.prior?.beforeParent));
-    const oldView = saved ? view : beforeWorld.view;
-    const scope = await assertPartTimesVisible(tx, deps, ctx, oldView, rows, forPreview(beforeWorld, rows, preview));
-    const targets = changes.map((c) => visibleSide(c.after, c.prior?.afterParent));
-    // DEC-1152：新引用在改挂前也须可达，生效日仍取新侧。
-    if (preview) {
-      const refs = targets.filter(({ id }) => patches.get(id)?.departmentItemId || patches.get(id)?.positionItemId);
-      await assertPartTimesVisible(tx, deps, ctx, view, refs, forPreview(beforeWorld, refs, preview));
-    }
-    await assertPartTimesVisible(tx, deps, ctx, view, targets, forPreview(world, targets, preview));
-    if (!saved) await assertTargets(tx, world, targets);
-    if (!scope) throw partTimeNotFound();
+    const visible = await visibleEdits(tx, ctx, beforeWorld, world, patches, stage);
+    const { deps, changes, rows, view, scope, beforeRefs, afterRefs } = visible;
+    const { effectiveDate, approvalSubjectOrgId } = view;
     const emp = { ...ctx, scope };
     const sources = await partTimeSources(tx, ctx.tenantId, sourceIds(rows), effectiveDate);
     for (const { before, after, prior } of changes) {
@@ -179,7 +254,7 @@ export async function judgePartTimeEdits(
       if (source && prior?.sourceOrg && prior.sourceOrg !== source.departmentId)
         await requirePartTimeRecordScope(tx, emp, source, prior.sourceOrg);
     }
-    if (preview) return edits;
+    if ('preview' in stage && stage.preview) return edits;
     for (const { before, after, prior } of changes) {
       const options = { approval: true, submission: true, priorDepartment: prior?.sourceOrg };
       const { basis, buttons, source } = await authorizePartTime(tx, deps, ctx, view, { before, after }, options);
@@ -191,10 +266,15 @@ export async function judgePartTimeEdits(
           throw partTimeNotFound();
         continue;
       }
+      const checked = 'captured' in stage && stage.captured.get(before.id);
+      if (!checked) throw partTimeNotFound();
       assertPartTimeTargets(world, after);
       if (source) sources.set(source.id, source);
       edits.push({
         section: 'partTime',
+        beforeRefs: includePreview(beforeRefs.get(before.id)!, checked.beforeRefs),
+        afterRefs: includePreview(afterRefs.get(before.id)!, checked.afterRefs),
+        previewRefs: checked.previewRefs,
         before,
         after,
         basis,
@@ -207,7 +287,7 @@ export async function judgePartTimeEdits(
         afterParent: await parentOf(tx, world, after),
       });
     }
-    if (saved) return edits;
+    if ('saved' in stage) return edits;
     const stale = await partTimeBaselineIssues(tx, ctx.tenantId, effectiveDate, rows, sources);
     if (stale.length) throw new WholeCheckError(stale);
     for (const edit of edits) {
