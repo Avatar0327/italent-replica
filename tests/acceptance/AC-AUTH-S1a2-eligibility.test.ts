@@ -110,6 +110,7 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
     ...S1B2_ENTRIES,
     ...S1C1A_TENANT,
     ...S1C1A_ENTRIES,
+    'auth_hold_platform',
     ...S1A3_ENTRIES,
   ].sort();
   const PLATFORM_CALLABLE = [
@@ -119,6 +120,7 @@ describe('AC-AUTH-S1a2-01 权限：受限函数固定 search_path、对 PUBLIC �
     ...S1B1_ENTRIES,
     ...S1B2_ENTRIES,
     ...S1C1A_ENTRIES,
+    'auth_hold_platform',
     ...S1A3_ENTRIES,
   ].sort();
   const names = (rows: { name: string }[]) => rows.map((r) => r.name).sort();

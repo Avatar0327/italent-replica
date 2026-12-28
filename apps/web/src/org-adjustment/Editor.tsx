@@ -1,6 +1,7 @@
 import { ORG_ADJUSTMENT_SECTION_FIELDS } from '@italent/domain';
-import { useAdjustmentAccess } from './commands.js';
+import { useAdjustmentAccess, useTransferVisible } from './commands.js';
 import { useOrgCreate } from './org-create.js';
+import { TransferItems } from './TransferItems.js';
 import { PositionEditor, type Items } from './PositionItems.js';
 import { Button, Col, Row, Space, Table, Tree, type TreeDataNode } from 'antd';
 import { useRef, useState } from 'react';
@@ -39,8 +40,9 @@ function treeNode(node: PreviewNode, drag: ReturnType<typeof useDrag>['drag']): 
 export function Editor({ row, back, refresh }: { row: Detail; back(): void; refresh(): void }) {
   const [selected, select] = useState<string>();
   const [changing, setChanging] = useState(false);
-  const views = useViews(row.id);
+  const views = useViews(row);
   const { list, switchView, preview } = views;
+  const showPreview = !list && !views.position && !views.transfer;
   const data = preview.data;
   const roots = previewRows(data?.roots ?? [], false);
   const props = { row, roots, selected, refresh, preview };
@@ -50,7 +52,7 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
       <div className="oa-section-heading">
         <h2>{text.editorTitle}</h2>
         <Space>
-          <Button type={list || views.position ? 'default' : 'primary'} onClick={() => switchView(false)}>
+          <Button type={showPreview ? 'primary' : 'default'} onClick={() => switchView(false)}>
             {text.previewView}
           </Button>
           <Button type={list ? 'primary' : 'default'} onClick={() => switchView(true)}>
@@ -61,12 +63,20 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
               {text.positionView}
             </Button>
           )}
+          {views.people && (
+            <Button type={views.transfer ? 'primary' : 'default'} onClick={() => switchView(true, 'transfer')}>
+              {text.transferView}
+            </Button>
+          )}
         </Space>
         <Button onClick={back}>{text.back}</Button>
       </div>
+      {views.transfer && (
+        <TransferItems key={views.snapshot.revision} editor={props} row={views.snapshot} remote={views.remote} />
+      )}
       {views.position && <PositionEditor {...props} remote={views.remote} />}
       {list && <OrgList {...props} views={views} />}
-      {!list && !views.position && renderPreview()}
+      {showPreview && renderPreview()}
     </div>
   );
 
@@ -108,10 +118,14 @@ export function Editor({ row, back, refresh }: { row: Detail; back(): void; refr
   }
 }
 
-function useViews(id: string) {
+function useViews(row: Detail) {
+  const { id } = row;
+  const [snapshot, setSnapshot] = useState(row);
   const [params, setParams] = useSearchParams();
   const { field } = useAdjustmentAccess();
   const visible = ORG_ADJUSTMENT_SECTION_FIELDS.positionItems.some((key) => field(key).visible);
+  const people = useTransferVisible();
+  const transfer = people && params.get('view') === 'transfer';
   const position = visible && params.get('view') === 'position';
   const list = params.get('view') === 'org';
   const tree = useRemote<{ roots: PreviewNode[]; effectiveDate?: string }>(detailPath(id) + '/preview');
@@ -119,9 +133,11 @@ function useViews(id: string) {
   const [edited, setEdited] = useState<Items & { section: string }>();
   const view = params.get('view');
   const matching = edited?.section === view ? edited : undefined;
-  const rows = useRemote<Items>((position || list) && !matching ? detailPath(id) + '/items/' + view : null);
+  const requested = position || list || (transfer && (snapshot.sections.transfer?.count ?? 0) > 0);
+  const rows = useRemote<Items>(requested && !matching ? detailPath(id) + '/items/' + view : null);
   const remote = matching ? { ...rows, data: matching } : rows;
   const switchView = (show: boolean, target = 'org') => {
+    if (transfer && target === 'transfer') return;
     setEdited(undefined);
     if (show && params.get('view') !== target) remote.refresh();
     const next = new URLSearchParams(params);
@@ -133,16 +149,17 @@ function useViews(id: string) {
   const preview = {
     editRead,
     // 列表返回前无法排除暂存明细的目标。
-    data: (list || position) && !remote.data ? undefined : tree.data,
+    data: requested && !remote.data ? undefined : tree.data,
     loading: remote.loading || tree.loading,
     error: remote.error ?? tree.error,
-    refresh(items?: OrgItem[], section = 'org') {
+    refresh(items?: OrgItem[], section = 'org', latest?: Detail) {
+      if (latest?.sections) setSnapshot(latest);
       setEdited(Array.isArray(items) ? { items, section } : undefined);
       remote.refresh();
       tree.refresh();
     },
   };
-  return { list, visible, position, switchView, preview, tree, remote };
+  return { snapshot, transfer, people, list, visible, position, switchView, preview, tree, remote };
 }
 
 function OrgList(props: Props & { views: ReturnType<typeof useViews> }) {

@@ -1116,6 +1116,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/tenant-users.ts#getTenantUser',
   ],
   'apps/api/src/modules/permission/user-routes.ts#lifecycleRequest': [
+    'apps/api/src/modules/auth/session-resolver.ts#holdTenant',
+    'apps/api/src/modules/auth/session-resolver.ts#recheckTenant',
+    'apps/api/src/modules/auth/session-resolver.ts#rows',
     'apps/api/src/modules/permission/admin-http.ts#adminGuard',
     'apps/api/src/modules/permission/admin-http.ts#platformCommandId',
     'apps/api/src/modules/permission/http.ts#idParam',

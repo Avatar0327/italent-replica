@@ -11,6 +11,12 @@ export interface ImportReader extends TenantContext {
 
 export type ImportKind = 'exit' | 'onboard' | 'assignment' | 'tenant';
 
+// DEC-1536：行号和列字母与 Excel 及 errors[].column 一致。
+export type ImportSourceRow = { rowNo: number; values: Record<string, string> };
+export type ImportFileColumn = { letter: string; title: string } & (
+  { object: string; field: string } | { object: null; field: null }
+);
+
 interface ImportContext {
   readonly tx: Tx;
   readonly tenantId: string;
@@ -26,6 +32,8 @@ type Conflict = { key: unknown; summary: Record<string, unknown>; overwriteField
 export interface ImportKindHandler {
   readonly kind: ImportKind;
   readonly columns: readonly string[];
+  // 仅非业务列可显式登记双 null。未提供此方法的类型没有下载入口。
+  fileColumns?(sheet: string): readonly ImportFileColumn[];
   parseRow(row: Readonly<Record<string, unknown>>): unknown;
   precheckUnit(context: ImportContext, unit: unknown): Promise<void>;
   writeUnit(context: ImportContext, unit: unknown): Promise<void>;

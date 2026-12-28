@@ -5,6 +5,7 @@ import { FormOverlay } from '../foundation/FormOverlay.js';
 import { usePermissions } from '../foundation/Permissions.js';
 import { useApiClient } from '../foundation/Session.js';
 import { ApiError, newCommand, rejectionMessage } from '../foundation/client.js';
+import { PersonName } from '../org/PersonFields.js';
 import { flat, yesNo } from './ChangeActions.js';
 import { choices, dateField, useCreateAccess, type Props } from './CreateActions.js';
 import { useAdjustmentAccess } from './commands.js';
@@ -83,7 +84,7 @@ export function useDrag({ row, roots, refresh, preview }: Props) {
   return { drag, modal };
 }
 
-type ActionProps = Props & { item?: OrgItem; section?: 'position'; canRemove?: boolean };
+type ActionProps = Props & { item?: OrgItem; section?: 'position' | 'transfer'; canRemove?: boolean };
 export function EditorActions({ row, roots, selected, refresh, preview, item, section, canRemove }: ActionProps) {
   const { edit, field } = useAdjustmentAccess();
   const detail = usePermissions(ORG_ADJUSTMENT_DETAIL_OBJECT_CODE);
@@ -95,6 +96,8 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
   }
   const node = item ? undefined : flat(roots).find((n) => n.key === selected);
   const id = item?.id ?? node?.itemId;
+  const person = section === 'transfer' && field('transferItems.employeeId').visible && item?.employeeId;
+  const label = person ? <PersonName id={person} /> : display(item ? (item.targetOrgName ?? item.name) : node?.name);
   const disabled = form.locked || preview.loading;
   function run(action: 'delete' | 'rebase' | 'rebaseAll', itemId?: string) {
     const previous = form.peek()?.context;
@@ -105,7 +108,7 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
   }
   if (!edit) return null;
   const rebase = section
-    ? item?.baseVersionId && [2, 3, 4].includes(item.adjustType ?? 0)
+    ? section === 'position' && item?.baseVersionId && [2, 3, 4].includes(item.adjustType ?? 0)
     : detail.can('EditOrgApprovalDetail', 'list_row');
   return (
     <>
@@ -117,6 +120,7 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
             </Button>
             <Modal
               open={removing === id}
+              destroyOnHidden={section === 'transfer'}
               title={text.removeTitle}
               okText={text.confirmRemove}
               okButtonProps={{ danger: true, disabled }}
@@ -126,7 +130,7 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
                 run('delete', id);
               }}
             >
-              {display(item ? (item.targetOrgName ?? item.name) : node?.name)}
+              {label}
             </Modal>
           </>
         )}
