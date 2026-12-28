@@ -7992,7 +7992,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/org-adjustment/whole-check.ts#assertWhole': ['d193fa8d8f40', '038f9a81d0e0'],
   'apps/api/src/modules/org-adjustment/whole-check.ts#writePlan': ['169884e613b0', 'c6c1914e1b68'],
   'apps/api/src/modules/org-adjustment/whole-command.ts#readOnly': ['bda60bbd328e', 'e3b0c44298fc'],
-  'apps/api/src/modules/org-adjustment/whole-command.ts#runWholeCommand': ['ce02875a2174', 'a0aa5829e135'],
+  'apps/api/src/modules/org-adjustment/whole-command.ts#runWholeCommand': ['54fbbe51597c', 'a0aa5829e135'],
   'apps/api/src/modules/org-adjustment/write-plan.ts#DATABASE_TREE': ['6afa136eaf1b', '6b1a17c80578'],
   'apps/api/src/modules/org-adjustment/write-plan.ts#NO_WRITES': ['6a59be252de7', 'e3b0c44298fc'],
   'apps/api/src/modules/org-adjustment/write-plan.ts#adjustObjects': ['6f9e57a12efa', 'ee0696b13574'],

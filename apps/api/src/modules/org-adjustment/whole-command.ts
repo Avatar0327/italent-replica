@@ -52,6 +52,7 @@ export async function runWholeCommand(
     return runCommand(db, ctx, {
       ...command,
       guard: {
+        snapshotError: error,
         before: async () => {
           throw error;
         },
