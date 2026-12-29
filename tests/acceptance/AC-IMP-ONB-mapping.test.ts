@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { restoreTenant } from '@italent/api';
 import { type Db, exportTenantBackup, pgErrorCode, sql, withTenant } from '@italent/db';
 import { createTestDb, useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { newUser, provisioned, seedOperator } from './support/platform-api.js';
 import { cmd, seedTenantWithMember, tenantApi } from './support/tenant-api.js';
+import { restoreTenant } from './support/tenant-restore.js';
 
 const database = useTestDb();
 const table = 'employee_import_mappings';
