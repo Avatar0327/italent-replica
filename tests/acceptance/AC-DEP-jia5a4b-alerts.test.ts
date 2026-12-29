@@ -36,7 +36,21 @@ const fault = () => new AppError('SERVICE_UNAVAILABLE', marker);
 const credential = 'survey360.credential-maintenance';
 const sequence = 'job.sequence-sync';
 const log = vi.fn();
+
+// 平台计数跨用例共享，后续用例的轮次不能退回已登记的槽（DEC-1462）。
+let tick = 0;
+function runRound(start: () => { stop(): Promise<void> }) {
+  // 首轮同步进入 monitoredSweep 取槽。只错开不同轮次，同轮失败仍优先（DEC-1310）。
+  const time = vi.spyOn(Date, 'now').mockReturnValueOnce(++tick);
+  try {
+    return start().stop();
+  } finally {
+    time.mockRestore();
+  }
+}
+
 beforeEach(() => {
+  tick = Math.max(tick, Date.now());
   vi.stubEnv('JOB_FAILURE_ALERT_THRESHOLD', '3');
   vi.spyOn(console, 'error').mockImplementation(log.mockClear());
 });
@@ -106,16 +120,16 @@ it.each([
     }
     if (sql.includes('FOR UPDATE OF q') || sql.includes('FOR UPDATE SKIP LOCKED')) return [row];
   });
-  await start(source).stop();
+  await runRound(() => start(source));
   expect(log.mock.calls.filter(([line]) => line === 'SERVICE_UNAVAILABLE')).toHaveLength(2);
-  await start(db()).stop();
-  await start(source).stop();
+  await runRound(() => start(db()));
+  await runRound(() => start(source));
   expect(events(job)).toEqual([
     [id, 'SERVICE_UNAVAILABLE', 1],
     [id, 'SERVICE_UNAVAILABLE', 2],
   ]);
   fail = false;
-  await start(source).stop();
+  await runRound(() => start(source));
   expect(await count(job, id)).toBe(0);
   if (job === 'evaluation_leave')
     expect(await runEvaluationLeave(source, id)).toEqual({ picked: 1, done: 0, skipped: 1, failed: 0 });
@@ -130,10 +144,10 @@ it('AC-DEP-jia5a4b 资格同步扫描正常跑完空轮时，平台计数清零�
     if (sql.includes('SELECT id FROM tenants')) throw fault();
     return undefined;
   });
-  await startQualificationSyncScheduler(brokenScan).stop();
-  await startQualificationSyncScheduler(brokenScan).stop();
-  await startQualificationSyncScheduler(db()).stop();
-  await startQualificationSyncScheduler(brokenScan).stop();
+  await runRound(() => startQualificationSyncScheduler(brokenScan));
+  await runRound(() => startQualificationSyncScheduler(brokenScan));
+  await runRound(() => startQualificationSyncScheduler(db()));
+  await runRound(() => startQualificationSyncScheduler(brokenScan));
   expect(events(job)).toEqual([1, 2, 1].map((n) => [null, 'SERVICE_UNAVAILABLE', n]));
   expect(events(job, 'alert')).toEqual([]);
   expect(await count(job, id)).toBe(1);
@@ -152,9 +166,9 @@ it('AC-DEP-jia5a4b 序列同步吞下的逐行故障到阈值只告警一次，�
     return [queued(), queued()];
   });
   expect(await runSequenceSyncJobs(source, id)).toEqual({ completed: 0, failed: 2, nextCursor: null });
-  for (let i = 0; i < 4; i++) await startSequenceSyncScheduler(source).stop();
-  await startSequenceSyncScheduler(db()).stop();
-  await startSequenceSyncScheduler(source).stop();
+  for (let i = 0; i < 4; i++) await runRound(() => startSequenceSyncScheduler(source));
+  await runRound(() => startSequenceSyncScheduler(db()));
+  await runRound(() => startSequenceSyncScheduler(source));
   expect(events(sequence)).toEqual([1, 2, 3, 4, 1].map((n) => [id, 'SERVICE_UNAVAILABLE', n]));
   expect(events(sequence, 'alert')).toEqual([[id, 'SERVICE_UNAVAILABLE', 3]]);
 });
@@ -230,13 +244,13 @@ it('AC-DEP-jia5a4b 凭据维护清理抛错原样中断，已跑的停用租户�
     if (id === b!.id && sql.includes('SELECT scope, key_hash')) throw error;
     return undefined;
   });
-  for (let i = 0; i < 4; i++) await startCredentialMaintenanceScheduler(source, { onError }).stop();
+  for (let i = 0; i < 4; i++) await runRound(() => startCredentialMaintenanceScheduler(source, { onError }));
   expect(onError).toHaveBeenCalledTimes(4);
   for (const [e] of onError.mock.calls) expect(e).toBe(error);
   expect(await count(credential, c!.id)).toBe(1);
   expect(await count(credential, a!.id)).toBe(0);
-  await startCredentialMaintenanceScheduler(db(), { onError }).stop();
-  await startCredentialMaintenanceScheduler(source, { onError }).stop();
+  await runRound(() => startCredentialMaintenanceScheduler(db(), { onError }));
+  await runRound(() => startCredentialMaintenanceScheduler(source, { onError }));
   expect(events(credential)).toEqual([1, 2, 3, 4, 1].map((n) => [b!.id, 'SERVICE_UNAVAILABLE', n]));
   expect(events(credential, 'alert')).toEqual([[b!.id, 'SERVICE_UNAVAILABLE', 3]]);
 });
@@ -279,7 +293,8 @@ it('AC-DEP-jia5a4b 凭据版本预检失败归平台，不清租户，监控故�
     return undefined;
   });
   const onError = vi.fn();
-  await startCredentialMaintenanceScheduler(source, { onError }).stop();
+  // 平台预检失败必须晚于前面凭据清理已登记的成功轮。
+  await runRound(() => startCredentialMaintenanceScheduler(source, { onError }));
   expect(events(credential)).toEqual([[null, 'SERVICE_UNAVAILABLE', 1]]);
   const monitor = { failure: vi.fn().mockRejectedValue(fault()), success: vi.fn() };
   const options = { onError, monitor };
@@ -486,18 +501,10 @@ describe('AC-DEP-jia5a4b DEC-1462 序列同步', () => {
               ?.count,
         );
   const real = () => createJobFailureMonitor(db());
-  // 控制相邻轮次只差 1 毫秒，不依赖本机执行速度，也不推进调度器的定时器。
-  let tick = Date.now();
   function run(source: Db, monitor = real()) {
-    const time = vi.spyOn(Date, 'now').mockReturnValue(++tick);
-    try {
-      return startSequenceSyncScheduler(source, undefined, monitor).stop();
-    } finally {
-      time.mockRestore();
-    }
+    return runRound(() => startSequenceSyncScheduler(source, undefined, monitor));
   }
   beforeEach(async () => {
-    tick = Math.max(tick, Date.now());
     await run(scan());
   });
   async function failBoth(id: string) {
@@ -647,7 +654,7 @@ it('AC-DEP-jia5a4b DEC-1462 凭据写回失败正常落库不补日志，重领�
     const onError = vi.fn();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     log.mockClear();
-    await startCredentialMaintenanceScheduler(source(true), { onError }).stop();
+    await runRound(() => startCredentialMaintenanceScheduler(source(true), { onError }));
     expect(await state()).toEqual({
       credential_state: 'pending',
       credential_attempts: 1,
@@ -677,13 +684,15 @@ it('AC-DEP-jia5a4b DEC-1462 凭据写回失败正常落库不补日志，重领�
       },
     });
     const at = Date.now();
-    const first = startCredentialMaintenanceScheduler(delayed, { clock: () => new Date(at), onError }).stop();
+    const first = runRound(() => startCredentialMaintenanceScheduler(delayed, { clock: () => new Date(at), onError }));
     try {
       await rolledBack.wait;
-      await startCredentialMaintenanceScheduler(source(false), {
-        clock: () => new Date(at + 6 * 60_000),
-        onError,
-      }).stop();
+      await runRound(() =>
+        startCredentialMaintenanceScheduler(source(false), {
+          clock: () => new Date(at + 6 * 60_000),
+          onError,
+        }),
+      );
       expect(events(credential)).toEqual([[id, 'INTERNAL_ERROR', 2]]);
       expect(log).toHaveBeenCalledTimes(1);
       log.mockClear();

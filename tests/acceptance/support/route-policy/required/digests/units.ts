@@ -1694,7 +1694,8 @@ export const DIGESTS: Digests = {
     syncHeadRows: '74ff9d71dd12',
   },
   'apps/api/src/modules/org-adjustment/judged-basis.ts': {
-    rejudgeBasis: 'a6c23de1fad9',
+    rejudgeScope: '1abdd318c08f',
+    rejudgeWrites: '1f2203ec818f',
   },
   'apps/api/src/modules/org-adjustment/org-items.ts': {
     addOrgItem: '95e0329e0b0d',
@@ -1738,7 +1739,7 @@ export const DIGESTS: Digests = {
     'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': 'efd71fd9aacd',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': 'f575fa6e55d6',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': '606137a09b87',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': '707a85e78f57',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': 'fbb4559adbd8',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
   },
@@ -3957,7 +3958,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/head-change.ts#dropRows': '6b745b78008a',
   'apps/api/src/modules/org-adjustment/head-change.ts#generate': '51a622d38bee',
   'apps/api/src/modules/org-adjustment/head-change.ts#syncHeadRows': '1a4bec8a03d2',
-  'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeBasis': '86d1e8a9924d',
+  'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeScope': '091d1d385d28',
+  'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeWrites': '5f6fd4bb20ed',
   'apps/api/src/modules/org-adjustment/org-items.ts#addOrgItem': '7531955a0992',
   'apps/api/src/modules/org-adjustment/org-items.ts#deleteOrgItem': 'bd05eb8a114e',
   'apps/api/src/modules/org-adjustment/org-items.ts#patchOrgItem': 'f176d49d8e05',
@@ -4004,7 +4006,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
     '645b694a7704',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
-    'b7b37202737f',
+    '2743c3038a52',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/void':
     'b17c3833a45e',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':

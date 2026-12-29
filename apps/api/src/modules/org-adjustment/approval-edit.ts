@@ -29,7 +29,13 @@ import {
   validateEstablishment,
   type EstablishmentRow,
 } from './establishment-items.js';
-import { judgePartTimeEdits, parsePartTimeEdits, PART_TIME_PREFIX, type PartTimeEdit } from './approval-part-time.js';
+import {
+  judgePartTimeEdits,
+  parsePartTimeEdits,
+  PART_TIME_PREFIX,
+  type EditRefs,
+  type PartTimeEdit,
+} from './approval-part-time.js';
 import { persistPartTime } from './part-time-items.js';
 import { trimmedForViewer } from './envelope.js';
 import { headRowsToReplace, replaceApprovalHeadRows } from './head-change.js';
@@ -289,6 +295,17 @@ async function judgeEstablishmentEdits(
   return edits;
 }
 
+function partTimeJudge(
+  tx: Tx,
+  ctx: ApprovalContext,
+  before: ItemWorld,
+  patches: ReturnType<typeof parsePartTimeEdits>,
+) {
+  const captured = new Map<string, EditRefs>();
+  return (candidate: ItemWorld, preview = false) =>
+    asRowMissing(() => judgePartTimeEdits(tx, ctx, before, candidate, patches, { preview, captured }), 'partTimeItems');
+}
+
 /**
  * 先按现值授权，再解析载荷、找行：范围外的审批人拿不到“行是否存在”的差别（F-339 ③）。
  * 改头时对改后值再判一次；所改行改前改后涉及的组织逐个在组织对象范围。之后按候选状态一次校验、一次写入。
@@ -307,8 +324,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const transferPatches = parseTransfers(fields);
   const next: AdjustmentView = head ? { ...view, ...head } : view;
   const world = await loadWorld(tx, ctx.tenantId, next);
-  const judge = (candidate: ItemWorld, preview = false) =>
-    asRowMissing(() => judgePartTimeEdits(tx, ctx, { ...world, view }, candidate, partTimes, preview), 'partTimeItems');
+  const judge = partTimeJudge(tx, ctx, { ...world, view }, partTimes);
   if (partTimes.size) {
     const plan = planPositionEdits(world, fields);
     // DEC-1520、DEC-1524：按原组织树查引用，不能让同批改挂把隐藏行变为可见。
@@ -548,7 +564,7 @@ export async function replayApproverEdit(
         if (!Array.isArray(records) || records.some((r) => !r || typeof r !== 'object')) throw partTimeNotFound();
         const saved = records.filter((r): r is PartTimeEdit => 'section' in r && r.section === 'partTime');
         const world = await loadWorld(tx, ctx.tenantId, view);
-        await judgePartTimeEdits(tx, ctx, world, world, partTimes, false, saved);
+        await judgePartTimeEdits(tx, ctx, world, world, partTimes, { saved });
       }
       await authorizeApprover(tx, ctx, view, fields);
       const patches = parseItems(fields);

@@ -840,11 +840,18 @@ export const ORG_ADJUSTMENT: RequiredTable = {
           unit: `${AUTH}#authorizeOrgFields`,
           anchor: 'await requireObjectWrite(bound.authorize, ctx, write);',
         },
-        call('POST', `${BASE}/:id/submit`, 'await rejudgeBasis(tx, deps, ctx, view, orgBasis);'),
+        call('POST', `${BASE}/:id/submit`, 'await rejudgeScope(tx, deps, ctx, view, orgBasis);'),
         unitAt(
           'apps/api/src/modules/org-adjustment/judged-basis.ts',
-          'rejudgeBasis',
+          'rejudgeScope',
           'await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, basis.anchors));',
+        ),
+        call('POST', `${BASE}/:id/submit`, 'await rejudgeWrites(tx, deps, ctx, orgBasis);'),
+        unitAt(
+          'apps/api/src/modules/org-adjustment/judged-basis.ts',
+          'rejudgeWrites',
+          'await requireObjectWrite(authorize, ctx, { objectCode: write.objectCode, ' +
+            'operation: write.operation, payload });',
         ),
       ],
     },
