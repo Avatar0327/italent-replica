@@ -77,7 +77,7 @@ it('AC-IMP-ONB V8 T-02/T-09 强制隔离，两个复合外键均拒绝跨租户�
   expect(await b.run(read)).toEqual([expect.objectContaining({ employee_id: b.employee })]);
 });
 
-it('AC-IMP-ONB V8 应用账号不可改删，属主物理删除员工时由映射外键拒绝', async () => {
+it('AC-IMP-ONB V8 应用账号不可改删，属主也不能物理删除有映射的员工', async () => {
   const { db } = database();
   const a = await fixture(db);
   await ready(db, a.tenantId);
@@ -89,7 +89,8 @@ it('AC-IMP-ONB V8 应用账号不可改删，属主物理删除员工时由映�
       await tx.execute(sql`RESET ROLE`);
       await tx.execute(sql`DELETE FROM employment_employees WHERE tenant_id=${a.tenantId} AND id=${a.employee}`);
     }),
-    '23503',
+    // 0013 的 BEFORE DELETE 语句触发器先于行级外键执行。V9 另核员工复合外键的删除动作。
+    '55000',
   );
   expect(await a.run(read)).toHaveLength(1);
 });
@@ -116,7 +117,11 @@ it('AC-IMP-ONB V9 同一迁移升级与全新库的列、约束、策略和授�
   expect(expected.policies.length).toBeGreaterThan(0);
   expect(expected.constraints).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ pg_get_constraintdef: expect.stringContaining('ON DELETE RESTRICT') }),
+      expect.objectContaining({
+        pg_get_constraintdef: expect.stringContaining(
+          'FOREIGN KEY (tenant_id, employee_id) REFERENCES employment_employees(tenant_id, id) ON DELETE RESTRICT',
+        ),
+      }),
     ]),
   );
   const old = await createTestDb({ migrateBefore: '_f645_employee_import_mappings' });
