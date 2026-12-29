@@ -27,19 +27,28 @@ import { authorizePartTime } from './part-time-access.js';
 import {
   applyPartTimeItem,
   loadPartTimes,
+  mergePartTime,
+  type PartTimePatch,
   partTimeAdd,
   partTimePatch,
   readPartTimeSource,
   type PartTimeApplied,
   type PartTimeRowChange,
 } from './part-time-items.js';
+import { checkPartTimePositions, type PositionScopes } from './part-time-positions.js';
 import { loadPositions } from './position-items.js';
 import { loadAdjustment, type AdjustmentView } from './service.js';
 
 const OBJECT = ORG_ADJUSTMENT_OBJECT_CODE;
 const BASE = '/api/tenant/org-adjustment/adjustments/:id/part-time-items';
 type Operation = PartTimeApplied['operation'];
-type Receipt = { adjustmentId: string; revision: number; change: PartTimeRowChange; basis: JudgedBasis };
+type Receipt = {
+  adjustmentId: string;
+  revision: number;
+  change: PartTimeRowChange;
+  basis: JudgedBasis;
+  positions?: PositionScopes;
+};
 
 export function registerPartTimeRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
   router.post(BASE, (c) => partTimeCommand(c, deps, 'add'));
@@ -119,11 +128,15 @@ async function partTimeCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, ope
 
   // 单头锁覆盖台账判定与写入。缺行须放行到台账，成功删除后同键重放仍能按旧回执复核。
   let view: AdjustmentView;
-  const requireTarget = async (tx: Tx) => {
+  const requireTarget = async (tx: Tx, first = false) => {
     if (!itemId) return;
     const row = (await loadPartTimes(tx, ctx.tenantId, id)).find((item) => item.id === itemId);
     if (!row) throw missing();
+    // 旧行的兼职按钮也可能先报 403，首次须先判合并后的直选职位。占键只查原行。
+    const after = first && operation === 'patch' ? mergePartTime(row, input as PartTimePatch) : null;
+    const positions = await checkPartTimePositions(tx, deps, ctx, view.effectiveDate, { before: row, after });
     await checkAccess(tx, deps, ctx, view, { before: row, after: operation === 'delete' ? null : row });
+    return positions;
   };
   const result = await runCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
@@ -139,9 +152,12 @@ async function partTimeCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, ope
           button: [OBJECT, ...HEAD_BUTTONS.update],
         });
       },
-      conflicted: requireTarget,
+      conflicted: async (tx) => {
+        await requireTarget(tx);
+      },
       replayed: async (tx, receipt) => {
-        const { change, basis } = receipt.body as Receipt;
+        const { change, basis, positions } = receipt.body as Receipt;
+        await checkPartTimePositions(tx, deps, ctx, view.effectiveDate, change, positions ?? []);
         await checkAccess(tx, deps, ctx, view, change);
         // DEC-1204：归一化会抹去草稿差异。部门已按组织范围复核，不能再按申请单对象判部门锚点。
         const authorize = authorizeInTransaction(deps.authorize, tx);
@@ -153,8 +169,8 @@ async function partTimeCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, ope
     },
     execute: async (tx, commandId) => {
       // DEC-1152：首次与占键共用行检查，先于 editable 的版本冲突。
-      await requireTarget(tx);
-      return applyPartTimeItem(tx, deps, { ...ctx, commandId }, { id, itemId, operation, input });
+      const positions = await requireTarget(tx, true);
+      return applyPartTimeItem(tx, deps, { ...ctx, commandId }, { id, itemId, operation, input }, positions);
     },
   });
   const { adjustmentId, revision: next, change } = result.body as Receipt;

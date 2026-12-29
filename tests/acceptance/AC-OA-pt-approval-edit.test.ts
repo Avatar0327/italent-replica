@@ -18,6 +18,7 @@ import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
 import { ALL, BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
 import { newOrg, rename, stop } from './AC-OA-items-support.js';
 import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
+import { seedPositionVersion } from './AC-OA-pt-position-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 
 const testDb = useTestDb();
@@ -65,6 +66,7 @@ async function setup(mode: 'edit' | 'approve' | 'limited' | 'private' = 'edit') 
   await w.inTenant((tx) =>
     tx.execute(sql`INSERT INTO job_position_objects(id,tenant_id) VALUES (${position},${w.tenant.id})`),
   );
+  await seedPositionVersion(w, position, w.a);
   const add = await w.added(id, { employeeId, operation: 1, departmentId: w.b });
   const move = await w.added(id, {
     employeeId,

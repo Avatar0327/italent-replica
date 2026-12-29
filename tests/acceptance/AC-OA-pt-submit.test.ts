@@ -12,6 +12,7 @@ import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
 import { ALL, BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
 import { rename } from './AC-OA-items-support.js';
 import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
+import { seedPositionVersion } from './AC-OA-pt-position-support.js';
 import { approvalFixture } from './AC-OA-read-support.js';
 import { insertPartTimeRecord } from './AC-PT-support.js';
 
@@ -213,6 +214,7 @@ it('DEC-1472 原值按结束与转移分列，空结束日保留，节点勾选�
     tx.execute(sql`INSERT INTO job_position_objects(id, tenant_id)
       VALUES (${positionId}, ${w.tenant.id}), (${targetPosition}, ${w.tenant.id})`),
   );
+  await seedPositionVersion(w, targetPosition, w.a);
   const record = await w.inTenant((tx) =>
     insertPartTimeRecord(tx, { tenantId: w.tenant.id, employeeId, departmentId: w.b, positionId, endDate }),
   );

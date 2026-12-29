@@ -26,6 +26,7 @@ import { BASELINE_CHANGED } from './item-check.js';
 import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision } from './items-store.js';
 import { assertPartTimeInRange, authorizePartTime } from './part-time-access.js';
+import { checkPartTimePositions, type PositionScopes } from './part-time-positions.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
@@ -335,6 +336,7 @@ export async function applyPartTimeItem(
   deps: TransferAuthorityDeps,
   ctx: WriteContext,
   applied: PartTimeApplied,
+  checkedPositions?: PositionScopes,
 ): Promise<CommandResult> {
   const { id, itemId, operation, input } = applied;
   const view = await editable(tx, ctx, id);
@@ -348,7 +350,9 @@ export async function applyPartTimeItem(
       : before
         ? mergePartTime(before, input as PartTimePatch)
         : addSide(input as PartTimeAdd);
-  const { basis, source } = await authorizePartTime(tx, deps, ctx, view, { before, after: draft });
+  const proposed = { before, after: draft };
+  const positions = checkedPositions ?? (await checkPartTimePositions(tx, deps, ctx, view.effectiveDate, proposed));
+  const { basis, source } = await authorizePartTime(tx, deps, ctx, view, proposed);
   const base = source?.base ? { ...source.base, source } : null;
   const after = !draft
     ? null
@@ -361,7 +365,8 @@ export async function applyPartTimeItem(
   if (after) assertPartTimeInRange(world, after, source?.departmentId ?? null);
   await persistPartTime(tx, ctx, view, change);
   const revision = await bumpRevision(tx, ctx, id);
-  return { status: operation === 'add' ? 201 : 200, body: { adjustmentId: id, revision, change, basis } };
+  const body = { adjustmentId: id, revision, change, basis, ...(positions.length && { positions }) };
+  return { status: operation === 'add' ? 201 : 200, body };
 }
 
 const addSide = (input: PartTimeAdd) => ({

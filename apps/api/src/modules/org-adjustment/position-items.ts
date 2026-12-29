@@ -129,6 +129,7 @@ export async function anchorOrg(
 }
 
 interface JobOrg {
+  readonly versionId: string;
   readonly orgId: string | null;
   readonly directParentId: string | null;
   readonly dottedParentId: string | null;
@@ -140,11 +141,22 @@ interface JobOrg {
  * 与职位详情同一口径（job/read-model.ts loadJobObject）：先取 date 时点最新版本，再判断是否失效；
  * 最新版已失效即视为不存在，不回退到更早仍覆盖 date 的旧版本（旧组织）（第 3 轮 P2-3）。
  */
-export async function jobOrgsAt(tx: Tx, tenantId: string, ids: readonly string[], date: string) {
-  const found = rowsOf<{ id: string; org_id: string | null; direct: string | null; dotted: string | null }>(
-    await tx.execute(sql`SELECT v.id, v.org_id, v.direct, v.dotted FROM (
+export async function jobOrgsAt(
+  tx: Tx,
+  tenantId: string,
+  ids: readonly string[],
+  date: string,
+): Promise<Map<string, JobOrg>> {
+  const found = rowsOf<{
+    id: string;
+    version_id: string;
+    org_id: string | null;
+    direct: string | null;
+    dotted: string | null;
+  }>(
+    await tx.execute(sql`SELECT v.id, v.org_id, v.direct, v.dotted, v.version_id FROM (
         SELECT DISTINCT ON (object_id) object_id AS id, org_id, direct_parent_id AS direct,
-          dotted_parent_id AS dotted, stop_date
+          dotted_parent_id AS dotted, stop_date, id AS version_id
         FROM job_position_versions
         WHERE tenant_id = ${tenantId} AND object_id = ANY(${`{${ids.join(',')}}`}::uuid[])
           AND start_date <= ${date}::date
@@ -152,7 +164,10 @@ export async function jobOrgsAt(tx: Tx, tenantId: string, ids: readonly string[]
       ) v WHERE v.stop_date >= ${date}::date`),
   );
   return new Map<string, JobOrg>(
-    found.map((row) => [row.id, { orgId: row.org_id, directParentId: row.direct, dottedParentId: row.dotted }]),
+    found.map((row) => [
+      row.id,
+      { versionId: row.version_id, orgId: row.org_id, directParentId: row.direct, dottedParentId: row.dotted },
+    ]),
   );
 }
 
@@ -191,11 +206,16 @@ async function positionOrganizationsOf(
     const current = currents.get(baseOf(side) ?? '');
     result.push([current?.orgId, original, target, ...parentOrgs].filter((id): id is string => !!id));
   }
-  return result;
+  return { lists: result, currents };
 }
 
-export async function positionOrganizations(tx: Tx, row: PositionRow, date: string, items?: readonly OrgItem[]) {
-  return (await positionOrganizationsOf(tx, row.tenantId, [{ row, items }], date))[0]!;
+export async function positionOrganizations(
+  tx: Tx,
+  row: PositionRow,
+  date: string,
+  items?: readonly OrgItem[],
+): Promise<string[]> {
+  return (await positionOrganizationsOf(tx, row.tenantId, [{ row, items }], date)).lists[0]!;
 }
 
 /** §6.3：新增的旧侧与删除的新侧为空，显式清空上级仍算一次字段写入。 */
@@ -225,18 +245,20 @@ async function positionAnchors(
   view: AdjustmentView,
   changes: readonly PositionChange[],
   items?: CandidateItems,
-): Promise<readonly (readonly string[])[] | undefined> {
+) {
   let reachable = true;
   const unreachable = (error: unknown) => {
     if (!(error instanceof AppError && error.code === 'NOT_FOUND')) throw error;
     reachable = false;
-    return [];
+    return { lists: [], currents: new Map<string, JobOrg>() };
   };
   const sides = changes.flatMap(({ before, after }, index) => [
     ...(before ? [{ row: before, items: items?.before, index }] : []),
     ...(after ? [{ row: after, items: items?.after, index }] : []),
   ]);
-  const lists = await positionOrganizationsOf(tx, ctx.tenantId, sides, view.effectiveDate).catch(unreachable);
+  const { lists, currents } = await positionOrganizationsOf(tx, ctx.tenantId, sides, view.effectiveDate).catch(
+    unreachable,
+  );
   const allowed = await anchorsReachable(tx, deps, ctx, view, POSITION, lists.flat());
   if (!allowed || !reachable) return undefined;
   const perRow = changes.map(() => new Set<string>());
@@ -244,7 +266,7 @@ async function positionAnchors(
     const row = perRow[sides[index]!.index]!;
     for (const orgId of anchors) row.add(orgId);
   });
-  return perRow.map((anchors) => [...anchors]);
+  return { anchors: perRow.map((anchors) => [...anchors]), currents };
 }
 
 /**
@@ -290,11 +312,20 @@ export async function authorizePosition(
   view: AdjustmentView,
   change: PositionChange,
   approval = false,
+  rebases?: PositionChange[],
 ): Promise<JudgedBasis> {
   const button = await positionButton(tx, deps, ctx, view, approval);
-  const anchors = await positionAnchors(tx, deps, ctx, view, [change]);
-  if (!anchors) throw positionMissing();
-  return authorizePositionWrites(tx, deps, ctx, view, change, button, anchors[0]!);
+  const judged = await positionAnchors(tx, deps, ctx, view, [change]);
+  if (!judged) throw positionMissing();
+  const basis = await authorizePositionWrites(tx, deps, ctx, view, change, button, judged.anchors[0]!);
+  // DEC-1534② 仅整单刷新收集判过范围的来源版本。新增行及当日无版本的行不写。
+  const row = change.after;
+  const source = row?.targetPositionId ?? row?.sourcePositionId;
+  if (rebases && row && source) {
+    const base = judged.currents.get(source);
+    if (base) rebases.push({ before: row, after: { ...row, baseVersionId: base.versionId } });
+  }
+  return basis;
 }
 
 /** 批量入口先统一归并缺行和越界，再判写权。写权检查及回执只消费这一批已判过的锚点。 */
@@ -306,13 +337,13 @@ export async function authorizePositionBatch(
   changes: readonly PositionChange[],
   options: { items: CandidateItems; approval?: boolean; missing?: boolean },
 ): Promise<JudgedBasis[] | undefined> {
-  const anchors = await positionAnchors(tx, deps, ctx, view, changes, options.items);
-  if (!anchors || options.missing) return undefined;
+  const judged = await positionAnchors(tx, deps, ctx, view, changes, options.items);
+  if (!judged || options.missing) return undefined;
   if (changes.length === 0) return [];
   const button = await positionButton(tx, deps, ctx, view, options.approval ?? false);
   const bases: JudgedBasis[] = [];
   for (const [index, change] of changes.entries()) {
-    bases.push(await authorizePositionWrites(tx, deps, ctx, view, change, button, anchors[index]!));
+    bases.push(await authorizePositionWrites(tx, deps, ctx, view, change, button, judged.anchors[index]!));
   }
   return bases;
 }
