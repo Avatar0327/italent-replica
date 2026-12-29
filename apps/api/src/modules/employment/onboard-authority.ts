@@ -14,10 +14,11 @@ import {
   authorizeInTransaction,
   editableModuleFields,
   resolveModuleScopeInTransaction,
+  scopeAppOf,
   scopeSql,
 } from '../permission/module-access.js';
 import { getPersonLink } from '../permission/scope-policy-service.js';
-import { personnelCreationScope } from '../permission/scope-resolver.js';
+import { identityAll, personnelCreationScope } from '../permission/scope-resolver.js';
 import { requirePerson } from '../personnel/access.js';
 import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT, permits } from './context.js';
 import { getEmployee } from './employees.js';
@@ -90,8 +91,12 @@ export function onboardAuthority(object: ObjectName) {
       async scopePredicate(target) {
         if (!('id' in target) || !isUuid(target.id)) return false;
         const { id, access } = target;
+        const { tenantId, userId, timezone } = ctx;
+        if (access === 'read') {
+          const visible = await ctx.authorize({ tenantId, userId, timezone, action: 'object.view', resource: code });
+          if (!visible) return false;
+        }
         const scope = access === 'read' ? read : write;
-        const { tenantId } = ctx;
         // 看全部也须由带租户条件的查询确认目标归属。档案用员工 ID，教育和入职用各自记录 ID。
         if (object === 'employee') return permits(() => getEmployee(tx, tenantId, id, asOf, scope));
         if (object === 'hire') {
@@ -111,18 +116,6 @@ export function onboardAuthority(object: ObjectName) {
   };
 }
 
-// §8.3：缺少显式“看全部”时提前拒绝。直接展开默认管理单元会为已绑定员工的提交人
-// 查任职时间线（managerIdentity）。这里仅筛掉不可能覆盖整租户的对象，放行仍由统一范围解析器决定。
-async function explicitScopes(tx: Tx, ctx: ImportReader) {
-  const result = await tx.execute(sql`SELECT DISTINCT d.target_code AS code
-    FROM permission_identity_scopes d
-    JOIN permission_grants g ON g.tenant_id=d.tenant_id AND g.profile_id=d.profile_id
-    JOIN permission_profile_apps a ON a.tenant_id=d.tenant_id AND a.profile_id=d.profile_id AND a.app_code=d.app_code
-    WHERE d.tenant_id=${ctx.tenantId} AND g.user_id=${ctx.userId} AND g.status='active'
-      AND d.app_code='TenantBase' AND d.target_kind IN ('app','entity') AND d.see_all`);
-  return new Set(rowsOf<{ code: string }>(result).map((row) => row.code));
-}
-
 // 新增和覆盖共用。先校验功能与按钮，再判四个键域，行字段权由写入前的授权点校验。
 export async function requireOnboardImportEntry(tx: Tx, ctx: ImportViewer): Promise<void> {
   const asOf = tenantLocalDate(ctx.clock(), ctx.timezone);
@@ -133,11 +126,13 @@ export async function requireOnboardImportEntry(tx: Tx, ctx: ImportViewer): Prom
   const authorize = authorizeInTransaction(ctx.authorize, tx, { managerActive });
   for (const object of objects) await requireFunction({ ...ctx, authorize }, object);
 
-  const granted = await explicitScopes(tx, ctx);
+  // DEC-1584③：四个对象各读一次“看全部”，避免撤权后再次展开默认管理单元而查询任职记录。
+  const { tenantId, userId } = ctx;
   const domains: boolean[] = [];
   for (const object of objects) {
-    const explicit = granted.has('') || granted.has(writes[object].code);
-    domains.push(explicit && (await scopes(tx, ctx, object, asOf)).keyDomainAll);
+    const objectCode = writes[object].code;
+    const appCode = scopeAppOf(objectCode);
+    domains.push(await identityAll(tx, { tenantId, userId, appCode, objectCode, asOf }));
   }
   if (!domains.every(Boolean)) {
     throw new AppError('FORBIDDEN', '请联系具备整租户人员范围的管理员代办', { reason: 'IMPORT_SCOPE_REQUIRED' });

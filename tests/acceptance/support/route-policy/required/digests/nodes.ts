@@ -8467,7 +8467,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/permission/scope-resolver.ts#SYSTEM_ADMIN_DICTIONARIES': ['259b156f4260', '0c304df3c6f0'],
   'apps/api/src/modules/permission/scope-resolver.ts#addBoundedIds': ['3c80ad8a8a3d', '93f24d87b1a3'],
   'apps/api/src/modules/permission/scope-resolver.ts#expandOrgIds': ['dbf59b5872a5', '8534f80b63f1'],
-  'apps/api/src/modules/permission/scope-resolver.ts#identityAll': ['f79edd9a5bdf', '1884959ed688'],
+  'apps/api/src/modules/permission/scope-resolver.ts#identityAll': ['c753d83edda2', '1884959ed688'],
   'apps/api/src/modules/permission/scope-resolver.ts#linkedPerson': ['126bdc7112ac', '1884959ed688'],
   'apps/api/src/modules/permission/scope-resolver.ts#managementRoots': ['225e59a58299', 'ea427d360a34'],
   'apps/api/src/modules/permission/scope-resolver.ts#personScopedObjects': ['8e4a846e8662', '82583603a31b'],
