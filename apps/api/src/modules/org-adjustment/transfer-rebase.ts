@@ -9,7 +9,13 @@ import { AppError } from '../../errors.js';
 import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { bumpRevision } from './items-store.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
-import { captureBaseline, type TransferGate, type TransferResult, type TransferWrite } from './transfer-items.js';
+import {
+  assertTransferPosition,
+  captureBaseline,
+  type TransferGate,
+  type TransferResult,
+  type TransferWrite,
+} from './transfer-items.js';
 import { auditTransfer, loadTransfers, updateTransfer, type TransferItem } from './transfer-items-store.js';
 
 /** 把这些行的基线刷到当前值。只给手写行用：生成行的内容是按生成当时的任职算的，刷基线不会重算（DEC-1040）。 */
@@ -19,11 +25,13 @@ export async function rebaseTransferRows(
   view: AdjustmentView,
   rows: readonly TransferItem[],
   gate: TransferGate,
+  mode: 'single' | 'all',
 ): Promise<TransferItem[]> {
   await gate.rejudge(tx, view, rows);
   const scope = { adjustmentId: view.id, subjectOrgId: view.approvalSubjectOrgId };
   const refreshed: TransferItem[] = [];
   for (const row of rows) {
+    if (mode === 'single') await assertTransferPosition(tx, row, view.effectiveDate);
     const base = await captureBaseline(tx, ctx.tenantId, row.employeeId, view.effectiveDate);
     const after: TransferItem = { ...row, baseRecordId: base.recordId, baseEmployeeRevision: base.revision };
     await updateTransfer(tx, after);
@@ -41,7 +49,7 @@ export async function rebaseTransferRows(
 export async function rebaseAllTransfers(tx: Tx, ctx: WriteContext, id: string, gate: TransferGate): Promise<void> {
   const view = await editable(tx, ctx, id);
   const rows = (await loadTransfers(tx, ctx.tenantId, id)).filter((row) => !row.generatedByItemId);
-  await rebaseTransferRows(tx, ctx, view, rows, gate);
+  await rebaseTransferRows(tx, ctx, view, rows, gate, 'all');
 }
 
 /** 路由 8（section = transfer）：单行刷新；隐藏行与不存在同一 404。 */
@@ -61,7 +69,7 @@ export async function rebaseTransferItem(
       reason: 'ORG_ADJUSTMENT_ITEM_GENERATED',
     });
   }
-  const items = await rebaseTransferRows(tx, ctx, view, [row], gate);
+  const items = await rebaseTransferRows(tx, ctx, view, [row], gate, 'single');
   const result: TransferResult = { adjustmentId: id, revision: await bumpRevision(tx, ctx, id), items };
   return { status: 200, result };
 }

@@ -92,6 +92,21 @@ const sequence =
     pages.shift() ?? [];
 const options = () => ({ monitor, onError });
 
+// 平台计数跨用例共享，不能从上一例已写入的槽之前重新起算。
+let lastRound = 0;
+function distinctRounds() {
+  lastRound = Math.max(lastRound, Date.now());
+  return (start: () => { stop(): Promise<void> }) => {
+    // JobRound 在 start 首轮同步取槽。同槽失败优先（DEC-1310），只在启动时为不同轮各推进 1ms。
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(++lastRound);
+    try {
+      return start().stop();
+    } finally {
+      clock.mockRestore();
+    }
+  };
+}
+
 it('A1/A4 合同只清本轮完整租户，截断、后续租户保留计数，失败保留原汇总回调', async () => {
   const job = 'contracts';
   const run = (query: () => unknown) =>
@@ -129,11 +144,12 @@ it('A1/A2/A3/A6 电子签两类扫描失败只计一次，保留逐类回调、�
   const original = onError.mock.calls.map(([err]) => err.message);
   onError.mockClear();
   await monitor.failure(job, b, fault);
-  for (let i = 0; i < 4; i++) await startESignScheduler(scan(), options()).stop();
+  const run = distinctRounds();
+  for (let i = 0; i < 4; i++) await run(() => startESignScheduler(scan(), options()));
   expect(onError.mock.calls.map(([err]) => err.message)).toEqual(Array(4).fill(original).flat());
   expect(seen(job, 'alert')).toEqual([[a, 'CONFLICT', 3]]);
-  await startESignScheduler(fixture(sequence([tenant(a)])), options()).stop();
-  await startESignScheduler(scan(), options()).stop();
+  await run(() => startESignScheduler(fixture(sequence([tenant(a)])), options()));
+  await run(() => startESignScheduler(scan(), options()));
   await monitor.failure(job, b, fault);
   expect(seen(job).map((r) => r[2])).toEqual([1, 1, 2, 3, 4, 5, 2]);
 });
@@ -218,16 +234,19 @@ it('A1/A4 附件失败不被清零，500 个候选即使全被锁跳过也不清
 
 it('A2 整轮抛错归平台，第四次不重复告警，成功清零，原附件回调仍脱敏', async () => {
   const job = 'attachments.cleanup';
+  const run = distinctRounds();
   const fail = () =>
-    startAttachmentCleanupScheduler(
-      fixture(() => {
-        throw fault;
-      }),
-      options(),
-    ).stop();
+    run(() =>
+      startAttachmentCleanupScheduler(
+        fixture(() => {
+          throw fault;
+        }),
+        options(),
+      ),
+    );
   for (let i = 0; i < 4; i++) await fail();
   expect(seen(job, 'alert')).toEqual([[null, 'CONFLICT', 3]]);
-  await startAttachmentCleanupScheduler(fixture(sequence([])), options()).stop();
+  await run(() => startAttachmentCleanupScheduler(fixture(sequence([])), options()));
   await fail();
   expect(seen(job).map((r) => r[2])).toEqual([1, 2, 3, 4, 1]);
   expect(onError.mock.calls).toEqual(Array(5).fill([new Error('附件清理运行失败：app_error: 业务校验未通过')]));
@@ -269,12 +288,13 @@ it('A1/A4 继任恢复吞下的批次异常计一次，退避跳过不清零，�
   const batch = { id: sample, status: 'waiting', autoRetryCount: 0, revision: 1 };
   const consume = vi.spyOn(sync, 'consumeRun').mockRejectedValue(fault);
   const save = vi.spyOn(sync, 'save').mockResolvedValue(batch as never);
+  const nextRound = distinctRounds();
   const run = async (retry: boolean) => {
     const page = sequence([retry ? { ...batch, nextRetryAt: new Date(Date.now() + 600000) } : batch], []);
     const where = () => Object.assign([tenant(a)], { orderBy: () => ({ limit: page }), for: () => [batch] });
     const db = fixture(sequence([tenant(a)], []), where);
     registerSuccessionSync(db, (deps) => ({ ...deps, port: { loadRun: async () => ({}) } }) as never);
-    await startSuccessionScheduler(db, { ...options(), jobs }).stop();
+    await nextRound(() => startSuccessionScheduler(db, { ...options(), jobs }));
   };
   await run(false);
   await run(true);
@@ -311,7 +331,8 @@ it('AC-DEP-jia5a4a A4 继任计算空轮只清平台，连续 blocked 累计到�
   const tenantId = w.tenant.id;
   const job = 'succession.org_health';
   const jobs = SUCCESSION_JOBS.filter((j) => j.kind === 'org_health');
-  const tick = () => startSuccessionScheduler(w.db, { jobs, clock: () => SC_NOW, onError }).stop();
+  const nextRound = distinctRounds();
+  const tick = () => nextRound(() => startSuccessionScheduler(w.db, { jobs, clock: () => SC_NOW, onError }));
   const advance = async () => {
     const id = await w.asTenant((tx) =>
       worker.enqueueCalcRun(
@@ -383,11 +404,14 @@ it('AC-DEP-jia5a4a A4 附件未满额但文件行被锁或无候选时均保留�
 it('AC-DEP-jia5a4a R1 电子签失败间隔空轮仍在第三次告警，实际执行 skipped 才复位', async () => {
   const job = 'esign';
   const command = vi.spyOn(commands, 'runCommand').mockRejectedValue(fault);
+  const nextRound = distinctRounds();
   const tick = (items: unknown[]) =>
-    startESignScheduler(
-      fixture(sequence([tenant(a)], items, []), () => ({ for: () => [] })),
-      options(),
-    ).stop();
+    nextRound(() =>
+      startESignScheduler(
+        fixture(sequence([tenant(a)], items, []), () => ({ for: () => [] })),
+        options(),
+      ),
+    );
   await tick([item]);
   await tick([]);
   await tick([item]);
@@ -659,8 +683,7 @@ function delayedESign(platform: boolean, delayed: 'success' | 'failure') {
   const owner = platform ? null : a;
   const entered = barrier();
   const resume = barrier();
-  let now = Date.now();
-  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const nextRound = distinctRounds();
   vi.spyOn(commands, 'runCommand').mockImplementation((db, _, cmd) => db.transaction((tx) => cmd.execute(tx, cmd.id!)));
   const read = async () => {
     if (owner !== null) return count(owner, 'esign');
@@ -670,7 +693,6 @@ function delayedESign(platform: boolean, delayed: 'success' | 'failure') {
     return row?.count;
   };
   const tick = (fail: boolean, reporter = monitor) => {
-    now++;
     const page = platform ? sequence([]) : sequence([tenant(a)], [item], []);
     let query = 0;
     const db = fixture(
@@ -680,7 +702,7 @@ function delayedESign(platform: boolean, delayed: 'success' | 'failure') {
       },
       () => ({ for: () => [] }),
     );
-    return startESignScheduler(db, { monitor: reporter, onError }).stop();
+    return nextRound(() => startESignScheduler(db, { monitor: reporter, onError }));
   };
   const interleave = async () => {
     const slow = createJobFailureMonitor(testDb().db);

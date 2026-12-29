@@ -128,6 +128,7 @@ describe('AC-CI-P4 完整 CI 的 F-039 证据门禁', () => {
       MODE: 'full',
       CHANGES_RESULT: 'success',
       LIGHT_RESULT: 'success',
+      EVIDENCE_RESULT: 'success',
       SHARDS_RESULT: 'success',
       APP_ROLE_SHARDS_RESULT: 'success',
       RACE_RESULT: 'success',
@@ -160,6 +161,7 @@ describe('AC-CI-F330 labeled 触发与隔离', () => {
     for (const id of [
       'changes',
       'light',
+      'light-evidence',
       'check-shards',
       'test-pg-shards',
       'test-pg-app-role-shards',
@@ -168,7 +170,14 @@ describe('AC-CI-F330 labeled 触发与隔离', () => {
       expect(render(scalar(job(id), 'name', 4), ignored)).not.toBe(render(scalar(job(id), 'name', 4)));
     }
     // 其余 job 依赖 changes 的成功，不能带 always() 绕过已跳过的分类 job。
-    for (const id of ['light', 'check-shards', 'test-pg-shards', 'test-pg-app-role-shards', 'test-pg-race']) {
+    for (const id of [
+      'light',
+      'light-evidence',
+      'check-shards',
+      'test-pg-shards',
+      'test-pg-app-role-shards',
+      'test-pg-race',
+    ]) {
       expect(scalar(job(id), 'needs', 4)).toBe('changes');
       expect(scalar(job(id), 'if', 4)).not.toMatch(/always\(|!cancelled\(/);
     }
@@ -204,6 +213,7 @@ describe('AC-CI-F330 labeled 触发与隔离', () => {
         CHANGES_RESULT: 'success',
         MODE: 'full',
         LIGHT_RESULT: 'success',
+        EVIDENCE_RESULT: 'success',
         SHARDS_RESULT: 'success',
         APP_ROLE_SHARDS_RESULT: 'success',
         RACE_RESULT: 'success',
@@ -211,8 +221,8 @@ describe('AC-CI-F330 labeled 触发与隔离', () => {
       expect(aggregate(id, env)).toBe(0);
       const keys =
         id === 'check'
-          ? ['CHANGES_RESULT', 'LIGHT_RESULT', 'SHARDS_RESULT']
-          : ['CHANGES_RESULT', 'SHARDS_RESULT', 'APP_ROLE_SHARDS_RESULT', 'RACE_RESULT'];
+          ? ['CHANGES_RESULT', 'LIGHT_RESULT', 'EVIDENCE_RESULT', 'SHARDS_RESULT']
+          : ['CHANGES_RESULT', 'EVIDENCE_RESULT', 'SHARDS_RESULT', 'APP_ROLE_SHARDS_RESULT', 'RACE_RESULT'];
       for (const key of keys)
         for (const result of ['failure', 'cancelled', 'skipped']) {
           expect(aggregate(id, { ...env, [key]: result })).not.toBe(0);
@@ -227,6 +237,7 @@ describe('AC-CI-F330 labeled 触发与隔离', () => {
         CHANGES_RESULT: 'success',
         MODE: mode,
         LIGHT_RESULT: mode === 'docs' ? 'skipped' : 'success',
+        EVIDENCE_RESULT: mode === 'docs' ? 'skipped' : 'success',
         SHARDS_RESULT: 'skipped',
         APP_ROLE_SHARDS_RESULT: 'skipped',
         RACE_RESULT: 'skipped',
@@ -236,5 +247,83 @@ describe('AC-CI-F330 labeled 触发与隔离', () => {
         expect(aggregate(id, { ...env, SHARDS_RESULT: 'failure' })).not.toBe(0);
       }
     }
+  });
+});
+
+describe('AC-CI-F792 证据快检独立作业（DEC-1567）', () => {
+  for (const id of ['check', 'test-pg']) {
+    it(`E1 ${id} 依赖快检并传入其结果`, () => {
+      const body = job(id);
+      expect(scalar(body, 'needs', 4).slice(1, -1).split(/,\s*/)).toContain('light-evidence');
+      expect(scalar(body, 'EVIDENCE_RESULT', 10)).toBe('${{ needs.light-evidence.result }}');
+    });
+
+    it.each(['docs', 'light', 'full', 'reuse'])(`E1 ${id} 在 %s 只接受对应的快检结果`, (mode) => {
+      const expected = mode === 'docs' ? 'skipped' : 'success';
+      const shards = mode === 'full' ? 'success' : 'skipped';
+      const env = {
+        MODE: mode,
+        CHANGES_RESULT: 'success',
+        LIGHT_RESULT: expected,
+        AUDIT_RESULT: expected,
+        SHARDS_RESULT: shards,
+        APP_ROLE_SHARDS_RESULT: shards,
+        RACE_RESULT: shards,
+      };
+      for (const result of ['success', 'skipped', 'failure', 'cancelled', '']) {
+        expect(aggregate(id, { ...env, EVIDENCE_RESULT: result }), `快检结果 "${result}"`).toBe(
+          result === expected ? 0 : 1,
+        );
+      }
+    });
+  }
+
+  it('E2 light 时限为 15 分钟', () => {
+    expect(scalar(job('light'), 'timeout-minutes', 4)).toBe('15');
+  });
+
+  it('E2 快检固定 Node 24，名称隔离无关标签，启动条件与 light 相同，时限 10 分钟', () => {
+    const body = job('light-evidence');
+    const name = scalar(body, 'name', 4);
+    expect(render(name)).toBe('light checks (F090b evidence, Node 24)');
+    expect(render(name, context('labeled', 'reviewed', ''))).toBe('忽略无关标签 / ' + render(name));
+    expect(scalar(body, 'needs', 4)).toBe('changes');
+    expect(scalar(body, 'if', 4)).toBe(scalar(job('light'), 'if', 4));
+    expect(scalar(body, 'timeout-minutes', 4)).toBe('10');
+    expect(scalar(body, 'runs-on', 4)).toBe('ubuntu-24.04');
+    expect(body).not.toMatch(/^ +matrix:/m);
+    expect(scalar(body, 'node-version', 10)).toBe('24');
+    expect(scalar(body, 'cache', 10)).toBe('pnpm');
+  });
+
+  it('E3 仅 light 且 evidence_check=true 执行全部五步', () => {
+    const steps = job('light-evidence')
+      .split(/^ {6}- /m)
+      .slice(1);
+    expect(steps.map((step) => step.split(/\n| #/)[0])).toEqual([
+      'uses: actions/checkout@v4',
+      'uses: pnpm/action-setup@v4',
+      'uses: actions/setup-node@v4',
+      'run: pnpm install --frozen-lockfile',
+      'name: F090b 证据快检（F-573）',
+    ]);
+    for (const step of steps) {
+      const condition = scalar(step, 'if', 8);
+      expect(condition).toBe("needs.changes.outputs.mode == 'light' && needs.changes.outputs.evidence_check == 'true'");
+      for (const mode of ['light', 'full', 'reuse']) {
+        for (const flag of ['true', 'false']) {
+          const ctx = context('synchronize', '', mode);
+          Object.assign(ctx.needs.changes.outputs, { evidence_check: flag });
+          expect(evaluate(condition, ctx)).toBe(mode === 'light' && flag === 'true');
+        }
+      }
+    }
+    expect(scalar(steps[4]!, 'GENERATED_STRICT', 10)).toBe('${{ needs.changes.outputs.generated_strict }}');
+  });
+
+  it('E5 队首 full 仍启动快检作业，只有 docs 跳过作业', () => {
+    expect(enabled('light-evidence', context('labeled', 'queue-head', 'full'))).toBe(true);
+    expect(enabled('light-evidence', context('synchronize', '', 'light'))).toBe(true);
+    expect(enabled('light-evidence', context('synchronize', '', 'docs'))).toBe(false);
   });
 });

@@ -9,7 +9,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { AuditSource } from '@italent/db';
+import type { AuditSource, PlatformFailureScope } from '@italent/db';
 import type { MiddlewareHandler } from 'hono';
 
 export interface AuditRequest {
@@ -21,7 +21,14 @@ export interface AuditRequest {
   /** 与业务写入同一个时钟（测试注入），失败命令审计的事件时间与业务时间口径一致。 */
   readonly clock: () => Date;
   /** 同一请求只记一次失败命令审计：执行器记过后，入口兜底（capture.ts）不再重复记录。 */
-  readonly state: { failureRecorded: boolean; usedDerivedCommand?: true; failureAuditExempt?: true };
+  readonly state: {
+    failureRecorded: boolean;
+    usedDerivedCommand?: true;
+    failureAuditExempt?: true;
+    /** F-783b：HTTP 入口共享同一计数，隔离多事务总回执和独立投影。 */
+    commands?: PlatformFailureScope;
+    tenantDeadlock?: unknown;
+  };
   /** 外层对异常的映射，失败审计据此记实际响应状态（见 mapErrors）。 */
   readonly mapError?: ErrorMapper;
 }
@@ -96,7 +103,7 @@ export function auditRequestContext(clock: () => Date): MiddlewareHandler {
         ip(socket?.remoteAddress),
       traceId,
     };
-    const state = { failureRecorded: false };
+    const state = { failureRecorded: false, commands: { recorded: false } };
     const commandId = c.req.header('idempotency-key');
     const path = c.req.path;
     const mapError = [...pathMappers].find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`))?.[1];
