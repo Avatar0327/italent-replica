@@ -7,13 +7,11 @@
  *   json 的数组 / 域 / 复合类型，以及 jsonb 的数组 / 域一律失败关闭；
  * - 并发 DDL（仅真 PG）：导出期间别的会话给租户表加带默认值的原生 json 列，提交后导出同样拒绝。
  */
-import { openRestoredTenant, restoreTenant } from '@italent/api';
 import {
   BackupIntegrityError,
   createPgDb,
   type Db,
   exportTenantBackup,
-  importTenantBackup,
   sql,
   type TenantBackup,
   withPlatform,
@@ -23,6 +21,7 @@ import { createTestDb, testDbMode, useTestDb } from '@italent/testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newUser, provisioned, type ProvisionResult, seedOperator } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
+import { openRestoredTenant, restoreTenant, importTenantBackup } from './support/tenant-restore.js';
 
 const testDb = useTestDb();
 
