@@ -37,6 +37,7 @@ export interface TransferOptions {
   access(name: string): FormField['access'];
   allowed: boolean;
   showLocal: boolean;
+  showName: boolean;
   path: string | null;
   revision: number;
   table(editButton?: (item: OrgItem) => React.ReactNode): React.ReactNode;
@@ -44,7 +45,7 @@ export interface TransferOptions {
 type Sources = { date: string; nodes: PreviewNode[]; catalog?: TransferCatalog; jobs: OrgItem[] };
 type ControlProps = Sources & {
   base?: Values;
-  current?: string;
+  current?: { value: unknown; label: string };
   name: string;
   label: string;
   value?: string;
@@ -90,7 +91,7 @@ function Control({ name, label, date, nodes, catalog, jobs, value, disabled, onC
   });
   const props = { value, disabled, onChange: change };
   // 当前值复用名称投影，不补进可选范围。
-  const fallback = value && value === base?.[name] ? current : undefined;
+  const fallback = value && value === current?.value ? current?.label : undefined;
   if (name === 'departmentId') {
     const choices = nodes.map((n) => (fallback && n.key === value ? { ...n, name: fallback } : n));
     const departmentProps = { ...props, label, nodes: choices, fallback };
@@ -200,7 +201,7 @@ export function useTransferFields(
         },
       }));
     }
-    const display = base && <ReadonlyValue name={name} label={view.display[name]} />;
+    const display = base && <ReadonlyValue name={name} label={view.display[name]?.label} />;
     fields.push({ name, label, access, control, rules, requiredMark: required, display });
   }
   const body = (values: Values) => transferBody(values, nodes, catalog.data!, base);
@@ -236,13 +237,13 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
         changes.push({ field, before: base[field], latest: undefined, mine: state.values[field] });
     }
   }
-  const original = state?.status === 'unknown' && state.latest;
+  const original = state?.latest && state.status !== 'conflict' && state.status !== 'idle';
   const hidden = pageText.hiddenReference;
-  const display: Record<string, string> = {};
+  const display: Record<string, ControlProps['current']> = {};
   function useLabels(field: string) {
     const access = config?.access(field);
     const diff = changes?.find((d) => d.field === field);
-    const visible = access?.visible && base;
+    const visible = access?.visible && base && (field !== 'positionItemId' || config?.showName);
     const localOnly = field === 'positionItemId' && !config?.showLocal;
     const readonly = field === 'employeeId' || !access?.editable || localOnly;
     function useName(value: unknown, asOf = date) {
@@ -269,7 +270,7 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
     const lookup = readonly || (!jobReferences[field] && !people.includes(field));
     const latest = useName(lookup || original || diff ? current?.[field] : undefined, latestDate);
     const before = useName(original && lookup ? base?.[field] : diff?.before);
-    display[field] = original ? before : latest;
+    display[field] = original ? { value: base?.[field], label: before } : { value: current?.[field], label: latest };
     return { field, latest, before, mine: useName(diff?.mine) };
   }
   const labels = [
