@@ -8,7 +8,7 @@ import { updateJobObject } from '../../apps/api/src/modules/job/write-service.js
 import { deactivationWorld } from './AC-OA-33-support.js';
 import { ALL, BASE, bodyOf, expectError, only } from './AC-OA-head-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
-import { settledOrBlocked, withHeldLock } from './support/pg-interleave.js';
+import { withHeldLock } from './support/pg-interleave.js';
 
 const testDb = useTestDb();
 
@@ -56,11 +56,40 @@ it.skipIf(testDbMode() !== 'pg')('AC-OA-26 快照读甲、正式判乙、写前�
     });
   let judged = '';
   let moved = '';
+  let headPid: number;
+  let rowPid: number;
+  let requestPid: number | undefined;
+  // 两次都跟踪同一个请求会话，避免把尚未退出的单头等待误认成明细等待。
+  const blockedBy = async (request: Promise<Response>, holder: number) => {
+    let settled = false;
+    void request.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    const deadline = Date.now() + 10_000;
+    while (!settled && Date.now() < deadline) {
+      const [waiter] = resultRows<{ pid: number }>(
+        await w.db.execute(sql`SELECT pid FROM pg_stat_activity
+          WHERE datname=current_database() AND usename=current_user AND wait_event_type='Lock'
+            AND ${holder}::int = ANY(pg_blocking_pids(pid))`),
+      );
+      if (waiter && (requestPid === undefined || waiter.pid === requestPid)) {
+        requestPid = waiter.pid;
+        return 'blocked';
+      }
+    }
+    if (settled) return 'settled';
+    throw new Error(`等待请求被会话 ${holder} 阻塞超时`);
+  };
   // 单头锁阻塞正式事务，第一行的更新锁再阻塞整单落笔。第二行是被测行，两个外部提交均早于它的写入。
   const res = await withHeldLock(
     {
       run: w.inTenant,
-      take: (tx) => tx.execute(sql`SELECT id FROM org_adjustment_position_items WHERE id=${first} FOR UPDATE`),
+      take: async (tx) => {
+        const locked = await tx.execute(sql`SELECT pg_backend_pid() AS pid
+          FROM org_adjustment_position_items WHERE id=${first} FOR UPDATE`);
+        rowPid = resultRows<{ pid: number }>(locked)[0]!.pid;
+      },
       afterRelease: async (tx) => {
         moved = (await advance(tx, 2, w.b)).versionId;
       },
@@ -70,17 +99,21 @@ it.skipIf(testDbMode() !== 'pg')('AC-OA-26 快照读甲、正式判乙、写前�
       await withHeldLock(
         {
           run: w.inTenant,
-          take: (tx) => tx.execute(sql`SELECT id FROM org_adjustments WHERE id=${w.id} FOR UPDATE`),
+          take: async (tx) => {
+            const locked = await tx.execute(sql`SELECT pg_backend_pid() AS pid FROM org_adjustments
+              WHERE id=${w.id} FOR UPDATE`);
+            headPid = resultRows<{ pid: number }>(locked)[0]!.pid;
+          },
           afterRelease: async (tx) => {
             judged = (await advance(tx, 1, w.a)).versionId;
           },
         },
         async () => {
           request = rows.track(w.rebase(revision));
-          expect(await settledOrBlocked(w.db, request, 1)).toBe('blocked');
+          expect(await blockedBy(request, headPid)).toBe('blocked');
         },
       );
-      expect(await settledOrBlocked(w.db, request, 1)).toBe('blocked');
+      expect(await blockedBy(request, rowPid)).toBe('blocked');
       await rows.release();
       return request;
     },
