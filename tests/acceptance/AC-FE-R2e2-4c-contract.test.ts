@@ -282,7 +282,7 @@ it('S4 手工行单行刷新从真实按钮发空体，读回任职最新基线�
   });
   try {
     await act(async () => root.render(h(SessionProvider, { session }, h(EditorActions, props))));
-    const button = [...host.querySelectorAll('button')].find((el) => el.textContent === '单行刷新基线');
+    const button = Array.from(host.querySelectorAll('button')).find((el) => el.textContent === '单行刷新基线');
     expect(button?.disabled).toBe(false);
     await act(async () => {
       button!.click();
