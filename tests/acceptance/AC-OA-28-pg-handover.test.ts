@@ -4,7 +4,7 @@
  * 场景：首节点负责人单签（首节点有空席会拒绝提交，DEC-054）；第二节点会签（主体组织 HRBP 为空 → 外部异常管理员 U
  * 占一席；负责人一席），负责人先后同意首节点与本席后剩 U 的待办；
  * 由非发起人把 U 交接给负责人 → 合席 → 本节点办结 → 单据“审批通过 + 未执行”。同时入职一名员工，按 U 的邮箱绑定账号。
- * 锁序：交接先按 lockMany 锁申请单，再登记替代人（U 成员行 KEY SHARE），再锁实例。只在设了 TEST_DATABASE_URL 时运行。
+ * 交接先按 lockMany 锁申请单，登记替代人后再锁实例。交接持有的成员行 KEY SHARE 与入职绑定的 NO KEY UPDATE 相容，入职不等交接。只在设了 TEST_DATABASE_URL 时运行。
  */
 import { randomUUID } from 'node:crypto';
 import { createUser, grantMembership, sql, withTenant } from '@italent/db';
@@ -130,7 +130,7 @@ describe.runIf(realPostgres)('AC-OA-28-pg 组织调整审批事务 × 入职绑�
     await expectSerialOutcome(f, await handed, await hired);
   });
 
-  it('交接持着成员行等实例锁时，入职绑定排在后面；放行后合席推进不申请组织锁，两边都完成', async () => {
+  it('交接持有成员行锁等实例锁时，入职绑定不被挡住并先办完，放行后交接合席推进不申请组织锁', async () => {
     const f = await scene('oa28-instance-first');
     let handed: Promise<Response> = Promise.resolve(new Response());
     let hired: Promise<Response> = Promise.resolve(new Response());
@@ -140,7 +140,7 @@ describe.runIf(realPostgres)('AC-OA-28-pg 组织调整审批事务 × 入职绑�
       handed = f.handover();
       await waitForBlocked(f.w.db, 1);
       hired = f.hireWithSource();
-      await waitForBlocked(f.w.db, 2);
+      expect(await settledOrBlocked(f.w.db, hired, 2)).toBe('settled');
     });
     await expectSerialOutcome(f, await handed, await hired);
   });

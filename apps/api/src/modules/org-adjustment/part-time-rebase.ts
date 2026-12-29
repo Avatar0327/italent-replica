@@ -9,7 +9,14 @@ import { ADJUSTMENT_NOT_FOUND, authorizeItem } from './access.js';
 import { assertPartTimesVisible, completeRefs, ROW_NOT_FOUND, type PartTimeRefs } from './hidden-rows.js';
 import type { JudgedBasis } from './judged-basis.js';
 import { authorizePartTime, authorizeSide, completePartTimeSide } from './part-time-access.js';
-import { loadPartTimes, partTimeSources, persistPartTime, sourceIds, type PartTimeItem } from './part-time-items.js';
+import {
+  loadPartTimes,
+  partTimeOriginals,
+  partTimeSources,
+  persistPartTime,
+  sourceIds,
+  type PartTimeItem,
+} from './part-time-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
@@ -22,6 +29,7 @@ interface Entry {
   basis: JudgedBasis;
   buttons: string[];
   revision: number | null;
+  originals: ReturnType<typeof partTimeOriginals>;
 }
 export interface PartTimeReceipt extends Head {
   count: number;
@@ -89,6 +97,7 @@ export async function authorizePartTimeRows(
         basis,
         buttons,
         revision: source?.base?.revision ?? null,
+        originals: partTimeOriginals(source),
       });
     }
   } catch (error) {
@@ -120,8 +129,8 @@ function receipt(ctx: TenantContext, { id, saved }: Replay, itemId?: string) {
 
 export async function rebasePartTimes(tx: Tx, ctx: WriteContext, view: AdjustmentView, rows: Entry[], single = false) {
   const entries = single ? rows : rows.filter(({ row }) => row.operation !== 1);
-  for (const { row, revision } of entries) {
-    const after = { ...row, baseRecordRevision: revision };
+  for (const { row, revision, originals } of entries) {
+    const after = { ...row, baseRecordRevision: revision, ...originals };
     await persistPartTime(tx, ctx, view, { before: row, after }, true);
   }
 }

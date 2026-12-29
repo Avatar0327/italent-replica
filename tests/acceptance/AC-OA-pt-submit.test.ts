@@ -257,7 +257,7 @@ it('DEC-1472 原值按结束与转移分列，空结束日保留，节点勾选�
   await w.inTenant((tx) =>
     tx.execute(sql`UPDATE employment_business_objects SET revision=revision+1 WHERE id=${record}`),
   );
-  expect((await snapshot(w, id)).originals).toEqual({ [field]: [dates[0]] });
+  expect((await snapshot(w, id)).originals).toEqual(snap.originals);
 });
 
 it('DEC-1472 没有兼职的单据保持原快照字节及键序', async () => {

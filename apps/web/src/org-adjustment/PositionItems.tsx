@@ -194,14 +194,14 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items>; tran
   const { form, save, notice } = useOrgCreate(row, refresh, preview, dateVisible);
   const [kind, setKind] = useState(0);
   const [item, setItem] = useState<OrgItem>();
-  const base = item && (form.state?.baseline ?? itemValues(item, 'position'));
+  const base = item && (form.state?.baseline ?? itemValues(item, section));
   const nodes = choices(roots);
   const orgs = nodes.flatMap((n) => (n.itemId && !n.orgId ? [{ id: n.itemId, name: n.name }] : []));
   const date = peopleDate(row, form);
-  const position = usePositionFields(kind, field, date, nodes, base, form.state);
-  const create = useTransferFields(transfer, kind ? date : '', nodes);
+  const position = usePositionFields(kind, field, date, nodes, transfer ? undefined : base, form.state);
+  const create = useTransferFields(transfer, kind ? date : '', nodes, base, form.state);
   const fields = create?.fields ?? position.fields;
-  const state = transfer ? form.state : position.state;
+  const state = transfer ? create?.state : position.state;
   const dates = dateField(form, dateVisible);
   const positionDenied =
     !positionAllowed(kind) ||
@@ -217,10 +217,14 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items>; tran
     setKind(type);
   };
   function editButton(target: OrgItem) {
-    const type = target.adjustType;
+    const type = transfer ? 1 : target.adjustType;
     if (type !== 1 && type !== 2 && type !== 4) return null;
     return (
-      <Button disabled={form.locked || preview.loading} onClick={() => open(type, target)}>
+      <Button
+        aria-label={transfer ? pageText.edit : undefined}
+        disabled={form.locked || preview.loading}
+        onClick={() => open(type, target)}
+      >
         {text.editItem}
       </Button>
     );
@@ -255,7 +259,7 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items>; tran
         }}
       />
       {!kind && <ItemStatus form={form} notice={notice} dates={dates} />}
-      {transfer?.table ?? (
+      {transfer?.table(editButton) ?? (
         <PositionTable date={date} remote={remote} orgs={{ items: orgs }} editor={props} editButton={editButton} />
       )}
     </section>

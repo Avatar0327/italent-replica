@@ -13,7 +13,7 @@ import { EMPTY_SCOPE, type ModuleScope, type ScopeQuery, type ScopeTerm } from '
 const MAX_SCOPE_IDS = 20_000;
 const MAX_SCOPE_RULES = 20;
 
-async function identityAll(tx: Tx, q: ScopeQuery): Promise<boolean> {
+export async function identityAll(tx: Tx, q: ScopeQuery): Promise<boolean> {
   const rows = scopeRows(
     await tx.execute(sql`
     SELECT 1 FROM permission_identity_scopes d
