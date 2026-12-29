@@ -3,19 +3,12 @@
  * json（非 jsonb）单元格的数值原文经 to_jsonb / jsonb 写入会被改写（7.1200e+003 → 7120.0），写后回读也看不出，
  * 所以导出与导入都拒绝，固定错误码 NATIVE_JSON_UNSUPPORTED，指出 表.列名，不写任何数据。当前迁移库的 JSON 列全是 jsonb。
  */
-import {
-  BackupIntegrityError,
-  type Db,
-  exportTenantBackup,
-  importTenantBackup,
-  sql,
-  tenants,
-  withPlatform,
-} from '@italent/db';
+import { BackupIntegrityError, type Db, exportTenantBackup, sql, tenants, withPlatform } from '@italent/db';
 import { createTestDb, useTestDb } from '@italent/testkit';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { newUser, provisioned, type ProvisionResult, seedOperator } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
+import { importTenantBackup } from './support/tenant-restore.js';
 
 const testDb = useTestDb();
 

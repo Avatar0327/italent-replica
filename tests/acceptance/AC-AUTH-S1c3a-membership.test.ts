@@ -5,6 +5,7 @@ import { testDbMode, useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { downstreamWorld } from './AC-EXIT-downstream-support.js';
 import { uniqueSuffix } from './support/unique.js';
+import { holdTenant } from '../../apps/api/src/modules/auth/session-resolver.js';
 import { provisionEmployeeUser } from '../../apps/api/src/modules/permission/user-provisioning.js';
 import { registerExternalUser } from '../../apps/api/src/modules/permission/tenant-users.js';
 import { insertSession, member, newTenant, newUser, rowsOf, stateOf } from './support/auth-s1a.js';
@@ -67,11 +68,8 @@ describe.skipIf(testDbMode() !== 'pg')('A10 补③ 无成员行（真 PG，PGlit
     const register = () =>
       withTenant(db, tenantId, async (tx) => {
         if (first === '登记') {
-          // 在 0277 尚未安装的基线上也精确构造“租户方已预锁目标 state、尚未 INSERT”。
-          await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
-          await tx.execute(sql`SET LOCAL ROLE app_platform`);
-          await tx.execute(sql`SELECT auth_lock_accounts(ARRAY[${target.id}::uuid])`);
-          await tx.execute(sql`SET LOCAL ROLE app_user`);
+          // DEC-1564：按真实登记入口预锁目标账号和 state，在插入成员前暂停。
+          await holdTenant(tx, write, undefined, target.email!);
           await pause(tx);
         }
         return registerExternalUser(tx, write, input);
@@ -109,13 +107,13 @@ describe.skipIf(testDbMode() !== 'pg')('A10 补③ 无成员行（真 PG，PGlit
   });
 });
 
-describe.skipIf(testDbMode() !== 'pg')('A8/A10 无会话登记同样先等 state，不占唯一键（真 PG，PGlite 跳过）', () => {
+describe.skipIf(testDbMode() !== 'pg')('A8/A10 无会话登记与平台授予串行（真 PG，PGlite 跳过）', () => {
   it.each([
     ['登记', '外部登记'],
     ['授予', '外部登记'],
     ['登记', 'Offer 同步建号'],
     ['授予', 'Offer 同步建号'],
-  ])('%s先持锁，%s双方均无死锁，败者得到原有冲突', async (first, source) => {
+  ])('%s先持锁，%s双方均无死锁，最终只有一条有效成员关系', async (first, source) => {
     const { db } = testDb();
     const w = await downstreamWorld(db, uniqueSuffix(), '2026-10-06');
     const tenantId = w.session.tenant.id;
@@ -182,9 +180,19 @@ describe.skipIf(testDbMode() !== 'pg')('A8/A10 无会话登记同样先等 state
     expect(results).not.toContain('40P01');
     expect(raw).not.toContain('40P01');
     expect(blocked).toBe(true);
-    if (first === '授予') {
+    if (first === '授予' && source === 'Offer 同步建号') {
+      expect(results).toEqual(['ok', 'ok']);
+      const accounts = await db.execute(sql`SELECT id FROM users WHERE lower(email)=lower(${target.email})`);
+      expect(rowsOf(accounts)).toEqual([{ id: target.id }]);
+      const bound = await withTenant(db, tenantId, (tx) =>
+        tx.execute(sql`SELECT m.user_type, m.revision, l.employee_id FROM tenant_memberships m
+          JOIN permission_user_person_links l USING (tenant_id, user_id)
+          WHERE m.tenant_id=${tenantId} AND m.user_id=${target.id}`),
+      );
+      expect(rowsOf(bound)).toEqual([{ user_type: 'internal', revision: 2, employee_id: employeeId }]);
+    } else if (first === '授予') {
       expect(results).toEqual(['ok', 'CONFLICT']);
-      expect(loser).toMatchObject({ status: 409, details: { reason: 'BUSY' } });
+      expect(loser).toMatchObject({ status: 409, details: { reason: 'USER_ALREADY_MEMBER' } });
     } else {
       expect(results).toEqual(['ok', 'REVISION_CONFLICT']);
       expect(loser).toMatchObject({ code: 'REVISION_CONFLICT', expectedRevision: 0 });

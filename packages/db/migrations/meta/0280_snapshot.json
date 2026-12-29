@@ -1,5 +1,5 @@
 {
-  "id": "294ba33c-cccb-4c29-9822-6b7fdee82ce4",
+  "id": "1b2a969d-520c-47bb-91f4-6c08157f1105",
   "prevId": "449f7d3f-663d-474d-a9c9-279d9c8481db",
   "version": "7",
   "dialect": "postgresql",
@@ -55322,6 +55322,13 @@
           "notNull": true,
           "default": 1
         },
+        "consecutive_conflicts": {
+          "name": "consecutive_conflicts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "last_error_code": {
           "name": "last_error_code",
           "type": "text",
@@ -55445,6 +55452,10 @@
         "succession_calc_runs_counters": {
           "name": "succession_calc_runs_counters",
           "value": "\"succession_calc_runs\".\"phase\" >= 0 AND \"succession_calc_runs\".\"attempt_no\" > 0 AND \"succession_calc_runs\".\"revision\" > 0"
+        },
+        "succession_calc_runs_conflicts": {
+          "name": "succession_calc_runs_conflicts",
+          "value": "\"succession_calc_runs\".\"consecutive_conflicts\" >= 0"
         },
         "succession_calc_runs_owner": {
           "name": "succession_calc_runs_owner",
@@ -61722,98 +61733,6 @@
           "value": "\"import_sheet_chunks\".\"rows\" IS NULL OR jsonb_array_length(\"import_sheet_chunks\".\"rows\") = \"import_sheet_chunks\".\"row_count\""
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.employee_import_mappings": {
-      "name": "employee_import_mappings",
-      "schema": "",
-      "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_code": {
-          "name": "source_code",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "employee_id": {
-          "name": "employee_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "batch_id": {
-          "name": "batch_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "employee_import_mappings_employee_fk": {
-          "name": "employee_import_mappings_employee_fk",
-          "tableFrom": "employee_import_mappings",
-          "tableTo": "employment_employees",
-          "columnsFrom": [
-            "tenant_id",
-            "employee_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        },
-        "employee_import_mappings_batch_fk": {
-          "name": "employee_import_mappings_batch_fk",
-          "tableFrom": "employee_import_mappings",
-          "tableTo": "exit_import_batches",
-          "columnsFrom": [
-            "tenant_id",
-            "batch_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "employee_import_mappings_tenant_id_source_code_pk": {
-          "name": "employee_import_mappings_tenant_id_source_code_pk",
-          "columns": [
-            "tenant_id",
-            "source_code"
-          ]
-        }
-      },
-      "uniqueConstraints": {
-        "employee_import_mappings_employee": {
-          "name": "employee_import_mappings_employee",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "employee_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.employment_entry_actions": {

@@ -8,6 +8,7 @@ import { logJobStepFailure } from '../../runtime-log.js';
 import {
   and,
   eq,
+  pgErrorCode,
   sql,
   type Db,
   type Tx,
@@ -66,6 +67,7 @@ export async function changeCalcRun(
       status: action === 'retry' ? 'pending' : 'aborted',
       trigger: action === 'retry' ? 'retry' : run.trigger,
       attemptNo: run.attemptNo + (action === 'retry' ? 1 : 0),
+      consecutiveConflicts: action === 'retry' ? 0 : run.consecutiveConflicts,
       revision: run.revision + 1,
       blockReason: null,
       lastErrorCode: null,
@@ -158,6 +160,7 @@ async function finishPage(tx: Tx, run: CalcRun, principal: string, now: Date): P
       startedAt: run.startedAt ?? now,
       finishedAt: status === 'running' ? null : now,
       phase: run.phase + 1,
+      consecutiveConflicts: 0,
       revision: run.revision + 1,
       blockReason: null,
       lastErrorCode: null,
@@ -225,14 +228,22 @@ export async function runCalcPageWith(
         if (progress) progress.advanced = false;
         return run.status;
       }
+      const deadlock = !(error instanceof CalcBlocked) && pgErrorCode(error) === '40P01';
+      const consecutiveConflicts = run.consecutiveConflicts + (deadlock ? 1 : 0);
+      const blocked = !deadlock || consecutiveConflicts >= 5;
       const code = error instanceof CalcBlocked ? error.code : 'STORAGE_UNAVAILABLE';
       const [after] = await tx
         .update(runs)
-        .set({ status: 'blocked', blockReason: code, lastErrorCode: code, revision: run.revision + 1 })
+        .set({
+          ...(blocked ? { status: 'blocked' as const, blockReason: code, lastErrorCode: code } : {}),
+          consecutiveConflicts,
+          // 同一版本的并发失败只能由第一个拿到行锁的确认事务计数。
+          revision: run.revision + 1,
+        })
         .where(match(tenant, id))
         .returning();
       await audit(tx, after!, { status: run.status }, now);
-      return 'blocked';
+      return after!.status;
     });
   }
 }

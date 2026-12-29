@@ -3,6 +3,7 @@ import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { member, newTenant, newUser, rowsOf } from './support/auth-s1a.js';
 import { plantSession } from './support/auth-session.js';
+import { migrateThrough } from './support/auth-upgrade.js';
 
 const database = useTestDb({ migrateBefore: '_f787_member_lock' });
 
@@ -25,7 +26,7 @@ it('DEC-1527 U3 升级只改变成员行锁，保留属主、配置和执行权�
   const before = await definition();
   const old = "AND (p_email IS NOT NULL OR status = 'revoked') FOR UPDATE;";
   expect(before.body.split(old)).toHaveLength(2);
-  await migrate();
+  await migrateThrough(migrate, '_f787_member_lock');
   const after = await definition();
   expect(after).toEqual({ ...before, body: before.body.replace(old, old.replace('FOR UPDATE', 'FOR NO KEY UPDATE')) });
   expect(after).toMatchObject({

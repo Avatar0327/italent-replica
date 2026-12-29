@@ -14,7 +14,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exportTenantBackup, getTenant, sealBackup, sql, tenants, users, withPlatform } from '@italent/db';
-import { createTestDb, useTestDb } from '@italent/testkit';
+import { createTestDb, useTestDb, withMigrationQuietLock } from '@italent/testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { backupActiveTenants } from '../../apps/api/src/ops/tenant-backup-jobs.js';
 import { runTenantDrill } from '../../apps/api/src/ops/tenant-restore-drill.js';
@@ -478,30 +478,33 @@ async function drill(check?: string) {
     `
         : rejectHookSecrets + useHttp("'verify'"),
     );
-    const result = await runNodeAsync(
-      [
-        '--conditions=@italent/source',
-        '--import',
-        'tsx',
-        'src/ops/platform-cli.ts',
-        'drill',
-        '--tenant',
-        tenantA,
-        '--witness-tenant',
-        tenantB,
-        '--verify-command',
-        verify,
-        '--probe-command',
-        probe,
-      ],
-      {
-        ...hookCliEnv,
-        DATABASE_URL: liveUrl,
-        TARGET_DATABASE_URL: targetUrl,
-        DRILL_CHECK_CONNECTION_FILE: connectionFile,
-      },
-      '',
-      apiDir,
+    // drill 子进程内会恢复并开放；目标建库和探针启动均已结束。
+    const result = await withMigrationQuietLock(() =>
+      runNodeAsync(
+        [
+          '--conditions=@italent/source',
+          '--import',
+          'tsx',
+          'src/ops/platform-cli.ts',
+          'drill',
+          '--tenant',
+          tenantA,
+          '--witness-tenant',
+          tenantB,
+          '--verify-command',
+          verify,
+          '--probe-command',
+          probe,
+        ],
+        {
+          ...hookCliEnv,
+          DATABASE_URL: liveUrl,
+          TARGET_DATABASE_URL: targetUrl,
+          DRILL_CHECK_CONNECTION_FILE: connectionFile,
+        },
+        '',
+        apiDir,
+      ),
     );
     expectNoHookSecrets(result.stdout + result.stderr);
     expect(result.status, result.stderr || result.stdout).toBe(0);
