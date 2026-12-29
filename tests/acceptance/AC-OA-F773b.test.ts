@@ -55,8 +55,12 @@ async function fixture(kind: 'department' | 'position' | 'both' | 'new', viaOrg 
   const { id, effectiveDate } = w.view;
   const org = (await w.item(id, newOrg(kind === 'position' ? w.a : w.src))).items[0]!.id;
   const path = `${BASE}/${id}/position-items`;
-  const parentPositionId = kind === 'both' ? (await w.position(w.sub, '合成上级职位')).id : undefined;
-  const target = viaOrg ? { orgItemId: org } : { orgId: kind === 'department' ? w.a : w.src };
+  // 单验职位引用时，首次的 src 只通过上级职位可达，收回它不会同时收回兼职部门。
+  const parentOrg = kind === 'both' ? w.sub : w.src;
+  const parentPositionId =
+    kind === 'both' || kind === 'position' ? (await w.position(parentOrg, '合成上级职位')).id : undefined;
+  const orgId = kind === 'new' ? w.src : w.a;
+  const target = viaOrg || kind === 'both' ? { orgItemId: org } : { orgId };
   const body = { adjustType: 1, name: '合成明细职位', postId: w.post.id, parentPositionId, ...target };
   const made = await success(await w.call('POST', path, { ifMatch: await w.revisionOf(id), body }), 201);
   const pos = (made.items as { id: string }[])[0]!.id;
@@ -67,7 +71,8 @@ async function fixture(kind: 'department' | 'position' | 'both' | 'new', viaOrg 
     ...((kind === 'position' || kind === 'both') && { positionItemId: pos }),
   });
   const change = { [end]: cell(pt, addDays(effectiveDate, 3)) };
-  const move = kind === 'position' ? { [owner]: cell(pos, w.sub) } : { [parent]: cell(org, w.sub) };
+  const move =
+    kind === 'position' ? { [owner]: cell(pos, w.sub), [dept]: cell(pt, w.sub) } : { [parent]: cell(org, w.sub) };
   const scope = (allowed: string) => {
     w.access.org = only(w.subject, w.a, w.b, allowed);
   };
@@ -125,10 +130,12 @@ for (const kind of ['department', 'position'] as const) {
     if (route === 'resubmit') await w.acted(id, w.hrbp, 'reject');
     if (route === 'edit') await success(await w.act(id, w.hrbp, 'edit', { fields: f.move }));
     else if (kind === 'department') await success(await w.patchItem(id, org, { parent: { orgId: w.sub } }));
-    else
+    else {
+      await w.editPosition(f.parentPositionId!, { orgId: w.sub, effectiveDate: w.view.effectiveDate });
       await success(
         await w.call('PATCH', `${path}/${pos}`, { ifMatch: await w.revisionOf(id), body: { orgId: w.sub } }),
       );
+    }
 
     const whole = route !== 'single' && route !== 'edit';
     if (whole) {
@@ -157,8 +164,10 @@ for (const kind of ['department', 'position'] as const) {
   it(`DEC-1566 b3 ${kind} 审批中同批新引用、改挂，单独撤销编辑前范围`, async () => {
     const f = await fixture('new', true);
     const { w, pt, org, pos, move, scope } = f;
-    const attach =
-      kind === 'position' ? { [position]: cell(pt, { itemRef: pos }) } : { [dept]: cell(pt, { itemRef: org }) };
+    const attach = {
+      [dept]: cell(pt, { itemRef: org }),
+      ...(kind === 'position' && { [position]: cell(pt, { itemRef: pos }) }),
+    };
     const { send, incomplete } = await run(f, 'edit', { ...attach, ...move });
     await success(await send());
     scope(w.sub);
@@ -240,7 +249,7 @@ it('DEC-1566 b2 单行刷新按复制职位的来源、基线、目标和上级�
   const positionItemId = (made.items as { id: string }[])[0]!.id;
   const ctx = { ...w.jobContext(), expectedRevision: await w.revisionOf(id) };
   await w.inTenant((tx) =>
-    applyPartTimeItem(tx, w, ctx, { id, operation: 'patch', itemId: pt, input: { positionItemId } }),
+    applyPartTimeItem(tx, w, ctx, { id, operation: 'patch', itemId: pt, input: { departmentId: w.b, positionItemId } }),
   );
   const { send, stored } = await run(f, 'single');
   await w.editPosition(parentPositionId, { orgId: w.a });

@@ -13,6 +13,7 @@ import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.j
 import { BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
 import { newOrg } from './AC-OA-items-support.js';
 import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
+import { positionItem } from './AC-OA-pt-position-support.js';
 import { approvalFixture, reader, type ItemsView } from './AC-OA-read-support.js';
 
 const testDb = useTestDb();
@@ -39,12 +40,7 @@ it('AC-OA-08 三种操作按列读回，引用沿用字段权，整区无查看�
   const w = await ptCrudWorld(testDb().db, 'pt-read');
   const id = await w.draft();
   const departmentItemId = (await w.item(id, newOrg(w.a))).items[0]!.id;
-  const [position] = await w.inTenant((tx) =>
-    tx
-      .insert(orgAdjustmentPositionItems)
-      .values({ tenantId: w.tenant.id, adjustmentId: id, seq: 1, adjustType: 1, orgId: w.a, name: '合成职位' })
-      .returning({ id: orgAdjustmentPositionItems.id }),
-  );
+  const position = await positionItem(w, id, { orgItemId: departmentItemId });
   const employeeId = w.employeeId;
   const add = await w.added(id, { employeeId, operation: 1, departmentItemId, positionItemId: position!.id });
   const end = await w.added(id, { employeeId, operation: 2, partTimeRecordId: await w.record(w.a) });
@@ -273,11 +269,7 @@ it('AC-OA-27 完全不能打开申请单时，信封包含全部隐藏兼职行'
   expect(view.fields).toEqual(new Set());
 });
 
-async function positionRef(
-  w: PtCrudWorld,
-  id: string,
-  fields: { orgId?: string; orgItemId?: string; generatedByItemId?: string },
-) {
+async function positionRef(w: PtCrudWorld, id: string, fields: { orgId: string; generatedByItemId: string }) {
   const [row] = await w.inTenant((tx) =>
     tx
       .insert(orgAdjustmentPositionItems)
@@ -291,11 +283,12 @@ it.each(['组织范围', '整个职位分区'])('AC-OA-27 %s 隐藏职位时，�
   const w = await ptCrudWorld(testDb().db, 'pt-hidden-position');
   const id = await w.draft([w.a]);
   const restricted = await w.org('职位所在子部门', w.a);
-  const positionItemId = await positionRef(w, id, { orgId: restricted });
+  const { id: positionItemId, move } = await positionItem(w, id, { orgId: w.a });
   const partTimeRecordId = await w.record(w.a);
   const employeeId = w.employeeId;
   const visible = await w.added(id, { operation: 1, employeeId, departmentId: w.a });
   const row = await w.added(id, { operation: 3, employeeId, partTimeRecordId, positionItemId, departmentId: w.a });
+  await move(restricted);
   await changed(w, partTimeRecordId);
   const ctx = { userId: w.hr.id, tenantId: w.tenant.id, timezone: 'Asia/Shanghai' };
   const envelope = () => w.inTenant((tx) => envelopeViewForViewer(tx, w, ctx, id));
@@ -320,11 +313,15 @@ it.each(['暂存组织', '跟随暂存的职位', '暂存组织下的职位'])('
   const w = await ptCrudWorld(testDb().db, 'pt-staged-ref');
   const id = await w.draft();
   const staged = (await w.item(id, newOrg(w.a, { isStaged: true }))).items[0]!.id;
-  const ref = target === '跟随暂存的职位' ? { orgId: w.a, generatedByItemId: staged } : { orgItemId: staged };
   const input =
-    target === '暂存组织'
-      ? { departmentItemId: staged }
-      : { departmentId: w.a, positionItemId: await positionRef(w, id, ref) };
+    target === '跟随暂存的职位'
+      ? { departmentId: w.a, positionItemId: await positionRef(w, id, { orgId: w.a, generatedByItemId: staged }) }
+      : {
+          departmentItemId: staged,
+          ...(target === '暂存组织下的职位' && {
+            positionItemId: (await positionItem(w, id, { orgItemId: staged })).id,
+          }),
+        };
   const row = await w.added(id, { operation: 1, employeeId: w.employeeId, ...input });
   const check = await w.checked(id);
   expect(check.errors.filter((issue) => issue.section === 'partTime')).toMatchObject([

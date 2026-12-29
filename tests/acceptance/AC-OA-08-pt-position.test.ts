@@ -1,6 +1,6 @@
 /** DEC-1510③ 直接选已有职位，单行仅在测试应用挂载，审批走真实任务。 */
 import { randomUUID } from 'node:crypto';
-import { jobPositionObjects, jobPositionVersions, sql } from '@italent/db';
+import { sql } from '@italent/db';
 import { addDays, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import type { InstanceView } from './AC-APV-support.js';
 import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
 import { ALL, BASE, onlyPeople } from './AC-OA-head-support.js';
 import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
-import { seedPositionVersion } from './AC-OA-pt-position-support.js';
+import { position } from './AC-OA-pt-position-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { tenantApi } from './support/tenant-api.js';
 
@@ -20,25 +20,6 @@ const approval = '/api/tenant/approval';
 const pos = 'partTimeItems.positionId';
 type Entry = '单行' | '审批';
 type Change = { positionId: string } | { endDate: string };
-
-async function position(w: PtCrudWorld, orgId: string) {
-  const id = randomUUID();
-  await w.inTenant((tx) => tx.insert(jobPositionObjects).values({ tenantId: w.tenant.id, id }));
-  const first = await seedPositionVersion(w, id, orgId);
-  const date = w.head().effectiveDate;
-  const next = (patch: { enabled?: boolean; orgId?: string; stopDate?: string }) =>
-    w.inTenant((tx) =>
-      tx.insert(jobPositionVersions).values({
-        ...first,
-        id: randomUUID(),
-        previousVersionId: first.id,
-        versionNo: 2,
-        startDate: patch.stopDate ?? date,
-        ...patch,
-      }),
-    );
-  return { id, next };
-}
 
 async function task(w: PtCrudWorld, id: string) {
   const actor = await w.person('合成审批人', w.subject);
@@ -56,7 +37,7 @@ async function task(w: PtCrudWorld, id: string) {
   return { url, revision, actor };
 }
 
-async function fixture(entry: Entry, original = false, patch = false) {
+async function fixture(entry: Entry, start: 'add' | 'patch' | 'original' | 'replay' = 'add') {
   const w = await ptCrudWorld(testDb().db, 'pt-position');
   const id = await w.draft();
   const api = tenantApi(w.db, {
@@ -66,8 +47,10 @@ async function fixture(entry: Entry, original = false, patch = false) {
     tenantRoutes: [registerPartTimeRoutes],
   });
   const old = await position(w, w.b);
-  const base = { operation: 1, employeeId: w.employeeId, departmentId: w.a };
-  const add = entry === '单行' && !original && !patch;
+  const original = start === 'original';
+  const departmentId = original || start === 'replay' ? w.b : w.a;
+  const base = { operation: 1, employeeId: w.employeeId, departmentId };
+  const add = entry === '单行' && (start === 'add' || start === 'replay');
   const row = add ? null : await w.added(id, { ...base, ...(original && { positionId: old.id }) });
   const pending = entry === '审批' ? await task(w, id) : null;
   const state = () => w.state(id);
@@ -130,7 +113,7 @@ for (const entry of ['单行', '审批'] as const) {
   });
 
   it(`AC-OA-08 ${entry} 新选职位不可达先于按钮、部门和职位字段 403`, async () => {
-    const { w, send, state, before, narrow } = await fixture(entry, false, true);
+    const { w, send, state, before, narrow } = await fixture(entry, 'patch');
     const outside = await position(w, w.b);
     const valid = await position(w, w.a);
     narrow();
@@ -153,9 +136,9 @@ for (const entry of ['单行', '审批'] as const) {
 
   it.each(['停用', '到期'])(`AC-OA-08 ${entry} 原职位%s仍能换掉或只改结束日，失去原部门范围则拒绝`, async (mode) => {
     for (const replace of [false, true]) {
-      const { w, send, state, before, old, narrow, endDate } = await fixture(entry, true);
+      const { w, send, state, before, old, narrow, endDate } = await fixture(entry, 'original');
       await old.next(mode === '停用' ? { enabled: false } : { stopDate: addDays(w.head().effectiveDate, -1) });
-      const change = replace ? { positionId: (await position(w, w.a)).id } : { endDate };
+      const change = replace ? { positionId: (await position(w, w.b)).id } : { endDate };
       const missing = await bytes(await send({ positionId: randomUUID() }));
       narrow();
       expect(await bytes(await send(change))).toEqual(missing);
@@ -169,7 +152,7 @@ for (const entry of ['单行', '审批'] as const) {
   });
 
   it.each(['换部门', '停用'])(`AC-OA-08 ${entry} 首次成功后职位%s按原范围重放，收回原范围后拒绝`, async (mode) => {
-    const { w, send, state, success, narrow } = await fixture(entry);
+    const { w, send, state, success, narrow } = await fixture(entry, 'replay');
     const chosen = await position(w, w.b);
     const key = randomUUID();
     const replay = () => send({ positionId: chosen.id }, key);
@@ -178,7 +161,7 @@ for (const entry of ['单行', '审批'] as const) {
     const reply = await first.json();
     const saved = await state();
     expect(saved.rows[0]?.positionId).toBe(chosen.id);
-    // 目标部门仍是甲。换到第三个部门后保留甲乙，只收回新部门，重放不能解析现在的职位。
+    // 目标部门仍是乙。换到第三个部门后保留甲乙，只收回新部门，重放不能解析现在的职位。
     await chosen.next(mode === '换部门' ? { orgId: w.subject } : { enabled: false });
     const scope = onlyPeople(w.a, w.employeeId);
     w.access.employment = { ...scope, terms: [...scope.terms!, ...onlyPeople(w.b, w.employeeId).terms!] };
