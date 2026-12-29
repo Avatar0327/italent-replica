@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createPgDb, sql, withPlatform, withTenant } from '@italent/db';
 import { devIdentityHeaders } from '../../apps/api/src/identity.js';
-import { useTestDb } from '@italent/testkit';
+import { useTestDb, withMigrationQuietLock } from '@italent/testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   connectedRoleIsRestricted,
@@ -183,7 +183,9 @@ describe('AC-DEP-jia3 / P2-3：常规迁移拒绝特权角色（超级用户分�
       await migrateEmptyDatabaseBefore(db, '_contract_calibration');
       const refused = runMigrate({ DATABASE_URL: db.url });
       expect(refused.status).toBe(1);
-      const allowed = runMigrate({ DATABASE_URL: db.url, MIGRATE_ALLOW_PRIVILEGED_UPGRADE: '1' });
+      const allowed = await withMigrationQuietLock(() =>
+        runMigrate({ DATABASE_URL: db.url, MIGRATE_ALLOW_PRIVILEGED_UPGRADE: '1' }),
+      );
       expect(allowed.stderr).toContain('警告');
       expect(allowed.status).toBe(0);
       expect(allowed.stdout).toContain('迁移完成');
@@ -267,7 +269,7 @@ describe('AC-DEP-jia3 / P2：DEC-190 例外按实际迁移版本核对，不只�
       await expectRefusedUnchanged(db, {});
       expect(await quarantineOf(db, tenantId)).toEqual(NOTHING_QUARANTINED);
 
-      const upgraded = runMigrate({ DATABASE_URL: db.url, ...privileged });
+      const upgraded = await withMigrationQuietLock(() => runMigrate({ DATABASE_URL: db.url, ...privileged }));
       expect(upgraded.stderr).toContain('警告');
       expect(upgraded.status).toBe(0);
       expect(upgraded.stdout).toContain('迁移完成');
@@ -293,7 +295,7 @@ describe('AC-DEP-jia3 / P2：DEC-190 例外按实际迁移版本核对，不只�
       const db = await createEmptyDatabase(adminUrl!);
       databases.push(db);
       await migrateEmptyDatabaseBefore(db, '_contract_calibration');
-      const upgraded = runMigrate({ DATABASE_URL: db.url, ...privileged });
+      const upgraded = await withMigrationQuietLock(() => runMigrate({ DATABASE_URL: db.url, ...privileged }));
       expect(upgraded.status).toBe(0);
       const again = runMigrate({ DATABASE_URL: db.url, ...privileged });
       expect(again.status).toBe(1);
@@ -372,7 +374,7 @@ describe('AC-DEP-jia3 / DEC-1177：从空库到第一次带身份调用（普通
       const env = { DATABASE_URL: target.url };
 
       // 1) 迁移：退出码 0，迁移条数 = journal 条数，所有表都归迁移角色
-      const migrated = runMigrate(env);
+      const migrated = await withMigrationQuietLock(() => runMigrate(env));
       expect(migrated.stderr).toBe('');
       expect(migrated.status).toBe(0);
       expect(migrated.stdout).toContain('迁移完成');

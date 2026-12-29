@@ -12,7 +12,6 @@
  *    只登记查询实际返回的变量，来源不存在时保留原业务错误（审查 P3）。
  */
 import { randomUUID } from 'node:crypto';
-import { restoreTenant } from '@italent/api';
 import {
   exportTenantBackup,
   getUser,
@@ -64,6 +63,7 @@ import {
   withHeldLock,
   withRelease,
 } from './support/pg-interleave.js';
+import { restoreTenant } from './support/tenant-restore.js';
 
 const hook = vi.hoisted(() => ({
   step: '',

@@ -17,11 +17,8 @@ function testFiles(dir: string): string[] {
         : testFiles(path);
     }
     if (!/\.[cm]?[jt]sx?$/.test(path) || path === entry) return [];
-    return /(^|\/)(tests?|__tests__|testkit|e2e|test-support|fixtures|test-utils)\/|\.(test|spec|test-support)\./.test(
-      path,
-    )
-      ? [path]
-      : [];
+    const inTests = /(^|\/)(tests?|__tests__|testkit|e2e|test-support|fixtures|test-utils)\//.test(path);
+    return inTests || /\.(test|spec|test-support)\./.test(path) ? [path] : [];
   });
 }
 
@@ -30,21 +27,25 @@ function bypasses(path: string, text: string): string[] {
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
   const bad: string[] = [];
   const namespaces = new Set<string>();
+  function publicEntry(from: ts.Expression): boolean {
+    if (!ts.isStringLiteralLike(from)) return false;
+    const source = relative(root, resolve(root, dirname(path), from.text));
+    return source.replace(/\.[jt]s$/, '') === entry.slice(0, -3);
+  }
   function imported(value: ts.Expression): boolean {
     if (ts.isIdentifier(value)) return namespaces.has(value.text);
     if (ts.isAwaitExpression(value) || ts.isParenthesizedExpression(value)) return imported(value.expression);
     if (!ts.isCallExpression(value)) return false;
+    if (value.arguments[0] && publicEntry(value.arguments[0])) return false;
     return value.expression.kind === ts.SyntaxKind.ImportKeyword || value.expression.getText(file) === 'require';
   }
   for (const node of file.statements) {
     if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
     const from = node.moduleSpecifier;
-    if (!from || !ts.isStringLiteral(from)) continue;
-    const source = relative(root, resolve(root, dirname(path), from.text)).replace(/\.[jt]s$/, '');
-    const safe = source === entry.slice(0, -3);
+    if (!from || publicEntry(from)) continue;
     const names = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
-    if (names && ts.isNamespaceImport(names) && !safe) namespaces.add(names.name.text);
-    if (safe || !names || !(ts.isNamedImports(names) || ts.isNamedExports(names))) continue;
+    if (names && ts.isNamespaceImport(names)) namespaces.add(names.name.text);
+    if (!names || !(ts.isNamedImports(names) || ts.isNamedExports(names))) continue;
     for (const item of names.elements) {
       const name = (item.propertyName ?? item.name).text;
       if (guarded.has(name)) bad.push(name);
@@ -54,11 +55,9 @@ function bypasses(path: string, text: string): string[] {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && imported(node.initializer))
       namespaces.add(node.name.text);
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const name = ts.isPropertyAccessExpression(node)
-        ? node.name.text
-        : ts.isStringLiteralLike(node.argumentExpression)
-          ? node.argumentExpression.text
-          : undefined;
+      let name: string | undefined;
+      if (ts.isPropertyAccessExpression(node)) name = node.name.text;
+      else if (ts.isStringLiteralLike(node.argumentExpression)) name = node.argumentExpression.text;
       if (name && guarded.has(name) && imported(node.expression)) bad.push(name);
     }
     if (
@@ -98,6 +97,7 @@ it('DEC-1582：换行、别名、再导出与命名空间都不能绕过恢复�
   expect(bypasses(path, "const db = require('@italent/db'); db.mirrorAuthorization()")).toEqual([
     'mirrorAuthorization',
   ]);
+  expect(bypasses(path, "import * as restore from './support/tenant-restore.js'; restore.restoreTenant()")).toEqual([]);
   expect(bypasses(path, 'fixture.restoreTenant()')).toEqual([]);
   expect(bypasses(path, "import { restoreTenant } from './support/tenant-restore.js'")).toEqual([]);
 });

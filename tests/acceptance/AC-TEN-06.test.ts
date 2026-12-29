@@ -7,7 +7,6 @@
  * 这里只断言报告给出了度量它们所需的时间点。
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { openRestoredTenant, restoreTenant } from '@italent/api';
 import {
   BackupIntegrityError,
   type Db,
@@ -29,6 +28,7 @@ import { createTestDb, useTestDb } from '@italent/testkit';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { newUser, provisioned, type ProvisionResult, seedOperator } from './support/platform-api.js';
 import { cmd, errorCode, tenantApi } from './support/tenant-api.js';
+import { openRestoredTenant, restoreTenant } from './support/tenant-restore.js';
 
 const testDb = useTestDb();
 const HOUR = 3600_000;

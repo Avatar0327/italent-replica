@@ -4,7 +4,6 @@
  * 流程改指现网的异常管理员，待办按 DEC-123 接管；做不到的列入 problems 并阻止开放。
  * 同一场景另验 P2-4：导入时显式写入的 employment_state_events.event_seq 之后，序列已推进（同日排序依赖它）。
  */
-import { openRestoredTenant, restoreTenant } from '@italent/api';
 import { exportTenantBackup, getUser, setUserStatus, sql, withTenant } from '@italent/db';
 import { createTestDb, useTestDb } from '@italent/testkit';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -17,6 +16,7 @@ import {
   type InstanceView,
 } from './AC-APV-support.js';
 import { cmd } from './support/tenant-api.js';
+import { openRestoredTenant, restoreTenant } from './support/tenant-restore.js';
 
 const database = useTestDb();
 const handles: { close(): Promise<void> }[] = [];

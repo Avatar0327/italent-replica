@@ -3,7 +3,6 @@
  * 已按影响清单停用后不得再因引用校验 422；与 #687 修 newVersion 同一做法。交接（handover）与恢复（restore 对账）
  * 两个入口各自走真实接口，不直接改库造状态。
  */
-import { restoreTenant } from '@italent/api';
 import { exportTenantBackup, getUser, setUserStatus, sql, withTenant } from '@italent/db';
 import { createTestDb, useTestDb } from '@italent/testkit';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -23,6 +22,7 @@ import {
 } from './AC-APV-F326-S4-support.js';
 import type { ProcessView } from './AC-APV-support.js';
 import { cmd } from './support/tenant-api.js';
+import { restoreTenant } from './support/tenant-restore.js';
 
 const database = useTestDb();
 const handles: { close(): Promise<void> }[] = [];

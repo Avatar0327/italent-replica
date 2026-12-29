@@ -12,7 +12,6 @@ import {
   BackupIntegrityError,
   type Db,
   exportTenantBackup,
-  importTenantBackup,
   openBackup,
   sealBackup,
   sql,
@@ -25,6 +24,7 @@ import { createTestDb, useTestDb } from '@italent/testkit';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { newUser, provisioned, type ProvisionResult, seedOperator } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
+import { importTenantBackup } from './support/tenant-restore.js';
 
 const testDb = useTestDb();
 
