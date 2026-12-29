@@ -2313,3 +2313,164 @@ for (const source of ['当前行', '409 重读行', '主动回查快照', '候�
     expect(document.body.textContent).not.toMatch(uuid);
   });
 }
+
+function checkGeneratedPage() {
+  expect(document.body.textContent).not.toMatch(uuid);
+  expect(document.body.textContent).not.toMatch(/generated|adjust|formA|\b(?:old|new|copy|change)\b/i);
+}
+
+// 保留公共夹具推进版本并返回 409 的行为，仅在本组指定时换成真实 HTTP 412。
+async function conflictGenerated(code: 409 | 412) {
+  const request = fetch;
+  const responses: number[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url !== generatedUrl || init.method !== 'PATCH' || response.status !== 409) return response;
+    const conflict =
+      code === 412
+        ? Response.json({ error: { code: 'PRECONDITION_FAILED', message: '版本过期' } }, { status: 412 })
+        : response;
+    responses.push(conflict.status);
+    return conflict;
+  });
+  status = 412;
+  await click('保存');
+  status = 200;
+  expect(responses).toEqual([code]);
+  expect(reads.filter((url) => url === list)).toHaveLength(2);
+  expect(button('保存', modal()).disabled).toBe(true);
+  checkGeneratedPage();
+}
+
+const changes = [
+  { key: 'departmentId', label: '目标部门', value: '本单部门1', body: { department: { itemId: 'new' } } },
+  { key: 'directManagerId', label: '直属经理', value: '合成员工乙', body: { directManagerId: b } },
+  { key: 'dottedManagerId', label: '虚线经理', value: '合成经理', body: { dottedManagerId: manager } },
+];
+for (const code of [409, 412] as const) {
+  for (const other of [true, false]) {
+    it.each(changes)('R1 P2-1 HTTP ' + code + ' 重读缺 $label，另有改动=' + other, async (removed) => {
+      const latest: TransferRow = { ...ordinary };
+      delete latest[removed.key];
+      if (removed.key === 'departmentId') {
+        delete latest.departmentItemId;
+        delete latest.departmentName;
+      }
+      transferResponses([ordinary], [latest]);
+      await open();
+      await editGenerated();
+      const first = other ? changes : [removed];
+      for (const { label, value } of first) await pick(label, value);
+      const body = Object.assign({}, ...first.map((change) => change.body));
+      await conflictGenerated(code);
+      expect(writes).toEqual([generatedPatch(body)]);
+      expect.soft(!!field(removed.label)).toBe(false);
+      await click(confirmEdit, modal());
+      expect.soft(!!field(removed.label)).toBe(false);
+      checkGeneratedPage();
+      await click('保存');
+      const kept = first.filter((change) => change.key !== removed.key);
+      const rest = Object.assign({}, ...kept.map((change) => change.body));
+      expect(writes).toEqual([generatedPatch(body), ...(other ? [generatedPatch(rest, 2)] : [])]);
+      checkGeneratedPage();
+    });
+  }
+}
+
+it('R1 P2-1 重读直属经理键存在且为 null，核对后仍提交改动', async () => {
+  transferResponses([ordinary], [{ ...ordinary, directManagerId: null }]);
+  await open();
+  await editGenerated();
+  await pick('直属经理', '合成员工乙');
+  await conflictGenerated(409);
+  await click(confirmEdit, modal());
+  expect(selected('直属经理')).toBe('合成员工乙');
+  await click('保存');
+  const body = { directManagerId: b };
+  expect(writes).toEqual([generatedPatch(body), generatedPatch(body, 2)]);
+  checkGeneratedPage();
+});
+
+it('R1 P3 生成行真正 HTTP 412 后重读，核对后按新版本重提', async () => {
+  transferResponses([ordinary], [{ ...ordinary, directManagerId: b }]);
+  await open();
+  await editGenerated();
+  await pick('目标部门', '本单部门1');
+  await conflictGenerated(412);
+  expect(selected('直属经理')).toBe('合成员工乙');
+  expect(modal().textContent).toContain('版本过期');
+  const body = { department: { itemId: 'new' } };
+  expect(writes).toEqual([generatedPatch(body)]);
+  await click(confirmEdit, modal());
+  await click('保存');
+  expect(writes).toEqual([generatedPatch(body), generatedPatch(body, 2)]);
+  checkGeneratedPage();
+});
+
+async function lookupGenerated(clipped: boolean, kind: string) {
+  const latest = {
+    ...generated,
+    employeeId: ordinary.employeeId,
+    positionId: kind === '普通职位' ? position : null,
+    positionItemId: kind === '本单职位' ? local : null,
+  };
+  transferResponses([ordinary], [latest]);
+  await open();
+  await editGenerated();
+  await pick('目标部门', '本单部门1');
+  status = 0;
+  await click('保存');
+  expect(positionReads()).toBe(0);
+  revision = 2;
+  if (clipped) {
+    const request = fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const response = await request(url, init);
+      if (url !== detail) return response;
+      return Response.json({ ...(await response.json()), effectiveDate: undefined });
+    });
+  }
+  const start = reads.length;
+  await click('回查原单', modal());
+  expect(writes).toEqual([generatedPatch({ department: { itemId: 'new' } })]);
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(modal().textContent).toContain('原单当前值');
+  if (clipped) {
+    expect(modal().textContent).toContain('原单生效日无权查看');
+    const dated = reads
+      .slice(start)
+      .filter(
+        (url) =>
+          url.startsWith(catalogPath) ||
+          url.startsWith(employees) ||
+          url.includes('/job/') ||
+          /asOf=|effectiveDate=/.test(url),
+      );
+    expect(dated).toEqual([]);
+  }
+  checkGeneratedPage();
+  return modal().querySelector('table')?.textContent;
+}
+
+for (const clipped of [true, false]) {
+  it.each(['本单职位', '普通职位', '未填'])('R1 P2-2 单头生效日裁剪=' + clipped + '，回查%s', async (kind) => {
+    const current = await lookupGenerated(clipped, kind);
+    if (kind === '本单职位') {
+      expect(row('generated').cells[3]?.textContent).toBe('新部门职位');
+      expect(current).toContain('本单职位新部门职位');
+      expect(positionReads()).toBe(2);
+    } else {
+      expect(positionReads()).toBe(0);
+      const name = kind === '未填' ? '--' : clipped ? '（不在可见范围）' : '现有职位';
+      expect(current).toContain('职位' + name);
+    }
+  });
+}
+
+it('R1 P2-2 单头生效日裁剪且无本单职位名称权，回查仍隐藏名称', async () => {
+  hidden.add('positionItems.name');
+  const current = await lookupGenerated(true, '本单职位');
+  expect(row('generated').cells[3]?.textContent).toBe('（不在可见范围）');
+  expect(current).toContain('本单职位（不在可见范围）');
+  expect(document.body.textContent).not.toContain('新部门职位');
+});
