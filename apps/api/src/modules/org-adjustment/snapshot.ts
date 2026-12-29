@@ -25,7 +25,7 @@ import { loadItems, type OrgItem } from './items-store.js';
 import { loadAdjustment, type AdjustmentView } from './service.js';
 import { establishmentSnapshot } from './establishment-read.js';
 import { loadEstablishments } from './establishment-items.js';
-import { loadPartTimes, partTimeSources, sourceIds } from './part-time-items.js';
+import { loadPartTimes } from './part-time-items.js';
 import { projectPartTime } from './part-time-read.js';
 import { loadPositions } from './position-items.js';
 import { positionSnapshot } from './position-read.js';
@@ -88,10 +88,9 @@ function orgSection(items: readonly OrgItem[], baselines: ReadonlyMap<string, Ba
   return { values, originals };
 }
 
-// DEC-1472：只取建行时同一业务头的原值，不能把更新后的部门或期限当作原值。
+// DEC-1487④：只读明细基线，原兼职改版或本单已执行都不影响原值。
 async function partTimeSnapshot(tx: Tx, tenantId: string, view: AdjustmentView) {
   const rows = await loadPartTimes(tx, tenantId, view.id);
-  const sources = await partTimeSources(tx, tenantId, sourceIds(rows), view.effectiveDate);
   const values: Record<string, ItemValue[]> = {};
   const originals: Record<string, ItemValue[]> = {};
   const projected = rows.map((row) => projectPartTime(row, undefined));
@@ -103,13 +102,12 @@ async function partTimeSnapshot(tx: Tx, tenantId: string, view: AdjustmentView) 
     }
   }
   for (const row of rows) {
-    const source = row.partTimeRecordId && sources.get(row.partTimeRecordId);
-    if (!source || source.employeeId !== row.employeeId || source.base?.revision !== row.baseRecordRevision) continue;
+    if (row.operation === 1) continue;
     const itemId = row.id;
-    (originals['partTimeItems.endDate'] ??= []).push({ itemId, value: source.endDate });
+    (originals['partTimeItems.endDate'] ??= []).push({ itemId, value: row.baseEndDate });
     if (row.operation === 3) {
-      (originals['partTimeItems.departmentId'] ??= []).push({ itemId, value: source.departmentId });
-      (originals['partTimeItems.positionId'] ??= []).push({ itemId, value: source.positionId });
+      (originals['partTimeItems.departmentId'] ??= []).push({ itemId, value: row.baseDepartmentId });
+      (originals['partTimeItems.positionId'] ??= []).push({ itemId, value: row.basePositionId });
     }
   }
   return { values, originals, count: rows.length };

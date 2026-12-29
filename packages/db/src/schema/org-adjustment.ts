@@ -664,6 +664,10 @@ export const orgAdjustmentPartTimeItems = pgTable(
     employeeId: uuid('employee_id').notNull(),
     partTimeRecordId: uuid('part_time_record_id'),
     baseRecordRevision: integer('base_record_revision'),
+    // DEC-1585①：审批展示用的历史值，不作为当前组织、职位的授权依据。
+    baseDepartmentId: uuid('base_department_id'),
+    basePositionId: uuid('base_position_id'),
+    baseEndDate: date('base_end_date', { mode: 'string' }),
     departmentId: uuid('department_id'),
     departmentItemId: uuid('department_item_id'),
     positionId: uuid('position_id'),
@@ -723,6 +727,10 @@ export const orgAdjustmentPartTimeItems = pgTable(
       'org_adjustment_part_time_baseline',
       sql`CASE WHEN ${t.operation} = 1 THEN ${t.partTimeRecordId} IS NULL AND ${t.baseRecordRevision} IS NULL
         ELSE ${t.partTimeRecordId} IS NOT NULL AND COALESCE(${t.baseRecordRevision}, 0) > 0 END`,
+    ),
+    check(
+      'org_adjustment_part_time_originals',
+      sql`${t.operation} <> 1 OR num_nonnulls(${t.baseDepartmentId}, ${t.basePositionId}, ${t.baseEndDate}) = 0`,
     ),
     check(
       'org_adjustment_part_time_department_ref',

@@ -1492,6 +1492,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/part-time-access.ts#authorizePartTime',
     'apps/api/src/modules/org-adjustment/part-time-access.ts#authorizeSide',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#loadPartTimes',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeOriginals',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
     '#missing',
@@ -2307,8 +2308,6 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/snapshot.ts#partTimeSnapshot': [
     'apps/api/src/modules/org-adjustment/part-time-items.ts#loadPartTimes',
-    'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
-    'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
     'apps/api/src/modules/org-adjustment/part-time-read.ts#projectPartTime',
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_SECTION_FIELDS',
   ],
