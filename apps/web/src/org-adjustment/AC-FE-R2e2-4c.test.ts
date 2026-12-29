@@ -1555,3 +1555,178 @@ it('P2-8 显式清空虚线经理不再提示继承，撤销后恢复提示，�
   await click('保存');
   expect(writes).toEqual([patch({ dottedManagerId: null })]);
 });
+
+// DEC-1578 第二轮。列表与表单都应按实际引用显示名称，不改变联动候选或差量。
+async function conflictOnManager() {
+  await pick('直属经理', '合成员工乙');
+  status = 409;
+  await click('保存');
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(selected('直属经理')).toBe('合成员工乙');
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+}
+
+async function confirmManagerOnly() {
+  expect(document.body.textContent).not.toMatch(uuid);
+  status = 200;
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b }), patch({ directManagerId: b }, 2)]);
+}
+
+it('R2 P2-4 目标部门重读后改为已停用部门，按回填值显示名称且不扩展候选', async () => {
+  const first = { ...manual, positionId: null };
+  await startEdit(first, { ...first, departmentId: 'stop', departmentName: '停用部门' });
+  const department = () => field('目标部门')!.querySelector('select')!;
+  expect(department().selectedOptions[0]?.textContent).toBe('已有部门');
+  await conflictOnManager();
+  expect(row('manual').cells[2]?.textContent).toBe('停用部门');
+  expect(department().value).toBe('stop');
+  expect(department().selectedOptions[0]?.textContent).toBe('停用部门');
+  await click(confirmEdit, modal());
+  expect([...department().options].filter((o) => !o.disabled).map((o) => o.value)).toEqual(['', 'old', 'new']);
+  await confirmManagerOnly();
+});
+
+it('R2 P2-4 调动类型被裁剪，409 后按已披露的新原因显示，仍只可选通用原因', async () => {
+  hidden.add('transferItems.employeeId');
+  const first: TransferRow = { ...manual };
+  delete first.employeeId;
+  delete first.transferTypeCode;
+  delete first.formId;
+  await startEdit(first, { ...first, reasonCode: 'promotion' });
+  expect(field('调动类型')).toBeUndefined();
+  expect(selected('调动原因')).toBe('平调原因');
+  await conflictOnManager();
+  expect(row('manual').cells[9]?.textContent).toBe('晋升原因');
+  expect(selected('调动原因')).toBe('晋升原因');
+  await click(confirmEdit, modal());
+  expect((await options('调动原因')).map((el) => el.textContent)).toEqual(['通用原因']);
+  await confirmManagerOnly();
+});
+
+it('R2 P2-4 部门被裁剪，409 后按新本单职位显示，候选仍为空', async () => {
+  hidden.add('transferItems.departmentId');
+  const first: TransferRow = { ...manual, positionId: null, positionItemId: local };
+  delete first.departmentId;
+  delete first.departmentItemId;
+  delete first.departmentName;
+  await startEdit(first, { ...first, positionItemId: 'copy' });
+  expect(field('目标部门')).toBeUndefined();
+  expect(selected('本单职位')).toBe('新部门职位');
+  await conflictOnManager();
+  expect(row('manual').cells[3]?.textContent).toBe('本单复制2');
+  expect(selected('本单职位')).toBe('本单复制2');
+  await click(confirmEdit, modal());
+  expect(await options('本单职位')).toHaveLength(0);
+  await confirmManagerOnly();
+});
+
+it('R2 P2-4 我的部门已不在预览时，不能把另一窗口的新部门名配给我的选择', async () => {
+  const first = { ...manual, positionId: null };
+  await startEdit(first, { ...first, departmentId: 'stop', departmentName: '另一窗口部门' });
+  await pick('目标部门', '本单部门1');
+  pending = (url) =>
+    url === detail + '/preview'
+      ? Promise.resolve(Response.json({ effectiveDate: fixture.later, roots: [] }))
+      : undefined;
+  status = 409;
+  await click('保存');
+  expect(row('manual').cells[2]?.textContent).toBe('另一窗口部门');
+  const department = field('目标部门')!.querySelector('select')!;
+  expect(department.value).toBe('new');
+  expect(department.selectedOptions[0]?.textContent).not.toContain('另一窗口部门');
+  expect(department.selectedOptions[0]?.textContent).not.toContain('已有部门');
+  expect(document.body.textContent).not.toMatch(uuid);
+  expect(writes).toEqual([patch({ department: { itemId: 'new' } })]);
+});
+
+it.each(['succeeded', 'failed', 'not_executed', 'pending'] as const)(
+  'R2 P2-5 原职位只读，断网回查再查询结果 %s，不能带回联动清空的旧职位',
+  async (outcome) => {
+    readonly.add('transferItems.positionId');
+    const saved = { ...manual, departmentId: null, departmentItemId: 'new', departmentName: null, positionId: null };
+    await startEdit(manual, saved);
+    await pick('目标部门', '本单部门1');
+    status = 0;
+    await click('保存');
+    await click('回查原单', modal());
+    expect(modal().querySelector('table')?.textContent).toContain('现有职位');
+    expect(field('职位')?.textContent).toContain('--');
+    pending = (url) => {
+      if (!url.includes('/commands/')) return;
+      if (outcome === 'pending')
+        return Promise.resolve(Response.json({ error: { code: 'NOT_FOUND', message: '暂未查到' } }, { status: 404 }));
+      if (outcome === 'succeeded') revision = 2;
+      return Promise.resolve(
+        Response.json({
+          commandId: url.split('/').at(-2),
+          commandType: 'PATCH ' + collection + '/:id/transfer-items/:id',
+          businessId: outcome === 'succeeded' ? 'adjust' : null,
+          businessType: null,
+          revision: outcome === 'succeeded' ? revision : null,
+          status: outcome,
+          httpStatus: { succeeded: 200, failed: 400, not_executed: 503 }[outcome],
+          completedAt: fixture.date + 'T12:00:00.000Z',
+        }),
+      );
+    };
+    await click('查询结果', modal());
+    expect(writes).toEqual([patch({ department: { itemId: 'new' }, positionId: null })]);
+    expect(reads.filter((url) => url.includes('/commands/'))).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(uuid);
+    if (outcome === 'succeeded') {
+      expect(button(add).disabled).toBe(false);
+      expect(row('manual').cells[2]?.textContent).toBe('本单部门2');
+      expect(row('manual').cells[3]?.textContent).toBe('--');
+      expect(field('职位')).toBeUndefined();
+      return;
+    }
+    const hint = {
+      failed: '已确认原命令未执行成功',
+      not_executed: '已确认原命令未执行，',
+      pending: '暂未查到本次命令的结果',
+    };
+    expect(modal().textContent).toContain(hint[outcome]);
+    expect(button('保存', modal()).disabled).toBe(outcome === 'pending');
+    expect(field('目标部门')!.querySelector('select')!.value).toBe('new');
+    expect(field('职位')?.textContent).toContain('--');
+    expect(field('职位')?.textContent).not.toContain('现有职位');
+  },
+);
+
+it.each([
+  ['全部可见', []],
+  ['名称', ['name']],
+  ['调整类型', ['adjustType']],
+  ['所属部门', ['orgId']],
+  ['名称和调整类型', ['name', 'adjustType']],
+  ['名称和所属部门', ['name', 'orgId']],
+  ['调整类型和所属部门', ['adjustType', 'orgId']],
+  ['名称、调整类型和所属部门', ['name', 'adjustType', 'orgId']],
+  ['职务', ['postId']],
+  ['名称和职务', ['name', 'postId']],
+] as const)('R2 P2-7 本单职位字段权限 %s，只有职务可见时才提前拦截冲突', async (_, cuts) => {
+  const item: TransferRow = { id: 'copy', name: '本单复制1', adjustType: 4, orgId: 'old', postId: post };
+  for (const key of cuts) {
+    hidden.add('positionItems.' + key);
+    delete item[key];
+  }
+  const positions = detail + '/items/position';
+  pending = (url) => (url === positions ? Promise.resolve(Response.json({ items: [item] })) : undefined);
+  await startEdit({ ...manual, positionId: null, positionItemId: 'copy' });
+  const label = item.name ? '本单复制1' : '（不在可见范围）';
+  expect(row('manual').cells[3]?.textContent).toBe(label);
+  expect(field('本单职位')?.textContent).toContain(label);
+  expect(document.body.textContent).not.toMatch(uuid);
+  await pick('职务', '其他职务');
+  status = 400;
+  await click('保存');
+  if (item.postId) expect(writes).toEqual([]);
+  else {
+    expect(writes).toEqual([patch({ postId: 'otherPost' })]);
+    expect(modal().textContent).toContain('保存被拒400');
+    expect(button('保存', modal()).disabled).toBe(false);
+  }
+  expect(reads.filter((url) => url === positions)).toHaveLength(item.name ? 2 : Number(!!item.postId));
+  expect(document.body.textContent).not.toMatch(uuid);
+});
