@@ -437,14 +437,26 @@ it('A2 换类型重选原因和表单，换目标清职位，换员工和重开�
   await click('保存');
   expect(writes).toHaveLength(1);
 });
-it.each(['POST', 'DELETE'])('A3 %s 结果未知跨三区同槽，类型、版本均须精确匹配，不能重发', async (method) => {
+it.each(['POST', 'DELETE', 'PATCH'])('A3 %s 结果未知跨三区同槽，类型、版本均须精确匹配，不能重发', async (method) => {
   await open();
   status = 0;
-  if (method === 'POST') {
-    await fill();
+  if (method === 'DELETE') await remove();
+  else {
+    if (method === 'POST') await fill();
+    else {
+      await click(edit, row('manual'));
+      await pick('直属经理', '合成员工乙');
+    }
     await click('保存');
     await click('取消');
-  } else await remove();
+  }
+  const command = store.get(JSON.stringify([session.tenantId, session.identityKey, detail + '/org-items']))?.command;
+  if (method === 'PATCH') {
+    expect(writes).toEqual([patch({ directManagerId: b })]);
+    expect(button(add).disabled).toBe(true);
+    expect(button('删除', row('manual')).disabled).toBe(true);
+    expect(button(edit, row('manual')).disabled).toBe(true);
+  }
   expect(
     store.get(JSON.stringify([session.tenantId, session.identityKey, detail + '/org-items']))?.context?.section,
   ).toBe('transfer');
@@ -452,7 +464,7 @@ it.each(['POST', 'DELETE'])('A3 %s 结果未知跨三区同槽，类型、版本
   expect(button('新建职位').disabled).toBe(true);
   await click(org);
   expect(button('新建组织').disabled).toBe(true);
-  const type = method + ' ' + collection + '/:id/transfer-items' + (method === 'DELETE' ? '/:id' : '');
+  const type = method + ' ' + collection + '/:id/transfer-items' + (method === 'POST' ? '' : '/:id');
   resultType = type.replace('transfer', 'position');
   await click('查询结果');
   expect(button('新建组织').disabled).toBe(true);
@@ -465,6 +477,12 @@ it.each(['POST', 'DELETE'])('A3 %s 结果未知跨三区同槽，类型、版本
   await click('查询结果');
   expect(button(add).disabled).toBe(false);
   expect(writes).toHaveLength(1);
+  if (method === 'PATCH') {
+    expect(command?.id).toBeTruthy();
+    const path = '/api/tenant/commands/' + command!.id + '/result';
+    expect(reads.filter((url) => url.includes('/commands/'))).toEqual([path, path, path]);
+    expect(button('删除', row('manual')).disabled).toBe(false);
+  }
 });
 it.each(['org', 'position'])('A3 %s 删除未知也锁住人员操作', async (section) => {
   await open(section);
@@ -1367,4 +1385,173 @@ it('E2 换部门和类型时只读旧职位、旧原因也从草稿中消失，�
   expect(field('职位')?.textContent).toContain('--');
   expect(field('调动原因')?.textContent).toContain('--');
   expect(modal().textContent).toContain('保存被拒403');
+});
+
+it('P2-3 核对区按重读生效日解析最新职位、类型和原因，旧值仍按原日', async () => {
+  const future = crypto.randomUUID();
+  const newPosition = '/api/tenant/job/positions/' + future + '?asOf=';
+  const latest = { ...manual, positionId: future, transferTypeCode: 'later', reasonCode: 'laterReason' };
+  pending = (url) => {
+    if (url === newPosition + fixture.later) return Promise.resolve(Response.json({ id: future, name: '次日职位' }));
+    if (url === catalogPath + '?initiator=hr&effectiveDate=' + fixture.later)
+      return Promise.resolve(
+        Response.json({
+          ...catalog,
+          types: [{ code: 'later', name: '次日类型', formId: 'formC' }],
+          reasons: [{ code: 'laterReason', name: '次日原因', transferTypeCode: 'later' }],
+        }),
+      );
+  };
+  await startEdit(manual, latest);
+  await pick('直属经理', '合成员工乙');
+  status = 409;
+  await click('保存');
+  const rows = [...modal().querySelectorAll('tbody tr')];
+  for (const [label, before, after] of [
+    ['职位', '现有职位', '次日职位'],
+    ['调动类型', '平调', '次日类型'],
+    ['调动原因', '平调原因', '次日原因'],
+  ]) {
+    const cells = rows.find((r) => r.querySelector('td')?.textContent === label)?.querySelectorAll('td');
+    expect(cells?.[1]?.textContent).toContain(before);
+    expect(cells?.[2]?.textContent).toContain(after);
+    expect(cells?.[2]?.textContent).not.toContain('不在可见范围');
+  }
+  expect(reads).not.toContain(newPosition + fixture.date);
+  expect(document.body.textContent).not.toMatch(uuid);
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+});
+
+async function saveManagerOnly() {
+  expect(document.body.textContent).not.toMatch(uuid);
+  await pick('直属经理', '合成员工乙');
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+}
+
+it.each(['停用', '预览无名称'])('P2-4 部门%s时显示明细披露的当前名称，不扩展可选部门', async (mode) => {
+  const stopped = mode === '停用';
+  if (!stopped) {
+    const request = fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const response = await request(url, init);
+      if (url !== detail + '/preview') return response;
+      const preview = await response.json();
+      preview.roots[0].name = null;
+      return Response.json(preview);
+    });
+  }
+  await startEdit({ ...manual, departmentId: stopped ? 'stop' : 'old', departmentName: '明细返回的部门' });
+  expect(row('manual').textContent).toContain('明细返回的部门');
+  const select = field('目标部门')!.querySelector('select')!;
+  expect(select.selectedOptions[0]?.textContent).toBe('明细返回的部门');
+  expect([...select.options].filter((option) => !option.disabled).map((option) => option.value)).toEqual([
+    '',
+    'old',
+    'new',
+  ]);
+  await saveManagerOnly();
+});
+
+it('P2-4 调动类型被裁剪时保留可见的当前原因，只可选通用原因', async () => {
+  hidden.add('transferItems.employeeId');
+  const first: TransferRow = { ...manual };
+  delete first.employeeId;
+  delete first.transferTypeCode;
+  delete first.formId;
+  await startEdit(first);
+  expect(row('manual').textContent).toContain('平调原因');
+  expect(field('调动类型')).toBeUndefined();
+  expect(selected('调动原因')).toBe('平调原因');
+  expect((await options('调动原因')).map((el) => el.textContent)).toEqual(['通用原因']);
+  await saveManagerOnly();
+});
+
+it('P2-4 部门被裁剪时保留可见的当前本单职位，不额外开放候选', async () => {
+  hidden.add('transferItems.departmentId');
+  const first: TransferRow = { ...manual, positionId: null, positionItemId: local };
+  delete first.departmentId;
+  delete first.departmentItemId;
+  delete first.departmentName;
+  await startEdit(first);
+  expect(row('manual').textContent).toContain('新部门职位');
+  expect(field('目标部门')).toBeUndefined();
+  expect(selected('本单职位')).toBe('新部门职位');
+  expect(await options('本单职位')).toHaveLength(0);
+  await saveManagerOnly();
+});
+
+it('P2-5 断网回查原单只展示原职位，不能盖掉换部门时已清空的只读职位', async () => {
+  readonly.add('transferItems.positionId');
+  await startEdit();
+  await pick('目标部门', '本单部门1');
+  expect(field('职位')?.textContent).toContain('--');
+  status = 0;
+  await click('保存');
+  await click('回查原单', modal());
+  expect(modal().querySelector('table')?.textContent).toContain('现有职位');
+  expect(field('职位')?.textContent).toContain('--');
+  expect(field('目标部门')!.querySelector('select')!.value).toBe('new');
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(writes).toEqual([patch({ department: { itemId: 'new' }, positionId: null })]);
+});
+
+it('P2-6 回查人员列表途中关窗，迟到结果不发布，同一命令仍锁定且可再次回查', async () => {
+  await open();
+  await click(edit, row('manual'));
+  await pick('直属经理', '合成员工乙');
+  status = 0;
+  await click('保存');
+  const release = defer((url) => url === list);
+  await click('回查原单', modal());
+  expect(reads.filter((url) => url === list)).toHaveLength(2);
+  await click('取消', modal());
+  expect(button(add).disabled).toBe(true);
+  pending = undefined;
+  await release({ items: [{ ...original, departmentName: '迟到的部门' }] });
+  expect(row('manual').textContent).toContain('已有部门');
+  expect(row('manual').textContent).not.toContain('迟到的部门');
+  expect(button('删除', row('manual')).disabled).toBe(true);
+  pending = (url) =>
+    url === list
+      ? Promise.resolve(Response.json({ items: [{ ...original, departmentName: '新回查部门' }] }))
+      : undefined;
+  await click('回查原单');
+  expect(row('manual').textContent).toContain('新回查部门');
+  expect(reads.filter((url) => url === list)).toHaveLength(3);
+  expect(button(add).disabled).toBe(true);
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+});
+
+it.each([true, false])('P2-7 本单职位调整类型被裁剪、职务可见=%s，不一致时按披露结果处理', async (visible) => {
+  hidden.add('positionItems.adjustType');
+  if (!visible) hidden.add('positionItems.postId');
+  const item = { id: 'copy', name: '本单复制1', orgId: 'old', ...(visible && { postId: post }) };
+  pending = (url) =>
+    url === detail + '/items/position' ? Promise.resolve(Response.json({ items: [item] })) : undefined;
+  await startEdit({ ...manual, positionId: null, positionItemId: 'copy' });
+  expect(field('本单职位')?.textContent).toContain('本单复制1');
+  expect(field('本单职位')?.querySelector('input')).toBeNull();
+  await pick('职务', '其他职务');
+  status = 400;
+  await click('保存');
+  if (visible) expect(writes).toEqual([]);
+  else {
+    expect(writes).toEqual([patch({ postId: 'otherPost' })]);
+    expect(modal().textContent).toContain('保存被拒400');
+    expect(button('保存', modal()).disabled).toBe(false);
+  }
+});
+
+it('P2-8 显式清空虚线经理不再提示继承，撤销后恢复提示，清空仍只发 null', async () => {
+  await startEdit();
+  const placeholder = () => field('虚线经理')?.querySelector('.ant-select')?.textContent;
+  expect(placeholder()).toContain('按调动表单');
+  await click('清空虚线经理', modal());
+  expect(placeholder()).not.toContain('按调动表单');
+  await click('清空虚线经理', modal());
+  expect(placeholder()).toContain('按调动表单');
+  await click('清空虚线经理', modal());
+  await click('保存');
+  expect(writes).toEqual([patch({ dottedManagerId: null })]);
 });
