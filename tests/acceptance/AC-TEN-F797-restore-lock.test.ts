@@ -90,6 +90,9 @@ it('DEC-1582：换行、别名、再导出与命名空间都不能绕过恢复�
   ).toEqual(['restoreTenant', 'openRestoredTenant']);
   expect(bypasses(path, "export { mirrorAuthorization as write } from '@italent/db'")).toEqual(['mirrorAuthorization']);
   expect(bypasses(path, "import * as db from '@italent/db'; db.importTenantBackup()")).toEqual(['importTenantBackup']);
+  expect(bypasses(path, "import * as db from '@italent/db'; const { ['importTenantBackup']: load } = db")).toEqual([
+    'importTenantBackup',
+  ]);
   expect(bypasses(path, "import * as api from '@italent/api'; api['restoreTenant']()")).toEqual(['restoreTenant']);
   expect(bypasses(path, "const { mirrorAuthorization: write } = await import('@italent/db')")).toEqual([
     'mirrorAuthorization',
