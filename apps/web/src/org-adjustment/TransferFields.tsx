@@ -1,4 +1,4 @@
-import { Button, ConfigProvider, Form, Select, Space } from 'antd';
+import { Button, ConfigProvider, Descriptions, Form, Select, Space } from 'antd';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormField } from '../foundation/FormOverlay.js';
 import { useFormLock } from '../foundation/forms/FormLock.js';
@@ -44,6 +44,7 @@ export interface TransferOptions {
 type Sources = { date: string; nodes: PreviewNode[]; catalog?: TransferCatalog; jobs: OrgItem[] };
 type ControlProps = Sources & {
   base?: Values;
+  current?: string;
   name: string;
   label: string;
   value?: string;
@@ -61,7 +62,7 @@ function reasons(catalog: TransferCatalog | undefined, type: unknown) {
   return catalog?.reasons.filter((r) => r.transferTypeCode === null || r.transferTypeCode === type) ?? [];
 }
 
-function Control({ name, label, date, nodes, catalog, jobs, value, disabled, onChange, base }: ControlProps) {
+function Control({ name, label, date, nodes, catalog, jobs, value, disabled, onChange, base, current }: ControlProps) {
   const form = Form.useFormInstance();
   const type = Form.useWatch('transferTypeCode', { form, preserve: true });
   const department = Form.useWatch('departmentId', { form, preserve: true });
@@ -88,8 +89,13 @@ function Control({ name, label, date, nodes, catalog, jobs, value, disabled, onC
     onChange?.(dotted && base ? (next ?? initial) : next);
   });
   const props = { value, disabled, onChange: change };
-  if (name === 'departmentId')
-    return <RefSelect {...props} label={label} nodes={nodes} onChange={(e) => change(e.target.value)} />;
+  // 当前值复用名称投影，不补进可选范围。
+  const fallback = value && value === base?.[name] ? current : undefined;
+  if (name === 'departmentId') {
+    const choices = nodes.map((n) => (fallback && n.key === value ? { ...n, name: fallback } : n));
+    const departmentProps = { ...props, label, nodes: choices, fallback };
+    return <RefSelect {...departmentProps} onChange={(e) => change(e.target.value)} />;
+  }
   const kind = jobReferences[name];
   // 虚拟列表会把原始 value 放进读屏选项。调动候选只呈现名称。
   if (kind)
@@ -117,8 +123,8 @@ function Control({ name, label, date, nodes, catalog, jobs, value, disabled, onC
       filterOption={false}
       onSearch={person ? search : undefined}
       options={options}
-      placeholder={dotted ? text.inheritDotted : label}
-      labelRender={(item) => item.label ?? (person && value ? <PersonName id={value} /> : hidden)}
+      placeholder={dotted && !cleared ? text.inheritDotted : label}
+      labelRender={(item) => item.label ?? (person && value ? <PersonName id={value} /> : (fallback ?? hidden))}
       loading={remote.loading}
       notFoundContent={remote.error ? pageText.candidateFailed : undefined}
     />
@@ -170,20 +176,22 @@ export function useTransferFields(
     const access = { ...config.access(name) };
     if ((base && name === 'employeeId') || localOnly) access.editable = false;
     const required = (!base || name in base) && ['employeeId', 'departmentId', 'transferTypeCode'].includes(name);
-    const control = active && <Control key={date} {...source} name={name} label={label} base={base} />;
+    const props = { ...source, name, label, base, current: view.display[name] };
+    if (jobReferences[name] && !state?.editedFields.includes(name)) props.date = view.date;
+    const control = active && <Control key={date} {...props} />;
     const rules: FormField['rules'] = [{ required }];
     if (name === 'departmentId') rules.push(...refField(name, label, nodes, access, false, base?.[name]).rules);
-    if (name === 'positionItemId' || name === 'transferTypeCode' || name === 'reasonCode') {
+    const checkPost = name === 'postId' && !!base?.positionItemId;
+    if (checkPost || name === 'positionItemId' || name === 'transferTypeCode' || name === 'reasonCode') {
       rules.push(({ getFieldValue: get }) => ({
         async validator(_, value) {
-          const unchanged = value === base?.[name];
-          if (!value || (unchanged && name !== 'positionItemId')) return;
-          if (name === 'positionItemId') {
-            const job = localJobs(source.jobs, get('departmentId')).find((j) => j.id === value);
-            if (unchanged && (!job || get('postId') === base?.postId)) return;
-            if (!job) throw new Error(text.refGone);
+          if (!value || value === base?.[name]) return;
+          if (name === 'positionItemId' || checkPost) {
+            const jobs = checkPost ? source.jobs : localJobs(source.jobs, get('departmentId'));
+            const job = jobs.find((j) => j.id === get('positionItemId'));
+            if (!job && !checkPost) throw new Error(text.refGone);
             const post = get('postId');
-            if (post && job.postId && job.postId !== post) throw new Error(text.postMismatch);
+            if (post && job?.postId && job.postId !== post) throw new Error(text.postMismatch);
             return;
           }
           const types = catalog.data?.types;
@@ -196,6 +204,14 @@ export function useTransferFields(
     fields.push({ name, label, access, control, rules, requiredMark: required, display });
   }
   const body = (values: Values) => transferBody(values, nodes, catalog.data!, base);
+  if (view.original) {
+    const items = fields
+      .filter((field) => field.access.visible)
+      .map(({ name, label }) => ({ key: name, label, children: view.original?.[name] }));
+    const display = <Descriptions column={1} size="small" items={items} />;
+    const access = { visible: true, editable: false };
+    fields.push({ name: 'original', label: messages.originalHint, access, control: null, display });
+  }
   const warning = catalog.error || local.error ? messages.failedRead : undefined;
   function resetSources() {
     catalog.refresh();
@@ -209,6 +225,9 @@ export function useTransferFields(
 function useTransferView(source: Sources, config?: TransferOptions, base?: Values, state?: Submission) {
   const { date, nodes, jobs, catalog } = source;
   const current = state?.latest?.values ?? base;
+  const latestDate = base && date && typeof current?.effectiveDate === 'string' ? current.effectiveDate : date;
+  const changedDate = config && base && latestDate && latestDate !== date;
+  const latestCatalog = useRemote<TransferCatalog>(changedDate ? catalogPath + latestDate : null);
   const changes = config && base && state?.status === 'conflict' ? state.differences?.slice() : undefined;
   // DEC-1529：内核把空值视作相同，重读裁掉原本为空的字段也须提示。
   if (changes && base && state?.latest) {
@@ -226,11 +245,11 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
     const visible = access?.visible && base;
     const localOnly = field === 'positionItemId' && !config?.showLocal;
     const readonly = field === 'employeeId' || !access?.editable || localOnly;
-    function useName(value: unknown) {
+    function useName(value: unknown, asOf = date) {
       const id = visible && typeof value === 'string' && value;
       const kind = jobReferences[field];
       let path = null;
-      if (id && date && kind) path = `${referencePath(kind)}/${id}?asOf=${date}`;
+      if (id && asOf && kind) path = `${referencePath(kind)}/${id}?asOf=${asOf}`;
       if (id && people.includes(field) && id !== 'clear') path = '/api/tenant/personnel/employees/' + id;
       const { data } = useRemote<JobRow>(path);
       if (!visible || value === undefined) return hidden;
@@ -243,12 +262,15 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
         return typeof name === 'string' ? name : (nodes.find((n) => n.key === id)?.name ?? hidden);
       }
       if (field === 'positionItemId') return jobs.find((j) => j.id === id)?.name ?? hidden;
-      const codes = field === 'reasonCode' ? catalog?.reasons : catalog?.types;
+      const directory = asOf === date ? catalog : latestCatalog.data;
+      const codes = field === 'reasonCode' ? directory?.reasons : directory?.types;
       return codes?.find((entry) => entry.code === id)?.name ?? hidden;
     }
-    const latest = useName(readonly || original || diff ? current?.[field] : undefined);
-    display[field] = latest;
-    return { field, latest, before: useName(diff?.before), mine: useName(diff?.mine) };
+    const lookup = readonly || (!jobReferences[field] && !people.includes(field));
+    const latest = useName(lookup || original || diff ? current?.[field] : undefined, latestDate);
+    const before = useName(original && lookup ? base?.[field] : diff?.before);
+    display[field] = original ? before : latest;
+    return { field, latest, before, mine: useName(diff?.mine) };
   }
   const labels = [
     useLabels('employeeId'),
@@ -263,10 +285,10 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
     useLabels('reasonCode'),
   ];
   if (base && original && state) {
-    // 结果未知时原单仅供查看，锁定的控件全部保留原始草稿，不把显示名回填到引用字段。
-    const latest = { ...original, values: display };
-    return { display, state: { ...state, latest, editedFields: state.editableFields } };
+    // 回查结果单独展示，不交给表单回填，联动清空的只读字段也保留草稿。
+    const values = Object.fromEntries(labels.map(({ field, latest }) => [field, latest]));
+    return { display, date, state: { ...state, latest: undefined }, original: values };
   }
   const differences = changes?.map((d) => labels.find((item) => item.field === d.field) ?? d);
-  return { display, state: state && differences ? { ...state, differences } : state };
+  return { display, date: latestDate, state: state && differences ? { ...state, differences } : state };
 }
