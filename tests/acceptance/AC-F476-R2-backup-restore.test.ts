@@ -5,13 +5,13 @@
  * P3-1：同一租户里再放“非空上限”与“空数组上限 []”各一份，三种语义恢复后都不得互相变形
  * （null 仍是 SQL NULL，不是 jsonb 'null'；[] 仍是空数组，不得变成 NULL——否则从“压到零字段”变成“不设上限”）。
  */
-import { restoreTenant } from '@italent/api';
 import { exportTenantBackup, sql, withTenant, type Db } from '@italent/db';
 import { createTestDb, useTestDb } from '@italent/testkit';
 import { afterAll, describe, expect, it } from 'vitest';
 import { approvalWorld, TRANSFER_NODES, transferScene } from './AC-APV-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { cmd } from './support/tenant-api.js';
+import { restoreTenant } from './support/tenant-restore.js';
 
 const testDb = useTestDb();
 const handles: { close(): Promise<void> }[] = [];
