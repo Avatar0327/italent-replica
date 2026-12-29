@@ -264,9 +264,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/approval-edit.ts#transferPatchOf': [
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
-  'apps/api/src/modules/org-adjustment/approval-part-time.ts#assertTargets': [
-    'apps/api/src/modules/employment/part-time/read.ts#partTimeNotFound',
-  ],
   'apps/api/src/modules/org-adjustment/approval-part-time.ts#judgePartTimeEdits': [
     'apps/api/src/modules/employment/part-time/read.ts#partTimeNotFound',
     'apps/api/src/modules/employment/part-time/validation.ts#requirePartTimeRecordScope',
@@ -306,10 +303,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/approval-part-time.ts#visibleEdits': [
     'apps/api/src/modules/employment/part-time/read.ts#partTimeNotFound',
-    '#assertTargets',
     '#forPreview',
     '#plan',
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertPartTimesVisible',
+    'apps/api/src/modules/org-adjustment/part-time-positions.ts#checkPartTimePositions',
   ],
   'apps/api/src/modules/org-adjustment/baseline.ts#rebase': [
     'apps/api/src/modules/org-adjustment/items-store.ts#auditItem',
@@ -1462,6 +1459,16 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org/validation.ts#invalid',
     'packages/domain/src/contracts/rules.ts#addDays',
   ],
+  'apps/api/src/modules/org-adjustment/part-time-positions.ts#checkPartTimePositions': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    'apps/api/src/modules/employment/context.ts#requireScopedEmploymentObject',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    '#missing',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+  ],
+  'apps/api/src/modules/org-adjustment/part-time-positions.ts#missing': [
+    'apps/api/src/modules/org-adjustment/hidden-rows.ts#ROW_NOT_FOUND',
+  ],
   'apps/api/src/modules/org-adjustment/part-time-read.ts#codes': [
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_SECTION_FIELDS',
   ],
@@ -2090,9 +2097,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/establishment-items.ts#persistEstablishment',
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenTransferIds',
     'apps/api/src/modules/org-adjustment/part-time-rebase.ts#rebasePartTimes',
-    'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
     'apps/api/src/modules/org-adjustment/position-items.ts#persistPosition',
-    'apps/api/src/modules/org-adjustment/position-items.ts#positionBase',
     '#BASE',
     '#OBJECT',
     '#itemCommand',

@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { authorizeEstablishment, loadEstablishments } from './establishment-items.js';
 import { judgedWrite, rejudgeBases, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
 import { authorizePartTimeRows, type PartTimeReceipt } from './part-time-rebase.js';
-import { authorizePosition, loadPositions } from './position-items.js';
+import { authorizePosition, loadPositions, type PositionChange } from './position-items.js';
 import { isUuid, orgAdjustmentPositionItems, orgAdjustmentTransferItems, sql, type Tx } from '@italent/db';
 import { getTableColumns } from 'drizzle-orm';
 import { MODULE_OBJECTS, ORG_ADJUSTMENT_OBJECT_CODE, ORG_ADJUSTMENT_APPROVAL_STATUS as STATUS } from '@italent/domain';
@@ -245,22 +245,30 @@ export async function authorizePositionAndEstablishmentRows(
   deps: OwnerDeps,
   ctx: TenantContext,
   stored: AdjustmentView,
+  rebases?: PositionChange[],
 ): Promise<JudgedBasis[]> {
   const positions = await loadPositions(tx, ctx.tenantId, stored.id);
   const establishments = await loadEstablishments(tx, ctx.tenantId, stored.id);
   const bases: JudgedBasis[] = [];
-  for (const after of positions) bases.push(await authorizePosition(tx, deps, ctx, stored, { before: null, after }));
+  for (const after of positions)
+    bases.push(await authorizePosition(tx, deps, ctx, stored, { before: null, after }, false, rebases));
   for (const after of establishments)
     bases.push(await authorizeEstablishment(tx, deps, ctx, stored, { before: null, after }));
   return bases;
 }
 
 /** 调动、职位、编制和兼职行一并重判；路由 9 整单刷新用。 */
-export async function authorizeDetailRows(tx: Tx, deps: OwnerDeps, ctx: TenantContext, stored: AdjustmentView) {
+export async function authorizeDetailRows(
+  tx: Tx,
+  deps: OwnerDeps,
+  ctx: TenantContext,
+  stored: AdjustmentView,
+): Promise<{ receipt: WholeReceipt; rebases: PositionChange[] }> {
   const transfers = await authorizeTransferRows(tx, deps, ctx, stored);
   const partTime = await authorizePartTimeRows(tx, deps, ctx, stored);
-  const details = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
-  return wholeReceipt(transfers, partTime, details);
+  const rebases: PositionChange[] = [];
+  const details = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored, rebases);
+  return { receipt: wholeReceipt(transfers, partTime, details), rebases };
 }
 
 /** 撤回口径（路由 11、审批中心撤回）：没有按钮，主对象 update + 主体组织与调整范围（同路由 1）。 */

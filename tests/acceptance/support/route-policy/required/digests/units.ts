@@ -1706,7 +1706,7 @@ export const DIGESTS: Digests = {
   'apps/api/src/modules/org-adjustment/position-items.ts': {
     anchorsReachable: '04e792f98503',
     authorizePositionWrites: 'eb4697165d3a',
-    positionAnchors: 'ac6dad1bbc4c',
+    positionAnchors: '38d58234d67c',
     positionButton: 'a70d64fe1e54',
   },
   'apps/api/src/modules/org-adjustment/position-routes.ts': {
@@ -1738,13 +1738,13 @@ export const DIGESTS: Digests = {
     'route:POST /api/tenant/org-adjustment/adjustments/:id/check': 'c1845cbb06c3',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': 'efd71fd9aacd',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': 'f575fa6e55d6',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': '606137a09b87',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': '2ffc07e20c19',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': 'fbb4559adbd8',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
   },
   'apps/api/src/modules/org-adjustment/submission.ts': {
-    authorizeDetailRows: 'fa6a0628a2c3',
+    authorizeDetailRows: 'f25e327af173',
     authorizeStoredOrgFields: '5109259ee153',
     authorizeSubmissionFields: '37185e339f21',
     authorizeSubmissionScope: 'b9d65d240c23',
@@ -3966,7 +3966,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/org-items.ts#rewrite': '851076370473',
   'apps/api/src/modules/org-adjustment/position-items.ts#anchorsReachable': '84e84db65e70',
   'apps/api/src/modules/org-adjustment/position-items.ts#authorizePositionWrites': 'f5950493ff7d',
-  'apps/api/src/modules/org-adjustment/position-items.ts#positionAnchors': '1fc940396f1d',
+  'apps/api/src/modules/org-adjustment/position-items.ts#positionAnchors': '77a8773ccddb',
   'apps/api/src/modules/org-adjustment/position-items.ts#positionButton': '831b1bd73acc',
   'apps/api/src/modules/org-adjustment/position-routes.ts#OBJECT': 'cf8fc6ec6494',
   'apps/api/src/modules/org-adjustment/position-routes.ts#positionCommand': '80c7cb4318d4',
@@ -4004,7 +4004,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/org-items':
     'a5403cd166fb',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
-    '645b694a7704',
+    '5f2ac958f3ef',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
     '2743c3038a52',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/void':

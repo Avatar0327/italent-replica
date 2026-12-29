@@ -1,6 +1,6 @@
 /** R2-T08 §4.4、§6.3：审批中编辑兼职，新旧两侧先整批判可达，再逐行判写权。 */
 import { isDeepStrictEqual } from 'node:util';
-import { and, eq, inArray, jobPositionObjects, type Tx } from '@italent/db';
+import type { Tx } from '@italent/db';
 import { z } from 'zod';
 import { addDays, ORG_ADJUSTMENT_OBJECT_CODE as OBJECT } from '@italent/domain';
 import { AppError } from '../../errors.js';
@@ -24,6 +24,7 @@ import {
   type PartTimeItem,
   type PartTimePatch,
 } from './part-time-items.js';
+import { checkPartTimePositions, type PositionScopes } from './part-time-positions.js';
 import { anchorOrg } from './position-items.js';
 import { orgSectionDisclosed } from './disclosure.js';
 import { getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
@@ -33,6 +34,7 @@ export const PART_TIME_PREFIX = 'partTimeItems.';
 const itemRef = z.strictObject({ itemRef: z.string() });
 type Patches = Map<string, PartTimePatch>;
 export interface EditRefs {
+  previewPositions: PositionScopes;
   beforeRefs: PartTimeRefs;
   afterRefs: PartTimeRefs;
   previewRefs: PartTimeRefs | null;
@@ -40,6 +42,7 @@ export interface EditRefs {
 
 export interface PartTimeEdit extends EditRefs {
   section: 'partTime';
+  positions: PositionScopes;
   before: PartTimeItem;
   after: PartTimeItem;
   basis: JudgedBasis;
@@ -145,18 +148,6 @@ async function plan(tx: Tx, ctx: ApprovalContext, world: ItemWorld, patches: Pat
   return { changes, deps, effectiveDate, approvalSubjectOrgId };
 }
 
-/** 直接引用也在写入前整批判存在，不能由外键报错或区分陌生部门与不可见部门。 */
-async function assertTargets(tx: Tx, world: ItemWorld, targets: PartTimeItem[]) {
-  if (targets.some((row) => row.departmentId && !world.orgs.has(row.departmentId))) throw partTimeNotFound();
-  const ids = new Set(targets.flatMap((row) => row.positionId ?? []));
-  if (!ids.size) return;
-  const positions = await tx
-    .select({ id: jobPositionObjects.id })
-    .from(jobPositionObjects)
-    .where(and(eq(jobPositionObjects.tenantId, world.tenantId), inArray(jobPositionObjects.id, [...ids])));
-  if (positions.length !== ids.size) throw partTimeNotFound();
-}
-
 // 预检只解析这一侧兼职引用的职位，避免无关职位的无效锚点中断整批判权。
 function forPreview(world: ItemWorld, rows: PartTimeItem[], preview: boolean) {
   if (!preview) return world;
@@ -218,18 +209,28 @@ async function visibleEdits(
     forPreview(world, targets, preview),
     saved?.map((r) => r.afterRefs),
   );
+  if (!saved && targets.some((row) => row.departmentId && !world.orgs.has(row.departmentId))) throw partTimeNotFound();
+  if (!scope) throw partTimeNotFound();
+  const positions = new Map<string, PositionScopes>();
+  const emp = { ...ctx, scope };
+  for (const change of changes) {
+    const { before, prior } = change;
+    // 预检和正式判权之间职位可能换部门。重放要用现权复核两次实际依据。
+    if (prior) await checkPartTimePositions(tx, deps, emp, effectiveDate, change, prior.previewPositions ?? []);
+    const savedPositions = prior ? (prior.positions ?? []) : undefined;
+    positions.set(before.id, await checkPartTimePositions(tx, deps, emp, effectiveDate, change, savedPositions));
+  }
   if (preview) {
     for (const { id } of rows) {
       stage.captured.set(id, {
+        previewPositions: positions.get(id)!,
         beforeRefs: beforeRefs.get(id)!,
         afterRefs: afterRefs.get(id)!,
         previewRefs: original?.get(id) ?? null,
       });
     }
   }
-  if (!saved) await assertTargets(tx, world, targets);
-  if (!scope) throw partTimeNotFound();
-  return { deps, changes, rows, view, scope, beforeRefs, afterRefs };
+  return { deps, changes, rows, view, scope, beforeRefs, afterRefs, positions };
 }
 
 export async function judgePartTimeEdits(
@@ -239,7 +240,7 @@ export async function judgePartTimeEdits(
   world: ItemWorld,
   patches: Patches,
   stage: Stage,
-) {
+): Promise<PartTimeEdit[]> {
   const edits: PartTimeEdit[] = [];
   if (!patches.size) return edits;
   try {
@@ -275,6 +276,8 @@ export async function judgePartTimeEdits(
       if (source) sources.set(source.id, source);
       edits.push({
         section: 'partTime',
+        previewPositions: checked.previewPositions,
+        positions: visible.positions.get(before.id)!,
         beforeRefs: includePreview(beforeRefs.get(before.id)!, checked.beforeRefs),
         afterRefs: includePreview(afterRefs.get(before.id)!, checked.afterRefs),
         previewRefs: checked.previewRefs,

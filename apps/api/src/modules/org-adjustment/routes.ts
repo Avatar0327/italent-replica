@@ -86,7 +86,7 @@ import { createSchema, normalizeHead, patchSchema } from './validation.js';
 import { authorizeTransferRows, rejudgeTransfers, transferGate, type TransferReceipt } from './transfer-access.js';
 import type { TransferGate } from './transfer-items.js';
 import { positionCommand, registerPositionRoutes } from './position-routes.js';
-import { authorizePositionCascade, loadPositions, persistPosition, positionBase } from './position-items.js';
+import { authorizePositionCascade, persistPosition } from './position-items.js';
 import { projectPartTime } from './part-time-read.js';
 import { authorizePartTimeRows, rebasePartTimes, type PartTimeReceipt } from './part-time-rebase.js';
 import { rebaseAllTransfers } from './transfer-rebase.js';
@@ -436,7 +436,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const [code, level] = HEAD_BUTTONS.update;
     await button(deps, ctx, OBJECT, code, level);
     const gate = transferGate(deps, ctx);
-    let receipt: WholeReceipt;
+    let judged: Awaited<ReturnType<typeof authorizeDetailRows>>;
     return itemCommand(c, deps, ctx, id, input, {
       button: [OBJECT, code, level],
       orgIds: ({ items }) => rowOrgs(items),
@@ -446,19 +446,14 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         if ((await hiddenTransferIds(tx, deps, ctx, id, rows.hidden)).size > 0) {
           throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         }
-        receipt = await authorizeDetailRows(tx, deps, ctx, view);
+        judged = await authorizeDetailRows(tx, deps, ctx, view);
       },
       execute: async (tx, commandCtx, orgIds) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-        for (const before of await loadPositions(tx, ctx.tenantId, id)) {
-          const base = await positionBase(tx, before, view.effectiveDate);
-          if (base)
-            await persistPosition(tx, commandCtx, view, {
-              before,
-              after: { ...before, baseVersionId: base.versionId },
-            });
-        }
+        // 正式事务的 before 已重新判权并替换只读快照，只有 receipt 进入台账。
+        const { receipt, rebases } = judged;
+        for (const change of rebases) await persistPosition(tx, commandCtx, view, change);
         for (const before of await loadEstablishments(tx, ctx.tenantId, id)) {
           const base = before.orgId ? await currentCapacity(tx, ctx.tenantId, before.orgId, view.effectiveDate) : null;
           if (base)
