@@ -13,7 +13,15 @@ import { useCreateAccess, type Props } from './CreateActions.js';
 import { executionColumns } from './DetailSections.js';
 import { EditorActions } from './EditorActions.js';
 import { text } from './messages.js';
-import { detailPath, itemValues, missing, type Detail, type OrgItem } from './model.js';
+import {
+  detailPath,
+  isDeactivationTransfer,
+  itemValues,
+  missing,
+  retargetFields,
+  type Detail,
+  type OrgItem,
+} from './model.js';
 import { itemsTable, PositionEditor, type Items } from './PositionItems.js';
 
 const labels = text.transferFields;
@@ -81,6 +89,9 @@ function TransferTable({ row, remote, editor, positions, orgs, access, allowed, 
   const lookup = editor && localJobs && rows.some((r) => r.positionItemId);
   const local = useRemote<Items>(lookup ? detailPath(row.id) + '/items/position' : null);
   const jobs = (positions ?? local.data)?.items;
+  const canRetarget = editButton && retargetFields.some((key) => access(key).editable);
+  const needSources = canRetarget && rows.some(isDeactivationTransfer);
+  const sources = useRemote<Items>(needSources ? detailPath(row.id) + '/items/org' : null);
   const departments = editor
     ? flat(editor.roots).map((n) => ({ id: n.itemId, name: n.mark === 'deactivated' ? null : n.name }))
     : orgs?.items;
@@ -123,6 +134,13 @@ function TransferTable({ row, remote, editor, positions, orgs, access, allowed, 
   );
   if (!editor) return itemsTable(remote, columns, text.transferItems);
 
+  function canEdit(item: OrgItem) {
+    if (item.generatedByItemId === null) return true;
+    if (!canRetarget || !isDeactivationTransfer(item)) return false;
+    // DEC-1572②：只有明确读到关闭才能排除，来源缺失、在途或失败均交服务端判断。
+    const source = sources.data?.items.find((org) => org.id === item.generatedByItemId);
+    return source?.batchTransfer !== false;
+  }
   function removable(item: OrgItem) {
     if (!allowed || item.generatedByItemId !== null) return false;
     // 删除按旧值验权。被裁剪的可选项和虚线经理的清空意图只能由服务端判定。
@@ -135,7 +153,7 @@ function TransferTable({ row, remote, editor, positions, orgs, access, allowed, 
     title: text.action,
     render: (_, item) => (
       <Space wrap>
-        {editButton && item.generatedByItemId === null && editButton(item)}
+        {editButton && canEdit(item) && editButton(item)}
         {removable(item) && <EditorActions {...editor} section="transfer" item={item} canRemove />}
       </Space>
     ),

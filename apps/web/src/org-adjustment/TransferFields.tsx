@@ -15,7 +15,15 @@ import { jobReferences } from '../transfer/messages.js';
 import type { TransferCatalog } from '../transfer/types.js';
 import { RefSelect, refField } from './CreateActions.js';
 import { text } from './messages.js';
-import { itemValues, missing, transferBody, type OrgItem, type PreviewNode } from './model.js';
+import {
+  isDeactivationTransfer,
+  itemValues,
+  missing,
+  retargetFields,
+  transferBody,
+  type OrgItem,
+  type PreviewNode,
+} from './model.js';
 import type { Items } from './PositionItems.js';
 
 export const catalogPath = TRANSFER_API + '/catalog?initiator=hr&effectiveDate=';
@@ -84,7 +92,7 @@ function Control({ name, label, date, nodes, catalog, jobs, value, disabled, onC
       const reason = form.getFieldValue('reasonCode');
       if (!base || !reasons(catalog, next).some((r) => r.code === reason)) clear('reasonCode');
     }
-    if (name === 'departmentId') clear('positionId', 'positionItemId');
+    if (name === 'departmentId' && !isDeactivationTransfer(base)) clear('positionId', 'positionItemId');
     if (name === 'positionId' && next) clear('positionItemId');
     if (name === 'positionItemId' && next) clear('positionId');
     onChange?.(dotted && base ? (next ?? initial) : next);
@@ -151,17 +159,22 @@ function ReadonlyValue({ name, label }: { name: string; label?: string }) {
 }
 
 export function useTransferFields(
-  config: TransferOptions | undefined,
+  options: TransferOptions | undefined,
   date: string,
   nodes: PreviewNode[],
   base?: Values,
   state?: Submission,
 ) {
+  // 限制同时用于控件、名称投影和内核的可提交字段，保留各字段原有的查看权。
+  const config = options && isDeactivationTransfer(base) ? restricted(options) : options;
   const active = config && (base || config.allowed) && date;
   const catalog = useRemote<TransferCatalog>(active ? catalogPath + date : null);
+  // DEC-1590：主动回查与草稿同时显示，任一引用本单职位都需要查名。
+  // 旧命令的快照已由 conflictView 排除。冲突重读时按回填后的行判断。
   const current = state?.status === 'conflict' && state.latest ? state.latest.values : base;
+  const localRef = current?.positionItemId || state?.latest?.values.positionItemId;
   const candidates = config?.showLocal && config.access('positionId').editable;
-  const localPath = (current?.positionItemId || candidates) && config?.path;
+  const localPath = (localRef || candidates) && config?.path;
   const local = useRemote<Items>(active && localPath ? localPath : null);
   const revision = useRef(config?.revision);
   useLayoutEffect(() => {
@@ -174,7 +187,7 @@ export function useTransferFields(
   const fields: FormField[] = [];
   for (const name of inputs) {
     const localOnly = name === 'positionItemId' && !config.showLocal;
-    if (localOnly && !current?.positionItemId) continue;
+    if (localOnly && !localRef) continue;
     const label = labels[name];
     const access = { ...config.access(name) };
     if ((base && name === 'employeeId') || localOnly) access.editable = false;
@@ -223,6 +236,16 @@ export function useTransferFields(
   }
   const denied = (!base && (!config.allowed || !catalog.data)) || catalog.loading || local.loading;
   return { fields, body, warning, resetSources, denied, state: view.state };
+}
+
+function restricted(options: TransferOptions): TransferOptions {
+  return {
+    ...options,
+    access(name) {
+      const access = options.access(name);
+      return retargetFields.includes(name) ? access : { ...access, editable: false };
+    },
+  };
 }
 
 // 只投影只读值和核对区；名称按原始引用单查，不依赖搜索中的候选。
