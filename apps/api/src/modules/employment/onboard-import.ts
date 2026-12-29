@@ -62,7 +62,7 @@ const types = new Map([
 ]);
 
 function parseCell(data: Data, column: Column, text: string, today: string): ImportReason | undefined {
-  if (isHiddenFieldText(text)) return 'INVALID_FORMAT';
+  if (cleanOnboardCell(text) !== text || isHiddenFieldText(text)) return 'INVALID_FORMAT';
   if (!column.key) return;
   const { key, field, object, limit, required } = column;
   if (!text) return required ? 'REQUIRED' : undefined;
@@ -215,5 +215,6 @@ export async function parseOnboardRows(
 }
 
 export function cleanOnboardCell(text: string): string {
-  return text;
+  // DEC-1596：u 模式保留配对代理项；4b 暂存原始行时也只替换不能进入 jsonb 的字符。
+  return text.replaceAll('\0', '�').replace(/[\uD800-\uDFFF]/gu, '�');
 }

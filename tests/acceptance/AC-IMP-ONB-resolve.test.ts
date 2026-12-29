@@ -360,3 +360,9 @@ it('AC-IMP-ONB V9/V10 READ ONLY 全量引用，200 行与 1 行等次，201 行�
   expect(next).toBeGreaterThan(one);
   expect(next).toBeLessThanOrEqual(2 * one);
 });
+
+it('AC-IMP-ONB V6 DEC-139 部门入职日可用、次日停用，整段不可任职', async () => {
+  const [result] = await x.run([row(2, { F: 'onlyOff', G: before })]);
+  expect(result?.errors).toEqual([disabled('F')]);
+  expect(result?.ids.departmentId).toBeUndefined();
+});
