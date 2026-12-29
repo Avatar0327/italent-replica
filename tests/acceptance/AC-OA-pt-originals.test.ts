@@ -1,4 +1,4 @@
-/** AC-OA-08 / 27 / 39，DEC-1585①：兼职原值跟随建行和刷新时判过权的版本。 */
+/** AC-OA-08 / 27，DEC-1585①：兼职原值跟随建行和刷新时判过权的版本。 */
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
 import { addDays } from '@italent/domain';
@@ -93,7 +93,7 @@ async function scene() {
   return { w, id, date, first, second, target, stop, move, change, originals, snapshot };
 }
 
-it.each(['整单', '单行'])('原兼职三字段被改后仍给建行原值，%s刷新后才更新，同键重放不重写', async (mode) => {
+it.each(['整单', '单行'])('DEC-1585 原兼职三字段被改后仍给建行原值，%s刷新后才更新，同键重放不重写', async (mode) => {
   const { w, id, first, second, target, stop, move, change, originals, snapshot } = await scene();
   await change(stop, second);
   await change(move, target);
@@ -131,7 +131,7 @@ it.each(['整单', '单行'])('原兼职三字段被改后仍给建行原值，%
   expect(JSON.stringify([reply, summary, detail, items, logs])).not.toMatch(privateKeys);
 });
 
-it('审批逐列收回查看权时同步隐藏新旧值，其他列不受影响', async () => {
+it('AC-OA-27 审批逐列收回查看权时同步隐藏新旧值，其他列不受影响', async () => {
   const { w, id, move, second, target, change, snapshot } = await scene();
   const viewer = await w.member('合成审批人');
   const fields = [dept, pos, end];
@@ -155,7 +155,7 @@ it('审批逐列收回查看权时同步隐藏新旧值，其他列不受影响'
   }
 });
 
-it('新增无原值，三列逐一填入都违反 CHECK', async () => {
+it('AC-OA-08 新增无原值，三列逐一填入都违反 CHECK', async () => {
   const w = await ptCrudWorld(database().db, 'pt-empty-base');
   const id = await w.draft();
   const row = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId: w.b });
@@ -172,7 +172,7 @@ it('新增无原值，三列逐一填入都违反 CHECK', async () => {
   }
 });
 
-it('PATCH、审批编辑保留三列，两节点通过并实际执行后仍能读取原值', async () => {
+it('DEC-1472 PATCH、审批编辑保留三列，两节点通过并实际执行后仍能读取原值', async () => {
   const { w, id, date, stop, first, second, originals, snapshot } = await scene();
   const actor = await w.person('合成审批人', w.subject);
   const head = await w.person('合成负责人', w.subject);
@@ -217,7 +217,7 @@ const pid = async (tx: Tx) =>
   resultRows<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() AS pid`))[0]!.pid;
 
 it.skipIf(!process.env.TEST_DATABASE_URL).each(['整单', '单行'])(
-  'PG 双连接：%s刷新判权后原兼职另行提交，落库基线四列仍同版',
+  'DEC-1585 PG 双连接：%s刷新判权后原兼职另行提交，落库基线四列仍同版',
   async (mode) => {
     const { w, id, second, target, move, change } = await scene();
     await change(move, target);

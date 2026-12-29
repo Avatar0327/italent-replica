@@ -1,0 +1,4 @@
+ALTER TABLE "org_adjustment_part_time_items" ADD COLUMN "base_department_id" uuid;--> statement-breakpoint
+ALTER TABLE "org_adjustment_part_time_items" ADD COLUMN "base_position_id" uuid;--> statement-breakpoint
+ALTER TABLE "org_adjustment_part_time_items" ADD COLUMN "base_end_date" date;--> statement-breakpoint
+ALTER TABLE "org_adjustment_part_time_items" ADD CONSTRAINT "org_adjustment_part_time_originals" CHECK ("org_adjustment_part_time_items"."operation" <> 1 OR num_nonnulls("org_adjustment_part_time_items"."base_department_id", "org_adjustment_part_time_items"."base_position_id", "org_adjustment_part_time_items"."base_end_date") = 0);

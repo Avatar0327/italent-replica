@@ -123,13 +123,22 @@ export function mergePartTime(row: PartTimeItem, patch: PartTimePatch): PartTime
   };
 }
 
+/** DEC-1585①：建行和刷新都从判权的同一次读取提取原值，不再按记录 ID 回查。 */
+export function partTimeOriginals(source?: PartTimeSource) {
+  return {
+    baseDepartmentId: source?.departmentId ?? null,
+    basePositionId: source?.positionId ?? null,
+    baseEndDate: source?.endDate ?? null,
+  };
+}
+
 /** 新行：§5.3 上限 500（超限 413，`count` = 写入后的条数）；结束 / 转移行的基线由调用方从已授权的原兼职取得。 */
 export function newPartTimeItem(
   tenantId: string,
   adjustment: { readonly id: string; readonly effectiveDate: string },
   rows: readonly Pick<PartTimeItem, 'seq'>[],
   input: PartTimeAdd,
-  base: PartTimeBaseline | null,
+  base: (PartTimeBaseline & { source?: PartTimeSource }) | null,
 ): PartTimeItem {
   if (rows.length >= LIMIT)
     throw new AppError('PAYLOAD_TOO_LARGE', `兼职明细最多 ${LIMIT} 条`, {
@@ -147,6 +156,7 @@ export function newPartTimeItem(
     employeeId: input.employeeId,
     partTimeRecordId: input.partTimeRecordId ?? null,
     baseRecordRevision: input.operation === ADD ? null : (base?.revision ?? null), // §2.5 新增行无基线
+    ...partTimeOriginals(input.operation === ADD ? undefined : base?.source),
     departmentId: null,
     departmentItemId: null,
     positionId: null,
@@ -286,8 +296,13 @@ export async function persistPartTime(
     const { id: _id, tenantId: _tenant, adjustmentId: _adjustment, seq: _seq, ...content } = after;
     await tx.update(table).set(content).where(predicate);
   }
-  const baseline = (item: PartTimeItem | null) =>
-    rebase && item ? { adjustmentId: item.adjustmentId, baseRecordRevision: item.baseRecordRevision } : item;
+  const auditValues = (item: PartTimeItem | null) => {
+    if (!item) return null;
+    if (rebase) return { adjustmentId: item.adjustmentId, baseRecordRevision: item.baseRecordRevision };
+    // 原值只经审批字段披露，明细审计保留业务变更和基线版本。
+    const { baseDepartmentId: _dept, basePositionId: _position, baseEndDate: _end, ...values } = item;
+    return values;
+  };
   await recordAudit(tx, {
     tenantId: ctx.tenantId,
     actorUserId: auditActor(ctx.userId),
@@ -297,8 +312,8 @@ export async function persistPartTime(
     objectType: 'org-adjustment-item',
     objectId: row.id,
     commandId: ctx.commandId,
-    before: baseline(before),
-    after: baseline(after),
+    before: auditValues(before),
+    after: auditValues(after),
     scope: { orgId: view.approvalSubjectOrgId },
     occurredAt: ctx.now,
   });
@@ -334,7 +349,7 @@ export async function applyPartTimeItem(
         ? mergePartTime(before, input as PartTimePatch)
         : addSide(input as PartTimeAdd);
   const { basis, source } = await authorizePartTime(tx, deps, ctx, view, { before, after: draft });
-  const base = source?.base ?? null;
+  const base = source?.base ? { ...source.base, source } : null;
   const after = !draft
     ? null
     : before
