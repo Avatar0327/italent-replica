@@ -1,8 +1,10 @@
 /** 仅升级夹具：当前 API 在旧表造数时临时使用来源结构，正式迁移前恢复旧列与约束。 */
-import { type DbHandle, sql } from '@italent/db';
+import { type DbHandle, sql, type Tx } from '@italent/db';
 
 const rows = <T>(value: unknown) => (Array.isArray(value) ? value : (value as { rows: T[] }).rows) as T[];
-export async function withPreApprovalSources(handle: DbHandle): Promise<DbHandle> {
+export type ShimTransaction = (write: (tx: Tx) => Promise<void>) => Promise<void>;
+
+export async function withPreApprovalSources(handle: DbHandle, transaction: ShimTransaction): Promise<DbHandle> {
   const columns = rows<{ column_name: string; data_type: string }>(
     await handle.db.execute(sql`
     SELECT column_name,data_type FROM information_schema.columns
@@ -16,7 +18,7 @@ export async function withPreApprovalSources(handle: DbHandle): Promise<DbHandle
       AND conname IN ('approval_nodes_approver','approval_nodes_approvers')`),
   );
   const hasMany = columns.some((c) => c.column_name === 'approver_expressions');
-  await handle.db.transaction(async (tx) => {
+  await transaction(async (tx) => {
     for (const c of checks)
       await tx.execute(sql.raw(`ALTER TABLE approval_process_nodes DROP CONSTRAINT "${c.conname}"`));
     const mapping = `WHEN v='owner' THEN 'custom_variable' WHEN v='handover_hr_admin' THEN 'identity'
@@ -50,7 +52,7 @@ export async function withPreApprovalSources(handle: DbHandle): Promise<DbHandle
     async migrate(folder) {
       if (pending) {
         pending = false;
-        await handle.db.transaction(async (tx) => {
+        await transaction(async (tx) => {
           await tx.execute(sql`ALTER TABLE approval_process_nodes DROP COLUMN empty_approver_sources`);
           await tx.execute(sql`ALTER TABLE approval_process_nodes ALTER COLUMN approver_expression TYPE text
         USING approver_expression->>'value'`);

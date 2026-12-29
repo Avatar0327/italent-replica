@@ -6,7 +6,6 @@
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { openRestoredTenant, restoreTenant } from '@italent/api';
 import { createTestDb, useTestDb } from '@italent/testkit';
 import { exportTenantBackup, sql, withTenant, type Db } from '@italent/db';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -14,6 +13,7 @@ import { installMissingSeeds } from '../../apps/api/src/seeds/index.js';
 import { f082World, catalogVersion } from './AC-TR-F082-support.js';
 import { newUser, provisioned, seedOperator } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
+import { openRestoredTenant, restoreTenant } from './support/tenant-restore.js';
 
 const testDb = useTestDb();
 const rowsOf = <T>(result: unknown) => (Array.isArray(result) ? result : (result as { rows: T[] }).rows) as T[];
