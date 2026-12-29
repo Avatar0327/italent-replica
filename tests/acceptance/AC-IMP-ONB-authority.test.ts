@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { type Db, type Tx, sql, withTenant } from '@italent/db';
 import { MODULE_OBJECTS, ONBOARD_COLUMNS, PERSONNEL_OBJECT, SUBSETS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { AppError } from '../../apps/api/src/errors.js';
 import { createPermissionAuthorizer } from '../../apps/api/src/modules/permission/authorizer.js';
 import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
@@ -330,4 +330,121 @@ it('AC-IMP-ONB V6 全部模板列、补丁派生键和顶层键随当前字段�
     }
     await requireOnboardImportEntry(tx, y.ctx);
   });
+});
+
+it.each(objects)('AC-IMP-ONB DEC-1584① 保留整租户范围，撤掉 %s 查看权后不可读', async (object) => {
+  const y = await world(database().db);
+  const id = (await y.targets(await y.department()))[object];
+  await y.allExcept();
+  const check = async (visible: boolean) => {
+    expect(await y.ctx.authorize({ ...y.ctx, action: 'object.view', resource: codes[object] })).toBe(visible);
+    await y.run(async (tx) => {
+      const authority = await importAuthority(tx, y.ctx, object, 'view');
+      expect(authority.keyDomainAll).toBe(true);
+      expect(await authority.scopePredicate({ id, access: 'write' })).toBe(true);
+      expect(await authority.scopePredicate({ id, access: 'read' })).toBe(visible);
+    });
+  };
+  await check(true);
+  // object.view 由对象清单中的记录授予，独立于身份的看全部配置。
+  await y.run((tx) =>
+    tx.execute(sql`DELETE FROM permission_profile_objects
+      WHERE profile_id=${y.profileId} AND object_code=${codes[object]}`),
+  );
+  await check(false);
+});
+
+it('AC-IMP-ONB DEC-1584③ 同一提交人的入口结论与四个 keyDomainAll 一致', async () => {
+  const y = await world(database().db);
+  async function check(missing?: Person) {
+    const domains = await y.run(async (tx) => {
+      const result: boolean[] = [];
+      for (const object of objects) result.push((await importAuthority(tx, y.ctx, object, 'precheck')).keyDomainAll);
+      return result;
+    });
+    expect(domains).toEqual(objects.map((object) => object !== missing));
+    expect(await entry(y)).toStrictEqual(domains.every(Boolean) ? null : scopeError);
+  }
+  for (const missing of [...objects, undefined]) {
+    await y.allExcept(missing);
+    await check(missing);
+  }
+  await y.run(async (tx) => {
+    await tx.execute(sql`UPDATE permission_identity_scopes SET see_all=false WHERE profile_id=${y.profileId}`);
+    await tx.execute(sql`INSERT INTO permission_identity_scopes
+      (tenant_id,profile_id,app_code,target_kind,target_code,see_all,revision)
+      VALUES (${y.ctx.tenantId},${y.profileId},'TenantBase','app','',true,1)`);
+  });
+  await check();
+});
+
+it('AC-IMP-ONB DEC-1584③ 员工看全部读完即撤权，入口不重读、不查询任职业务表', async () => {
+  const y = await world(database().db);
+  const id = await y.employee();
+  await y.run((tx) =>
+    tx.execute(sql`INSERT INTO permission_user_person_links (tenant_id,user_id,employee_id,revision)
+      VALUES (${y.ctx.tenantId},${y.ctx.userId},${id},1)`),
+  );
+  await y.allExcept();
+  await y.run(async (tx) => {
+    const statements: string[] = [];
+    const session = Reflect.get(tx, 'session') as { logger: unknown };
+    const previous = session.logger;
+    session.logger = { logQuery: (s: string) => statements.push(s.replaceAll('"', '').toLowerCase()) };
+    const execute = tx.execute.bind(tx);
+    const readsAll = (s: string) => /\bfrom\s+permission_identity_scopes\b/.test(s);
+    let revoked = false;
+    // 两个驱动都等首条授权查询真实返回，再在同一租户事务中确定性地插入撤权。
+    const spy = vi.spyOn(tx, 'execute').mockImplementation((async (query) => {
+      const result = await execute(query);
+      if (!revoked && readsAll(statements.at(-1) ?? '')) {
+        const changed = await execute(sql`UPDATE permission_identity_scopes SET see_all=false
+          WHERE profile_id=${y.profileId} AND target_code=${codes.employee} AND see_all RETURNING target_code`);
+        expect(rowsOf(changed)).toHaveLength(1);
+        revoked = true;
+      }
+      return result;
+    }) as typeof tx.execute);
+    try {
+      const outcome = await requireOnboardImportEntry(tx, y.ctx).catch((error: unknown) => error);
+      expect(revoked).toBe(true);
+      expect(statements.join('\n')).not.toMatch(/\bemployment_(timeline|records)\b/);
+      expect(statements.filter(readsAll)).toHaveLength(4);
+      expect(outcome).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+      session.logger = previous;
+    }
+  });
+  expect(await entry(y)).toStrictEqual(scopeError);
+});
+
+it('AC-IMP-ONB V3 DEC-1584④ 仅动态负责人提供功能权和按钮，入口判范围不查任职业务表', async () => {
+  const db = database().db;
+  const y = await world(db);
+  const personInChargeId = await y.employee();
+  await y.hire(personInChargeId, await y.department());
+  // 使用新员工入职自动绑定的账号，四个对象的普通授权仍只属于原提交人。
+  const userId = await y.run(async (tx) => {
+    await tx.execute(sql`UPDATE permission_profiles SET code='department_manager_self_service'
+      WHERE id=${y.profileId}`);
+    const links = await tx.execute(sql`SELECT user_id FROM permission_user_person_links
+      WHERE employee_id=${personInChargeId}`);
+    return rowsOf<{ user_id: string }>(links)[0]!.user_id;
+  });
+  const manager = { ...y, ctx: { ...y.ctx, userId } };
+  expect(await entry(manager)).toMatchObject({ status: 403, code: 'FORBIDDEN', details: undefined });
+  const response = await tenantApi(db, { clock }).request('POST', '/api/tenant/org/organizations', {
+    user: userId,
+    tenant: y.ctx.tenantId,
+    ifMatch: 0,
+    body: {
+      name: '合成负责组织',
+      establishedOn: EMP_TODAY,
+      parents: { admin: { parentId: y.ctx.tenantId } },
+      personInChargeId,
+    },
+  });
+  expect(response.status, await response.clone().text()).toBe(201);
+  await traceEntry(db, manager);
 });
