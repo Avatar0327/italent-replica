@@ -1,5 +1,5 @@
 /** #19 后半：平台运营按显式租户逐页重编译；P0 登记位，不经过租户成员或租户对象权限。 */
-import { APP_ROLE, sql, type Db, type Tx } from '@italent/db';
+import { APP_ROLE, pgErrorCode, sql, type Db, type Tx } from '@italent/db';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 import { runCommand } from '../../commands.js';
@@ -58,6 +58,7 @@ export function platformGuard(userId: string, session: Session) {
 /** #199：首次执行、直接重放、失败回查共用此事务内的平台身份复核。角色在同一事务内恢复，不另开嵌套事务。 */
 export async function recheckPlatform(tx: Tx, userId: string, session?: Session, hold = false) {
   await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.platform}`));
+  let originalCode: string | undefined;
   try {
     if (session) return await checkPlatformSession(tx, session, hold ? [] : undefined);
     const [row] = rowsOf<{ active: boolean }>(
@@ -66,8 +67,14 @@ export async function recheckPlatform(tx: Tx, userId: string, session?: Session,
       AND p.status = 'active' AND u.status = 'active'`),
     );
     if (!row?.active) throw new AppError('FORBIDDEN', '仅平台运营身份可重新编译规则');
+  } catch (error) {
+    originalCode = pgErrorCode(error);
+    throw error;
   } finally {
-    await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.tenant}`));
+    // DEC-1569：事务已中止时，恢复角色的 25P02 不能覆盖页末复核原本的 SQLSTATE。
+    await tx.execute(sql.raw(`SET LOCAL ROLE ${APP_ROLE.tenant}`)).catch((error: unknown) => {
+      if (!originalCode || pgErrorCode(error) !== '25P02') throw error;
+    });
   }
 }
 const platformResults: ResultAdapter<ConfigView> = {

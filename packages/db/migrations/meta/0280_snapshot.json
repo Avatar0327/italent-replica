@@ -1,5 +1,5 @@
 {
-  "id": "9fff93bb-da27-4b21-9c60-a1904f3a1c31",
+  "id": "1b2a969d-520c-47bb-91f4-6c08157f1105",
   "prevId": "449f7d3f-663d-474d-a9c9-279d9c8481db",
   "version": "7",
   "dialect": "postgresql",
@@ -55322,6 +55322,13 @@
           "notNull": true,
           "default": 1
         },
+        "consecutive_conflicts": {
+          "name": "consecutive_conflicts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "last_error_code": {
           "name": "last_error_code",
           "type": "text",
@@ -55445,6 +55452,10 @@
         "succession_calc_runs_counters": {
           "name": "succession_calc_runs_counters",
           "value": "\"succession_calc_runs\".\"phase\" >= 0 AND \"succession_calc_runs\".\"attempt_no\" > 0 AND \"succession_calc_runs\".\"revision\" > 0"
+        },
+        "succession_calc_runs_conflicts": {
+          "name": "succession_calc_runs_conflicts",
+          "value": "\"succession_calc_runs\".\"consecutive_conflicts\" >= 0"
         },
         "succession_calc_runs_owner": {
           "name": "succession_calc_runs_owner",
@@ -69791,24 +69802,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "base_department_id": {
-          "name": "base_department_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "base_position_id": {
-          "name": "base_position_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "base_end_date": {
-          "name": "base_end_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": false
-        },
         "department_id": {
           "name": "department_id",
           "type": "uuid",
@@ -70063,10 +70056,6 @@
         "org_adjustment_part_time_baseline": {
           "name": "org_adjustment_part_time_baseline",
           "value": "CASE WHEN \"org_adjustment_part_time_items\".\"operation\" = 1 THEN \"org_adjustment_part_time_items\".\"part_time_record_id\" IS NULL AND \"org_adjustment_part_time_items\".\"base_record_revision\" IS NULL\n        ELSE \"org_adjustment_part_time_items\".\"part_time_record_id\" IS NOT NULL AND COALESCE(\"org_adjustment_part_time_items\".\"base_record_revision\", 0) > 0 END"
-        },
-        "org_adjustment_part_time_originals": {
-          "name": "org_adjustment_part_time_originals",
-          "value": "\"org_adjustment_part_time_items\".\"operation\" <> 1 OR num_nonnulls(\"org_adjustment_part_time_items\".\"base_department_id\", \"org_adjustment_part_time_items\".\"base_position_id\", \"org_adjustment_part_time_items\".\"base_end_date\") = 0"
         },
         "org_adjustment_part_time_department_ref": {
           "name": "org_adjustment_part_time_department_ref",

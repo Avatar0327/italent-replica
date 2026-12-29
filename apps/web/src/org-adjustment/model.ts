@@ -46,6 +46,7 @@ export interface Detail extends Head {
 export interface OrgItem {
   id: string;
   employeeId?: string;
+  departmentItemId?: string | null;
   generatedByItemId?: string | null;
   positionItemId?: string | null;
   postId?: string | null;
@@ -184,17 +185,34 @@ export function positionBody(values: Values, nodes: PreviewNode[], adjustType?: 
   const reference = org && !org.orgId ? { orgItemId: org.itemId } : orgId !== undefined && { orgId };
   return { ...body, ...reference, ...(adjustType !== undefined && { adjustType }) };
 }
-export function transferBody(values: Values, nodes: PreviewNode[], catalog: TransferCatalog): Values {
-  const { departmentId, ...body } = itemBody(values, nodes, false);
-  const department = nodes.find((node) => node.key === departmentId);
-  const type = catalog.types.find((entry) => entry.code === body.transferTypeCode);
-  if (!department || !type) throw new Error(messages.failedRead);
+export function transferBody(values: Values, nodes: PreviewNode[], catalog: TransferCatalog, base?: Values): Values {
+  const { departmentId, ...body } = itemBody(values, nodes, !!base);
+  if (!base || departmentId !== undefined) {
+    const department = nodes.find((node) => node.key === departmentId);
+    if (!department) throw new Error(messages.failedRead);
+    body.department = refOf(department);
+    // DEC-1575：只清除已披露的旧职位。被裁剪时不推测原值，由服务端校验归属（F-795）。
+    if ((base?.positionId || base?.positionItemId) && !body.positionId && !body.positionItemId) body.positionId = null;
+  }
+  if (!base || body.transferTypeCode !== undefined) {
+    const type = catalog.types.find((entry) => entry.code === body.transferTypeCode);
+    if (!type) throw new Error(messages.failedRead);
+    body.formId = type.formId;
+    if (base?.reasonCode && !('reasonCode' in body)) {
+      const reason = catalog.reasons.find((entry) => entry.code === base.reasonCode);
+      if (reason?.transferTypeCode !== null && reason?.transferTypeCode !== type.code) body.reasonCode = null;
+    }
+  }
+  // 两个职位键在服务端成对覆盖，换引用时不附带旧键的 null。
+  if (body.positionItemId) delete body.positionId;
+  else if ('positionId' in body) delete body.positionItemId;
   // 未选择继承表单，只有显式清空才发 null。
   if (body.dottedManagerId === 'clear') body.dottedManagerId = null;
-  return { ...body, department: refOf(department), formId: type.formId };
+  return body;
 }
 export function itemValues(item: OrgItem, section: 'org' | 'position' | 'transfer' = 'org'): Values {
-  if (section === 'transfer') return { ...item };
+  if (section === 'transfer')
+    return item.departmentItemId ? { ...item, departmentId: item.departmentItemId } : { ...item };
   if (section === 'position') {
     const org = item.orgId;
     return org && typeof org === 'object' ? { ...item, orgId: org.itemRef } : { ...item };
