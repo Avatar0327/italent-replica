@@ -140,7 +140,7 @@ interface JobOrg {
  * 与职位详情同一口径（job/read-model.ts loadJobObject）：先取 date 时点最新版本，再判断是否失效；
  * 最新版已失效即视为不存在，不回退到更早仍覆盖 date 的旧版本（旧组织）（第 3 轮 P2-3）。
  */
-async function jobOrgsAt(tx: Tx, tenantId: string, ids: readonly string[], date: string) {
+export async function jobOrgsAt(tx: Tx, tenantId: string, ids: readonly string[], date: string) {
   const found = rowsOf<{ id: string; org_id: string | null; direct: string | null; dotted: string | null }>(
     await tx.execute(sql`SELECT v.id, v.org_id, v.direct, v.dotted FROM (
         SELECT DISTINCT ON (object_id) object_id AS id, org_id, direct_parent_id AS direct,
