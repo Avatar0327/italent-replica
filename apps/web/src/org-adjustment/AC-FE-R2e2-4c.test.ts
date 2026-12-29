@@ -1730,3 +1730,189 @@ it.each([
   expect(reads.filter((url) => url === positions)).toHaveLength(item.name ? 2 : Number(!!item.postId));
   expect(document.body.textContent).not.toMatch(uuid);
 });
+
+// DEC-1583 第三轮。职位明细接口按组织调整字段投影，不替前端过滤职位对象的字段权。
+const localRow = { ...manual, positionId: null, positionItemId: 'copy' };
+const positionPath = detail + '/items/position';
+for (const entry of ['改职务', '改选本单职位']) {
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ])('R3-a ' + entry + '，调整明细职务可见=%s，职位对象职务可见=%s', async (detailVisible, objectVisible) => {
+    if (!objectVisible) hidden.add('postId');
+    if (!detailVisible) {
+      hidden.add('positionItems.postId');
+      const item = { id: 'copy', name: '本单复制1', adjustType: 4, orgId: 'old' };
+      pending = (url) => (url === positionPath ? Promise.resolve(Response.json({ items: [item] })) : undefined);
+    }
+    const existing = entry === '改职务';
+    await startEdit(existing ? localRow : { ...manual, postId: 'otherPost' });
+    if (existing) await pick('职务', '其他职务');
+    else await pick('本单职位', '本单复制1');
+    status = 400;
+    if (detailVisible && objectVisible) {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await click('保存');
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(writes).toEqual([]);
+      expect(modal().textContent).toContain('职务与本单职位的职务不一致');
+    } else {
+      await click('保存');
+      expect(writes).toEqual([patch(existing ? { postId: 'otherPost' } : { positionItemId: 'copy' })]);
+      expect(modal().textContent).toContain('保存被拒400');
+      expect(modal().textContent).not.toContain('职务与本单职位的职务不一致');
+      expect(button('保存', modal()).disabled).toBe(false);
+    }
+    expect(document.body.textContent).not.toMatch(uuid);
+  });
+}
+
+const positionReads = () => reads.filter((url) => url === positionPath).length;
+for (const candidates of [true, false]) {
+  it.each([
+    ['本单职位', localRow],
+    ['普通职位', manual],
+    ['未填职位', { ...manual, positionId: null }],
+  ] as const)('R3-b 本单候选=' + candidates + '，%s 只改经理，按需读取职位', async (_, first) => {
+    if (!candidates) hidden.add('positionItems.name');
+    editResponses(first);
+    await open();
+    const before = positionReads();
+    const needed = candidates || !!first.positionItemId;
+    if (!needed) defer((url) => url === positionPath);
+    await click(edit, row('manual'));
+    expect.soft(positionReads() - before).toBe(Number(needed));
+    expect.soft(button('保存', modal()).disabled).toBe(false);
+    expect(field('直属经理')?.querySelector('input')?.disabled).toBe(false);
+    if (candidates) expect((await options('本单职位')).map((item) => item.textContent)).toEqual(['本单复制1']);
+    await pick('直属经理', '合成员工乙');
+    await click('保存');
+    expect(writes).toEqual([patch({ directManagerId: b })]);
+    if (!needed) expect(positionReads()).toBe(0);
+  });
+}
+
+it('R3-b 不列候选，普通职位在 409 重读后换成本单职位，读取职务并在提交前拦下不一致', async () => {
+  hidden.add('positionItems.name');
+  await startEdit(manual, localRow);
+  expect.soft(positionReads()).toBe(0);
+  await conflictOnManager();
+  expect(positionReads()).toBeGreaterThan(0);
+  await click(confirmEdit, modal());
+  expect(field('本单职位')?.textContent).toContain('（不在可见范围）');
+  await pick('职务', '其他职务');
+  status = 400;
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+  expect(document.body.textContent).not.toMatch(uuid);
+});
+
+async function confirmedSecondVersion() {
+  const latest = { ...manual, departmentName: '第二版部门' };
+  await startEdit(manual, latest);
+  await conflictOnManager();
+  expect(row('manual').cells[2]?.textContent).toBe('第二版部门');
+  await click(confirmEdit, modal());
+  expect(modal().textContent).not.toContain('原单当前值');
+  revision = 3;
+  latest.departmentName = '第三版部门';
+  return reads.filter((url) => url === list).length;
+}
+
+const managerSaves = [patch({ directManagerId: b }), patch({ directManagerId: b }, 2)];
+it('R3-c 确认 409 后再次提交，在途时不能把第二版标为原单当前值', async () => {
+  const before = await confirmedSecondVersion();
+  const request = fetch;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  status = 403;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const result = await request(url, init);
+    if (url === manualPath) await hold;
+    return result;
+  });
+  await click('保存');
+  try {
+    expect(writes).toEqual(managerSaves);
+    expect(button('保存', modal()).disabled).toBe(true);
+    expect(reads.filter((url) => url === list)).toHaveLength(before);
+    expect(modal().textContent).not.toContain('原单当前值');
+  } finally {
+    await act(async () => release());
+  }
+});
+
+it.each([403, 0])('R3-c 确认 409 后再次保存返回 %s，未主动回查不展示原单当前值', async (code) => {
+  const before = await confirmedSecondVersion();
+  status = code;
+  await click('保存');
+  expect(writes).toEqual(managerSaves);
+  expect(reads.filter((url) => url === list)).toHaveLength(before);
+  if (code) expect(modal().textContent).toContain('保存被拒403');
+  else expect(button('回查原单', modal()).disabled).toBe(false);
+  expect(modal().textContent).not.toContain('原单当前值');
+  expect(modal().querySelector('table')).toBeNull();
+});
+
+function checkThirdVersion() {
+  expect(modal().textContent).toContain('原单当前值');
+  expect(modal().querySelector('table')?.textContent).toContain('第三版部门');
+  expect(modal().querySelector('table')?.textContent).not.toContain('第二版部门');
+  expect(selected('直属经理')).toBe('合成员工乙');
+  expect(document.body.textContent).not.toMatch(uuid);
+}
+
+it.each(['failed', 'not_executed', 'pending'] as const)(
+  'R3-c 确认 409 后断网，主动回查第三版，查询结果 %s 后仍展示本次快照，新命令不继承',
+  async (outcome) => {
+    const before = await confirmedSecondVersion();
+    status = 0;
+    await click('保存');
+    await click('回查原单', modal());
+    expect(reads.filter((url) => url === list)).toHaveLength(before + 1);
+    checkThirdVersion();
+    pending = (url) => {
+      if (!url.includes('/commands/')) return;
+      if (outcome === 'pending')
+        return Promise.resolve(Response.json({ error: { code: 'NOT_FOUND', message: '暂未查到' } }, { status: 404 }));
+      return Promise.resolve(
+        Response.json({
+          commandId: url.split('/').at(-2),
+          commandType: 'PATCH ' + collection + '/:id/transfer-items/:id',
+          businessId: null,
+          businessType: null,
+          revision: null,
+          status: outcome,
+          httpStatus: outcome === 'failed' ? 400 : 503,
+          completedAt: fixture.later + 'T12:00:00.000Z',
+        }),
+      );
+    };
+    await click('查询结果', modal());
+    const hint = {
+      failed: '已确认原命令未执行成功',
+      not_executed: '已确认原命令未执行，',
+      pending: '暂未查到本次命令的结果',
+    };
+    expect(modal().textContent).toContain(hint[outcome]);
+    expect(button('保存', modal()).disabled).toBe(outcome === 'pending');
+    checkThirdVersion();
+    expect(writes).toEqual(managerSaves);
+    if (outcome === 'pending') return;
+    await click('保存');
+    expect(writes).toEqual([...managerSaves, patch({ directManagerId: b }, 2)]);
+    expect(button('回查原单', modal()).disabled).toBe(false);
+    expect(reads.filter((url) => url === list)).toHaveLength(before + 1);
+    expect(modal().textContent).not.toContain('原单当前值');
+    expect(modal().querySelector('table')).toBeNull();
+  },
+);
