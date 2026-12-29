@@ -2474,3 +2474,141 @@ it('R1 P2-2 单头生效日裁剪且无本单职位名称权，回查仍隐藏�
   expect(current).toContain('本单职位（不在可见范围）');
   expect(document.body.textContent).not.toContain('新部门职位');
 });
+
+async function closeForReview(id: 'manual' | 'generated') {
+  await click('取消', modal());
+  expect(modal()).toBeNull();
+  expect(button(edit, row(id))?.disabled).toBe(true);
+  expect(button(confirmEdit)?.disabled).toBe(false);
+  checkGeneratedPage();
+}
+
+async function reopenGenerated() {
+  await closeForReview('generated');
+  await click(confirmEdit);
+  await editGenerated();
+  checkGeneratedPage();
+}
+
+for (const code of [409, 412] as const) {
+  for (const other of [true, false]) {
+    it.each(changes)('R2 P2-1 HTTP ' + code + ' 关窗核对重开缺 $label，另有改动=' + other, async (removed) => {
+      const latest: TransferRow = { ...ordinary };
+      delete latest[removed.key];
+      if (removed.key === 'departmentId') {
+        delete latest.departmentItemId;
+        delete latest.departmentName;
+      }
+      transferResponses([ordinary], [latest]);
+      await open();
+      await editGenerated();
+      await pick(removed.label, removed.value);
+      await conflictGenerated(code);
+      expect(field(removed.label)).toBeUndefined();
+      await reopenGenerated();
+      expect.soft(!!field(removed.label)).toBe(false);
+      // 旧实现会重新开放已收权控件，实际点选以核对重提时的完整请求体。
+      const kept: TransferRow = {};
+      for (const change of changes) {
+        const revoked = change.key === removed.key;
+        if (revoked ? !field(change.label) : !other) continue;
+        await pick(change.label, change.key === 'departmentId' ? '本单部门2' : change.value);
+        if (!revoked) Object.assign(kept, change.body);
+      }
+      checkGeneratedPage();
+      await click('保存');
+      expect(writes).toEqual([generatedPatch(removed.body), ...(other ? [generatedPatch(kept, 2)] : [])]);
+      checkGeneratedPage();
+    });
+  }
+}
+
+it('R2 P2-1 关窗未核对时生成行、手工行和新增仍锁定', async () => {
+  const latest: TransferRow = { ...ordinary };
+  delete latest.directManagerId;
+  transferResponses([ordinary, manual], [latest, manual]);
+  await open();
+  await editGenerated();
+  await pick('直属经理', '合成员工乙');
+  await conflictGenerated(412);
+  await closeForReview('generated');
+  expect(button(edit, row('manual')).disabled).toBe(true);
+  expect(button(add).disabled).toBe(true);
+  expect(writes).toEqual([generatedPatch({ directManagerId: b })]);
+});
+
+it.each([409, 412] as const)('R2 P2-1 HTTP %i 再次冲突，等待重读时不复现旧字段，读回再收一项', async (code) => {
+  const latest: TransferRow = { ...ordinary };
+  delete latest.directManagerId;
+  transferResponses([ordinary], [latest]);
+  await open();
+  await editGenerated();
+  for (const change of changes) await pick(change.label, change.value);
+  await conflictGenerated(code);
+  await click(confirmEdit, modal());
+  expect(field('直属经理')).toBeUndefined();
+  const release = defer((url) => url === list);
+  status = 412;
+  await click('保存');
+  expect(reads.filter((url) => url === list)).toHaveLength(3);
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect.soft(!!field('直属经理')).toBe(false);
+  expect(field('虚线经理')).toBeDefined();
+  checkGeneratedPage();
+  delete latest.dottedManagerId;
+  pending = undefined;
+  await release({ items: [latest] });
+  expect(field('直属经理')).toBeUndefined();
+  expect(field('虚线经理')).toBeUndefined();
+  await click(confirmEdit, modal());
+  expect(field('直属经理')).toBeUndefined();
+  expect(field('虚线经理')).toBeUndefined();
+  checkGeneratedPage();
+  status = 200;
+  await click('保存');
+  const department = { itemId: 'new' };
+  expect(writes).toEqual([
+    generatedPatch({ department, directManagerId: b, dottedManagerId: manager }),
+    generatedPatch({ department, dottedManagerId: manager }, 2),
+    generatedPatch({ department }, 3),
+  ]);
+  checkGeneratedPage();
+});
+
+it('R2 P2-1 关窗核对重开后经理键为 null，仍可改并提交', async () => {
+  transferResponses([ordinary], [{ ...ordinary, directManagerId: null }]);
+  await open();
+  await editGenerated();
+  await pick('直属经理', '合成员工乙');
+  await conflictGenerated(409);
+  await reopenGenerated();
+  expect(selected('直属经理')).toBeUndefined();
+  await pick('直属经理', '合成经理');
+  await pick('虚线经理', '合成员工乙');
+  await click('保存');
+  expect(writes).toEqual([
+    generatedPatch({ directManagerId: b }),
+    generatedPatch({ directManagerId: manager, dottedManagerId: b }, 2),
+  ]);
+  checkGeneratedPage();
+});
+
+it.each([409, 412])('R2 P2-1 手工行 HTTP %i 关窗核对重开后缺键仍可编辑并由服务端判', async (code) => {
+  const latest: TransferRow = { ...manual };
+  delete latest.directManagerId;
+  delete latest.dottedManagerId;
+  await startEdit(manual, latest);
+  await pick('直属经理', '合成员工乙');
+  status = code;
+  await click('保存');
+  await closeForReview('manual');
+  await click(confirmEdit);
+  await click(edit, row('manual'));
+  expect(selected('直属经理')).toBeUndefined();
+  expect(field('虚线经理')?.querySelector('input')?.disabled).toBe(false);
+  await pick('直属经理', '合成经理');
+  status = 200;
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b }), patch({ directManagerId: manager }, 2)]);
+  checkGeneratedPage();
+});
