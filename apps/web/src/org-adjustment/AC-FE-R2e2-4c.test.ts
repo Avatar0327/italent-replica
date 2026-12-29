@@ -696,7 +696,7 @@ const headers = [
   '执行结果',
   '原因',
 ];
-it.each(['transfer', 'detail'])('A5 %s 列序、名称、裁剪占位，生成行无操作，删除确认不显示 ID', async (page) => {
+it.each(['transfer', 'detail'])('A5 %s 列序、名称、裁剪占位，生成行仅编辑页可改，删除确认不显示 ID', async (page) => {
   await open(page);
   const editor = page === 'transfer';
   const region = document.querySelector(`section[aria-label="${editor ? view : '人员调动明细'}"]`)!;
@@ -706,7 +706,7 @@ it.each(['transfer', 'detail'])('A5 %s 列序、名称、裁剪占位，生成�
   );
   expect(row('generated').textContent).toContain('系统生成');
   expect(row('generated').textContent).toContain('本单部门1新部门职位');
-  expect(row('generated').querySelectorAll('button')).toHaveLength(0);
+  expect(actionNames('generated')).toEqual(editor ? ['编辑'] : []);
   expect([...row('manual').cells].slice(0, 13).map((c) => c.textContent)).toEqual([
     '合成员工甲',
     '原部门甲',
@@ -740,6 +740,7 @@ it.each(['transfer', 'detail'])('A5 %s 列序、名称、裁剪占位，生成�
   expect(actions.map((b) => (b.getAttribute('aria-label') ?? b.textContent)?.replace(/\s/g, ''))).toEqual([
     '编辑',
     '删除',
+    '单行刷新基线',
   ]);
   await click('删除', row('manual'));
   expect(modal().textContent).toContain('合成员工甲');
@@ -1916,3 +1917,398 @@ it.each(['failed', 'not_executed', 'pending'] as const)(
     expect(modal().querySelector('table')).toBeNull();
   },
 );
+
+// 4c-2b：表格按钮按可访问名称核对，手工与系统行共用一张单据。
+const rebaseLabel = '单行刷新基线';
+const rebaseUrl = list + '/manual/rebase';
+const orgPath = detail + '/items/org';
+const generatedUrl = endpoint + '/generated';
+const generatedPatch = (body: object, version = 1) => [generatedUrl, 'PATCH', String(version), body];
+const sourceRow = { id: generated.generatedByItemId, adjustType: 3, batchTransfer: true };
+const ordinary = {
+  ...manual,
+  id: generated.id,
+  generatedByItemId: sourceRow.id,
+  generatedReason: generated.generatedReason,
+};
+const actionNames = (id: string) =>
+  [...row(id).querySelectorAll('button')].map((el) =>
+    (el.getAttribute('aria-label') ?? el.textContent)?.replace(/\s/g, ''),
+  );
+const orgReads = () => reads.filter((url) => url === orgPath).length;
+async function editGenerated() {
+  const target = row('generated').querySelector<HTMLButtonElement>('button[aria-label="编辑"]');
+  expect(target?.disabled, '停用转移生成行编辑入口').toBe(false);
+  await act(async () => target!.click());
+}
+
+// 409 REVISION_CONFLICT 使用原夹具的 412 分支。业务拒绝沿用 CONFLICT，不自动核对。
+function transferResponses(first: TransferRow[], latest = first) {
+  const request = fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url === list) return Response.json({ items: revision === 1 ? first : latest, section: 'transfer' });
+    if (url !== rebaseUrl && url !== generatedUrl) return response;
+    if (!response.ok) return response;
+    const id = url === rebaseUrl ? 'manual' : 'generated';
+    return Response.json({ adjustmentId: 'adjust', revision, items: [{ id }] });
+  });
+}
+
+it.each([
+  ['部门', { department: { orgId: 'old' } }],
+  ['直属经理', { directManagerId: a }],
+  ['虚线经理', { dottedManagerId: manager }],
+  ['三项', { department: { orgId: 'old' }, directManagerId: a, dottedManagerId: manager }],
+] as const)('S1 生成行只开三项，修改%s精确提交，不清本单职位', async (mode, body) => {
+  transferResponses([generated]);
+  await open();
+  await editGenerated();
+  const values = {
+    员工: '合成员工乙',
+    本单职位: '新部门职位',
+    职务: '合成职务',
+    职级: '合成职级',
+    调动类型: '平调',
+    调动原因: '平调原因',
+  };
+  for (const [label, value] of Object.entries(values)) {
+    expect(field(label)?.textContent, label).toContain(value);
+    expect(field(label)?.querySelector('input,select')).toBeNull();
+  }
+  expect(field('职位')?.querySelector('input,select')).toBeNull();
+  for (const label of ['目标部门', '直属经理', '虚线经理']) {
+    expect(field(label)?.querySelector<HTMLInputElement>('input,select')?.disabled, label).toBe(false);
+  }
+  if ('department' in body) await pick('目标部门', '已有部门');
+  if ('directManagerId' in body) await pick('直属经理', '合成员工甲');
+  if ('dottedManagerId' in body) await pick('虚线经理', '合成经理');
+  expect(field('本单职位')?.textContent).toContain('新部门职位');
+  expect(document.body.textContent).not.toMatch(uuid);
+  expect(reads.some((url) => url.startsWith(employees + '?'))).toBe(true);
+  expect(reads.some((url) => url.includes('person-candidates'))).toBe(false);
+  await click('保存');
+  expect(writes, mode).toEqual([generatedPatch(body)]);
+  expect(modal()).toBeNull();
+});
+
+it('S1 生成行关窗丢弃草稿，重开未改不发请求，显式清空虚线经理只发 null', async () => {
+  transferResponses([ordinary]);
+  await open();
+  await editGenerated();
+  await pick('目标部门', '本单部门1');
+  await pick('直属经理', '合成员工乙');
+  expect(field('职位')?.textContent).toContain('现有职位');
+  await click('取消');
+  await editGenerated();
+  expect(field('目标部门')!.querySelector('select')!.value).toBe('old');
+  expect(selected('直属经理')).toBe('合成经理');
+  await click('保存');
+  expect(writes).toEqual([]);
+  await editGenerated();
+  await click('清空虚线经理');
+  await click('保存');
+  expect(writes).toEqual([generatedPatch({ dottedManagerId: null })]);
+});
+
+it.each(['开启', '关闭', '字段缺失', '来源行缺失', '读取失败'])(
+  'S2 来源%s，多行只读一次，按各自来源判断',
+  async (mode) => {
+    const second = { ...generated, id: 'second', generatedByItemId: 'otherSource' };
+    transferResponses([generated, second, manual]);
+    const source = mode === '字段缺失' ? { id: sourceRow.id } : { ...sourceRow, batchTransfer: mode === '开启' };
+    const items: TransferRow[] = mode === '来源行缺失' ? [] : [source];
+    items.push({ ...sourceRow, id: 'otherSource', batchTransfer: false });
+    pending = (url) => {
+      if (url !== orgPath) return;
+      return Promise.resolve(mode === '读取失败' ? new Response(null, { status: 503 }) : Response.json({ items }));
+    };
+    await open();
+    expect(orgReads()).toBe(1);
+    expect(actionNames('generated')).toEqual(mode === '关闭' ? [] : ['编辑']);
+    expect(actionNames('second')).toEqual(mode === '读取失败' ? ['编辑'] : []);
+    expect(actionNames('manual')).toEqual(['编辑', '删除', rebaseLabel]);
+    await click(edit, row('manual'));
+    await click('取消');
+    expect(orgReads()).toBe(1);
+    expect(document.body.textContent).not.toMatch(uuid);
+  },
+);
+
+it.each(['create', 'Transfer.Hr', '三项只读', '其他生成原因', '手工行', '仅经理', '仅部门'])(
+  'S2 %s，确有可编辑的停用转移行才查来源',
+  async (mode) => {
+    if (mode === 'create' || mode === 'Transfer.Hr') readonly.add(mode);
+    if (mode === '三项只读' || mode === '仅经理') readonly.add('transferItems.departmentId');
+    if (mode === '三项只读' || mode === '仅部门') readonly.add('transferItems.directManagerId');
+    const other = { ...generated, generatedReason: 'new_head_manager' };
+    transferResponses(mode === '手工行' ? [manual] : [mode === '其他生成原因' ? other : generated]);
+    await open();
+    const possible = mode === '仅经理' || mode === '仅部门';
+    expect(orgReads()).toBe(Number(possible));
+    if (mode !== '手工行') expect(actionNames('generated')).toEqual(possible ? ['编辑'] : []);
+    if (possible) {
+      await editGenerated();
+      expect(!!field('目标部门')?.querySelector('select')).toBe(mode === '仅部门');
+      expect(!!field('直属经理')?.querySelector('input')).toBe(mode === '仅经理');
+      expect(!!field('虚线经理')?.querySelector('input')).toBe(mode === '仅经理');
+    }
+    expect(writes).toEqual([]);
+  },
+);
+it('S2 来源在途保留编辑，返回关闭后撤下按钮', async () => {
+  const release = defer((url) => url === orgPath);
+  await open();
+  expect(actionNames('generated')).toEqual(['编辑']);
+  await release({ items: [{ ...sourceRow, batchTransfer: false }] });
+  expect(actionNames('generated')).toEqual([]);
+  expect(orgReads()).toBe(1);
+});
+it('S2 来源读取失败不覆盖服务端 409 原文，不丢输入或重发', async () => {
+  pending = (url) => (url === orgPath ? Promise.resolve(new Response(null, { status: 503 })) : undefined);
+  await open();
+  await editGenerated();
+  await pick('直属经理', '合成员工甲');
+  status = 409;
+  await click('保存');
+  expect(modal().textContent).toContain('保存被拒409');
+  expect(selected('直属经理')).toBe('合成员工甲');
+  expect(button('保存', modal()).disabled).toBe(false);
+  expect(document.body.textContent).not.toMatch(uuid);
+  expect(writes).toEqual([generatedPatch({ directManagerId: a })]);
+});
+
+it.each(['有基线', '无基线', '已填只读', '裁剪', 'create', 'Transfer.Hr'])(
+  'S3 手工行%s，刷新与删除同权且须有基线',
+  async (mode) => {
+    const item: TransferRow = { ...manual };
+    if (mode === '无基线') item.baseRecordId = null;
+    if (mode === '已填只读') readonly.add('transferItems.reasonCode');
+    if (mode === '裁剪') {
+      hidden.add('transferItems.reasonCode');
+      delete item.reasonCode;
+    }
+    if (mode === 'create' || mode === 'Transfer.Hr') readonly.add(mode);
+    transferResponses([item, generated]);
+    await open();
+    expect(!!button('删除', row('manual'))).toBe(['有基线', '无基线', '裁剪'].includes(mode));
+    expect(!!button(rebaseLabel, row('manual'))).toBe(['有基线', '裁剪'].includes(mode));
+    expect(button(rebaseLabel, row('generated'))).toBeUndefined();
+  },
+);
+const rebaseWrite = [rebaseUrl, 'POST', '1', {}];
+it('S3 单行刷新只发一次，按回执重读列表', async () => {
+  transferResponses([manual], [{ ...manual, departmentName: '刷新后部门' }]);
+  await open();
+  await click(rebaseLabel, row('manual'));
+  expect(writes).toEqual([rebaseWrite]);
+  expect(row('manual').textContent).toContain('刷新后部门');
+  expect(button(rebaseLabel, row('manual')).disabled).toBe(false);
+});
+it('S3 单行刷新版本冲突先锁定，确认后才用新版本再次刷新', async () => {
+  transferResponses([manual]);
+  await open();
+  status = 412;
+  const from = reads.length;
+  await click(rebaseLabel, row('manual'));
+  expect(button(rebaseLabel, row('manual')).disabled).toBe(true);
+  expect(reads.slice(from).filter((url) => url === detail || url === list)).toEqual([detail, list]);
+  expect(writes).toEqual([rebaseWrite]);
+  await click(confirmEdit);
+  status = 200;
+  await click(rebaseLabel, row('manual'));
+  expect(writes).toEqual([rebaseWrite, [rebaseUrl, 'POST', '2', {}]]);
+});
+it('S3 刷新结果未知锁三区，回查不解锁，精确核对原命令再恢复', async () => {
+  await open();
+  status = 0;
+  await click(rebaseLabel, row('manual'));
+  expect(button(rebaseLabel, row('manual')).disabled).toBe(true);
+  await click('回查原单');
+  expect(button(edit, row('manual')).disabled).toBe(true);
+  await click(job);
+  expect(button('新建职位').disabled).toBe(true);
+  await click(org);
+  expect(button('新建组织').disabled).toBe(true);
+  resultType = 'POST ' + collection + '/:id/items/position/:id/rebase';
+  await click('查询结果');
+  expect(button('新建组织').disabled).toBe(true);
+  await click(view);
+  resultType = 'POST ' + collection + '/:id/items/transfer/:id/rebase';
+  await click('查询结果');
+  expect(button(rebaseLabel, row('manual')).disabled).toBe(false);
+  expect(writes).toEqual([rebaseWrite]);
+  expect(document.body.textContent).not.toMatch(uuid);
+});
+
+it('S1 生成行 409 关窗，页内核对后重开只取新值，不带旧草稿', async () => {
+  transferResponses([generated], [{ ...generated, directManagerId: null }]);
+  await open();
+  await editGenerated();
+  await pick('直属经理', '合成员工甲');
+  status = 412;
+  await click('保存');
+  expect(selected('直属经理')).toBe('合成员工甲');
+  expect(document.body.textContent).not.toMatch(uuid);
+  await click('取消');
+  expect(row('generated').querySelector('button')?.disabled).toBe(true);
+  await click(confirmEdit);
+  await editGenerated();
+  expect(selected('直属经理')).toBeUndefined();
+  await pick('虚线经理', '合成经理');
+  status = 200;
+  await click('保存');
+  expect(writes).toEqual([generatedPatch({ directManagerId: a }), generatedPatch({ dottedManagerId: manager }, 2)]);
+});
+
+it('S1 生成行 409 重读收回经理权限，核对后只发仍可编辑的部门', async () => {
+  const latest: TransferRow = { ...generated };
+  delete latest.directManagerId;
+  delete latest.dottedManagerId;
+  transferResponses([generated], [latest]);
+  await open();
+  await editGenerated();
+  await pick('目标部门', '已有部门');
+  await pick('直属经理', '合成员工甲');
+  const release = defer((url) => url === list);
+  status = 412;
+  await click('保存');
+  hidden.add('transferItems.directManagerId');
+  pending = undefined;
+  await release({ items: [latest] });
+  expect(field('直属经理')).toBeUndefined();
+  expect(field('虚线经理')).toBeUndefined();
+  expect(document.body.textContent).not.toMatch(uuid);
+  await click(confirmEdit, modal());
+  status = 200;
+  await click('保存');
+  const department = { orgId: 'old' };
+  expect(writes).toEqual([generatedPatch({ department, directManagerId: a }), generatedPatch({ department }, 2)]);
+});
+
+it('S1 生成行关窗作废在途回查，晚到原单不改写列表或解锁', async () => {
+  await open();
+  await editGenerated();
+  await pick('直属经理', '合成员工甲');
+  status = 0;
+  await click('保存');
+  const release = defer((url) => url === list);
+  await click('回查原单', modal());
+  expect(reads.filter((url) => url === list)).toHaveLength(2);
+  await click('取消', modal());
+  pending = undefined;
+  await release({ items: [{ ...generated, departmentItemId: null, departmentName: '迟到部门' }] });
+  expect(row('generated').textContent).toContain('本单部门1');
+  expect(document.body.textContent).not.toContain('迟到部门');
+  expect(row('generated').querySelector('button')?.disabled).toBe(true);
+  expect(button(rebaseLabel, row('manual')).disabled).toBe(true);
+  expect(writes).toEqual([generatedPatch({ directManagerId: a })]);
+});
+
+it.each(
+  (
+    [
+      ['普通职位', manual],
+      ['未填职位', { ...manual, positionId: null }],
+    ] as const
+  ).flatMap(([label, first]) =>
+    ['failed', 'not_executed', 'pending'].map((outcome) => [label, first, outcome] as const),
+  ),
+)('F-788 主动回查显示最新本单职位名称：%s (%s: %s)', async (_, first, outcome) => {
+  readonly.add('transferItems.positionId');
+  await startEdit(first, { ...manual, positionId: null, positionItemId: 'copy' });
+  await pick('直属经理', '合成员工乙');
+  status = 0;
+  await click('保存');
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+  revision = 2;
+  await click('回查原单', modal());
+  expect(row('manual').cells[3]?.textContent).toBe('本单复制2');
+  expect(modal().textContent).toContain('原单当前值');
+  const details = modal().querySelector('table');
+  const positions = [...(details?.querySelectorAll('td') ?? [])].filter((cell) =>
+    cell.textContent?.includes('本单职位'),
+  );
+  expect.soft(positions.map((item) => item.textContent)).toEqual(['本单职位本单复制2']);
+  pending = (url) => {
+    if (!url.includes('/commands/')) return;
+    if (outcome === 'pending')
+      return Promise.resolve(Response.json({ error: { code: 'NOT_FOUND', message: '暂未查到' } }, { status: 404 }));
+    return Promise.resolve(
+      Response.json({
+        commandId: url.split('/').at(-2),
+        commandType: 'PATCH ' + collection + '/:id/transfer-items/:id',
+        businessId: null,
+        businessType: null,
+        revision: null,
+        status: outcome,
+        httpStatus: outcome === 'failed' ? 400 : 503,
+        completedAt: fixture.later + 'T12:00:00.000Z',
+      }),
+    );
+  };
+  await click('查询结果', modal());
+  expect(button('保存', modal()).disabled).toBe(outcome === 'pending');
+  const settled = [...(modal().querySelector('table')?.querySelectorAll('td') ?? [])].filter((cell) =>
+    cell.textContent?.includes('本单职位'),
+  );
+  expect.soft(settled.map((item) => item.textContent)).toEqual(['本单职位本单复制2']);
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+});
+
+it('S5 生成行改部门结果未知，主动回查显示重算的本单职位，草稿保留原职位', async () => {
+  transferResponses([ordinary], [{ ...generated, employeeId: ordinary.employeeId }]);
+  await open();
+  await editGenerated();
+  expect(positionReads()).toBe(0);
+  await pick('目标部门', '本单部门1');
+  status = 0;
+  await click('保存');
+  revision = 2;
+  await click('回查原单', modal());
+  expect(row('generated').cells[3]?.textContent).toBe('新部门职位');
+  expect(modal().textContent).toContain('原单当前值');
+  expect(modal().querySelector('table')?.textContent).toContain('本单职位新部门职位');
+  expect(field('职位')?.textContent).toContain('现有职位');
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(writes).toEqual([generatedPatch({ department: { itemId: 'new' } })]);
+  expect(document.body.textContent).not.toMatch(uuid);
+});
+
+for (const source of ['当前行', '409 重读行', '主动回查快照', '候选列表']) {
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ])('S5 ' + source + '，引用本单职位=%s，职位可编辑=%s', async (reference, writable) => {
+    if (!writable) readonly.add('transferItems.positionId');
+    // 前三组移除列候选所需的调整类型，单独验证该行能否触发查名。
+    const candidates = source === '候选列表';
+    if (!candidates) hidden.add('positionItems.adjustType');
+    const changed = source === '409 重读行' || source === '主动回查快照';
+    const current = reference ? localRow : manual;
+    transferResponses([changed ? manual : current], [current]);
+    await open();
+    const before = positionReads();
+    await click(edit, row('manual'));
+    if (changed) {
+      expect(positionReads()).toBe(0);
+      await pick('直属经理', '合成员工乙');
+      status = source === '409 重读行' ? 412 : 0;
+      await click('保存');
+      if (!status) {
+        revision = 2;
+        await click('回查原单', modal());
+      }
+      expect(writes).toEqual([patch({ directManagerId: b })]);
+    }
+    const needed = reference || (candidates && writable);
+    expect(positionReads() > before).toBe(needed);
+    const target = source === '主动回查快照' ? modal().querySelector('table') : field(reference ? '本单职位' : '职位');
+    expect(target?.textContent).toContain(reference ? '本单复制' + revision : '现有职位');
+    if (candidates && writable) expect((await options('本单职位')).map((el) => el.textContent)).toEqual(['本单复制1']);
+    else expect(field('本单职位')?.querySelector('input')).toBeFalsy();
+    expect(document.body.textContent).not.toMatch(uuid);
+  });
+}
