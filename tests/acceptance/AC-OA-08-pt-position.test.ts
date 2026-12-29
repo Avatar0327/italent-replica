@@ -37,7 +37,7 @@ async function task(w: PtCrudWorld, id: string) {
   return { url, revision, actor };
 }
 
-async function fixture(entry: Entry, start: 'add' | 'patch' | 'original' | 'replay' = 'add') {
+async function fixture(entry: Entry, start: 'add' | 'patch' | 'original' | 'replay' | 'moved' = 'add') {
   const w = await ptCrudWorld(testDb().db, 'pt-position');
   const id = await w.draft();
   const api = tenantApi(w.db, {
@@ -46,9 +46,9 @@ async function fixture(entry: Entry, start: 'add' | 'patch' | 'original' | 'repl
     routePolicies: [ORG_ADJUSTMENT_PART_TIME_POLICIES],
     tenantRoutes: [registerPartTimeRoutes],
   });
-  const old = await position(w, w.b);
-  const original = start === 'original';
-  const departmentId = original || start === 'replay' ? w.b : w.a;
+  const old = await position(w, start === 'moved' ? w.a : w.b);
+  const original = start === 'original' || start === 'moved';
+  const departmentId = start === 'original' || start === 'replay' ? w.b : w.a;
   const base = { operation: 1, employeeId: w.employeeId, departmentId };
   const add = entry === '单行' && (start === 'add' || start === 'replay');
   const row = add ? null : await w.added(id, { ...base, ...(original && { positionId: old.id }) });
@@ -207,3 +207,48 @@ it('DEC-1510④ 审批中心先验提交列，组织调整适配器内先验职�
   await expect(edit(outside.id)).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
   expect(await state()).toEqual(before);
 });
+
+// DEC-1595：旧职在合法建行（审批则在提交）后才移到乙，甲始终是兼职目标。
+for (const entry of ['单行', '审批'] as const) {
+  it.each(['停用', '到期'])(
+    `AC-OA-08 ${entry} 仅撤原职位移入的乙，%s后换职和改结束日仍与陌生职位同形`,
+    async (mode) => {
+      const { w, send, state, before, old, narrow, endDate } = await fixture(entry, 'moved');
+      const replacement = await position(w, w.a);
+      const patch = mode === '停用' ? { enabled: false } : { stopDate: addDays(w.head().effectiveDate, -1) };
+      await old.next({ orgId: w.b, ...patch });
+      const missing = await bytes(await send({ positionId: randomUUID() }));
+      expect(missing[0]).toBe(entry === '单行' ? 404 : 400);
+      narrow();
+      expect.soft(await bytes(await send({ endDate }))).toEqual(missing);
+      expect(await bytes(await send({ positionId: replacement.id }))).toEqual(missing);
+      expect(await state()).toEqual(before);
+    },
+  );
+
+  it.each(['换部门', '停用'])(`AC-OA-08 ${entry} 新职位%s后重放换职，只撤首次旧职的乙仍拒绝`, async (mode) => {
+    const { w, send, state, old, narrow } = await fixture(entry, 'moved');
+    await old.next({ orgId: w.b });
+    const chosen = await position(w, w.a);
+    const key = randomUUID();
+    const replay = () => send({ positionId: chosen.id }, key);
+    const first = await replay();
+    expect(first.status, await first.clone().text()).toBe(200);
+    const reply = await first.json();
+    const saved = await state();
+    expect(saved.rows[0]).toMatchObject({ departmentId: w.a, positionId: chosen.id });
+
+    // 当前两个职位都不在乙。重放若重新查版本，会漏掉首次旧侧的乙。
+    await old.next({ orgId: w.a });
+    await chosen.next(mode === '换部门' ? { orgId: w.subject } : { enabled: false });
+    const a = onlyPeople(w.a, w.employeeId);
+    const b = onlyPeople(w.b, w.employeeId);
+    w.access.employment = { ...a, orgIds: [w.a, w.b], terms: [...a.terms!, ...b.terms!] };
+    const retained = await replay();
+    expect(retained.status).toBe(200);
+    expect(await retained.json()).toEqual(reply);
+    narrow();
+    expect((await replay()).status).toBe(404);
+    expect(await state()).toEqual(saved);
+  });
+}
