@@ -28,9 +28,18 @@ export const TARGET_ORG_FIELD = 'orgItems.targetOrgId';
 export const PARENT_ORG_FIELD = 'orgItems.parentOrgId';
 export const TRANSFER_DEPARTMENT_FIELD = 'transferItems.departmentId';
 const EMPLOYEE_FIELD = 'transferItems.employeeId';
+const HIDDEN_VALIDATION_MESSAGE = '有无权查看的内容未通过校验';
+const POSITION_MESSAGE = '职位必须属于任职部门';
+export const TRANSFER_POSITION_MISMATCH = {
+  reason: 'VALIDATION_FAILED',
+  field: `transferItems.positionId,${TRANSFER_DEPARTMENT_FIELD}`,
+  message: POSITION_MESSAGE,
+  fields: { positionId: POSITION_MESSAGE },
+} as const;
+
 /** DEC-1486：类型随员工授权，兼容性提示同时依赖两列。写入校验和执行回执都按当前查看权披露。 */
 export function transferMismatchMessage(viewable: Viewable, message: string) {
-  return sees(viewable, EMPLOYEE_FIELD, 'transferItems.reasonCode') ? message : '有无权查看的内容未通过校验';
+  return sees(viewable, EMPLOYEE_FIELD, 'transferItems.reasonCode') ? message : HIDDEN_VALIDATION_MESSAGE;
 }
 
 const FIELD_KEY = 'field';
@@ -43,6 +52,11 @@ const sourceFields = (issue: Issue, initiator = false): string[] => {
   const widened = initiator && issue.reason === ORG_INACTIVE && fields.includes(PARENT_ORG_FIELD);
   return widened ? [...fields, TARGET_ORG_FIELD] : fields;
 };
+
+/** DEC-1576：用内部字段来源标记两列的披露条件，失败审计和公开回执只保留通用原因码。 */
+function hidePositionMismatch(issue: Issue, viewable: Viewable) {
+  return issue.field === TRANSFER_POSITION_MISMATCH.field && !sees(viewable, ...sourceFields(issue));
+}
 
 export const ORG_CODE_DUPLICATE = 'ORG_CODE_DUPLICATE';
 /** 编码重复的文案；看不到 `orgItems.code` 时不带编码（保存的 409 与整单校验问题共用）。 */
@@ -65,6 +79,10 @@ export function trimIssues<T extends object>(issues: readonly T[], viewable: Vie
   return issues.map((issue) => {
     if ('section' in issue) {
       const row = issue as Issue;
+      if (hidePositionMismatch(row, viewable)) {
+        const { section, itemId, seq } = row;
+        return { section, itemId, seq, reason: 'VALIDATION_FAILED', message: HIDDEN_VALIDATION_MESSAGE } as T;
+      }
       const shown = sees(viewable, ...sourceFields(row, initiator)) ? row : without(row, 'orgId');
       return hideUsedCode(without(shown, FIELD_KEY), viewable) as T;
     }
@@ -177,9 +195,15 @@ export function trimError(error: unknown, viewable: Viewable, initiator = false)
   const hidden = hideUsedCode({ message: error.message, details: error.details }, viewable);
   const message = hidden.message as string;
   let details = hidden.details as Issue;
+  // 整单 400 的顶层文案来自折叠后的首条问题，行裁剪前保留它的字段来源。
+  const top = error instanceof WholeCheckError && Array.isArray(details.items) ? details.items[0] : details;
   if (Array.isArray(details.items)) {
     const { errors, truncated } = capIssues(trimIssues(details.items as Issue[], viewable, initiator));
     details = { ...details, items: errors, ...(truncated && { truncated }) };
+  }
+  if (top && hidePositionMismatch(top, viewable)) {
+    const safe = details.items ? details : { reason: 'VALIDATION_FAILED' };
+    return new AppError(error.code, HIDDEN_VALIDATION_MESSAGE, safe);
   }
   // 顶层组织 ID 随命中的字段（缺省目标组织）；带 field 的 `orgIds` 同样按该字段判，不带 field 的是头问题。
   const fields = sourceFields(details, initiator);
