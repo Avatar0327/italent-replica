@@ -165,22 +165,25 @@ export function useTransferFields(
   base?: Values,
   state?: Submission,
 ) {
+  const current = state?.status === 'conflict' && state.latest ? state.latest.values : base;
+  const generated = isDeactivationTransfer(base);
   // 限制同时用于控件、名称投影和内核的可提交字段，保留各字段原有的查看权。
-  const config = options && isDeactivationTransfer(base) ? restricted(options) : options;
+  const config = options && generated ? restricted(options, state && current) : options;
   const active = config && (base || config.allowed) && date;
   const catalog = useRemote<TransferCatalog>(active ? catalogPath + date : null);
   // DEC-1590：主动回查与草稿同时显示，任一引用本单职位都需要查名。
   // 旧命令的快照已由 conflictView 排除。冲突重读时按回填后的行判断。
-  const current = state?.status === 'conflict' && state.latest ? state.latest.values : base;
   const localRef = current?.positionItemId || state?.latest?.values.positionItemId;
   const candidates = config?.showLocal && config.access('positionId').editable;
   const localPath = (localRef || candidates) && config?.path;
-  const local = useRemote<Items>(active && localPath ? localPath : null);
+  // 回查生成行时，按本单引用查名无需生效日。候选仍以 active 为准。
+  const localActive = active || (generated && state?.latest && localRef && config?.job('name').visible);
+  const local = useRemote<Items>(localActive && localPath ? localPath : null);
   const revision = useRef(config?.revision);
   useLayoutEffect(() => {
-    if (revision.current !== config?.revision && active && config?.path) local.refresh();
+    if (revision.current !== config?.revision && localActive && config?.path) local.refresh();
     revision.current = config?.revision;
-  }, [active, config?.path, config?.revision, local.refresh]);
+  }, [localActive, config?.path, config?.revision, local.refresh]);
   const source = { date, nodes, catalog: catalog.data, jobs: local.data?.items ?? [] };
   const view = useTransferView(source, config, base, state);
   if (!config) return;
@@ -238,12 +241,15 @@ export function useTransferFields(
   return { fields, body, warning, resetSources, denied, state: view.state };
 }
 
-function restricted(options: TransferOptions): TransferOptions {
+function restricted(options: TransferOptions, current?: Values): TransferOptions {
   return {
     ...options,
     access(name) {
       const access = options.access(name);
-      return retargetFields.includes(name) ? access : { ...access, editable: false };
+      if (!retargetFields.includes(name)) return { ...access, editable: false };
+      // 权限快照可能滞后。重读缺键即收权，显式 null 仍是已披露的值。
+      if (current && !Object.hasOwn(current, name)) return { visible: false, editable: false };
+      return access;
     },
   };
 }
