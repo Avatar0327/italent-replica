@@ -67,7 +67,8 @@ function bypasses(path: string, text: string): string[] {
       imported(node.initializer)
     ) {
       for (const item of node.name.elements) {
-        const name = item.propertyName ?? item.name;
+        const key = item.propertyName ?? item.name;
+        const name = ts.isComputedPropertyName(key) && ts.isStringLiteral(key.expression) ? key.expression : key;
         if ((ts.isIdentifier(name) || ts.isStringLiteral(name)) && guarded.has(name.text)) bad.push(name.text);
       }
     }
