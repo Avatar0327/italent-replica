@@ -11,6 +11,7 @@ import { createServer as createHttpServer, type IncomingMessage } from 'node:htt
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createPgDb, type Db, migrationsFolder, sql, withPlatform } from '@italent/db';
+import { withMigrationQuietLock } from '@italent/testkit';
 
 export const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 export const apiDir = `${repoRoot}apps/api/`;
@@ -118,7 +119,7 @@ export async function migrateEmptyDatabaseBefore(db: EmptyDatabase, tagSuffix: s
     mkdirSync(join(folder, 'meta'));
     writeFileSync(join(folder, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries }));
     for (const { tag } of entries) copyFileSync(join(migrationsFolder, `${tag}.sql`), join(folder, `${tag}.sql`));
-    await own.migrate(folder);
+    await withMigrationQuietLock(() => own.migrate(folder));
   } finally {
     await own.close();
     rmSync(folder, { recursive: true, force: true });
@@ -129,7 +130,7 @@ export async function migrateEmptyDatabaseBefore(db: EmptyDatabase, tagSuffix: s
 export async function migrateEmptyDatabaseFully(db: EmptyDatabase): Promise<void> {
   const own = createPgDb(db.url, { max: 1 });
   try {
-    await own.migrate(migrationsFolder);
+    await withMigrationQuietLock(() => own.migrate(migrationsFolder));
   } finally {
     await own.close();
   }

@@ -24,8 +24,32 @@ export interface TestDbOptions {
   readonly migrateBefore?: string;
 }
 
-/** 咨询锁键：迁移持共享、页数计量持独占。咨询锁按库区分，两边都在 TEST_DATABASE_URL 指向的管理库上取。 */
+/** 咨询锁键：批量改表持共享、页数计量持独占。咨询锁按库区分，两边都在 TEST_DATABASE_URL 指向的管理库上取。 */
 export const MIGRATION_QUIET_LOCK = 648_019;
+
+async function underSharedLock<T>(admin: postgres.Sql, run: () => T | Promise<T>): Promise<T> {
+  await admin.unsafe(`SELECT pg_advisory_lock_shared(${MIGRATION_QUIET_LOCK})`);
+  try {
+    return await run();
+  } finally {
+    await admin.unsafe(`SELECT pg_advisory_unlock_shared(${MIGRATION_QUIET_LOCK})`);
+  }
+}
+
+/**
+ * DEC-1582：大批量改表提交会重置其他库计量连接的缓存。每次调用独占一个管理连接，互不串用会话锁。
+ * 只包一次写入，回调内不能再建库、迁移或取此锁，否则排队的独占锁会卡住第二次共享申请。
+ */
+export async function withMigrationQuietLock<T>(run: () => T | Promise<T>): Promise<T> {
+  const url = process.env.TEST_DATABASE_URL;
+  if (!url) return run();
+  const admin = postgres(url, { max: 1, onnotice: () => undefined });
+  try {
+    return await underSharedLock(admin, run);
+  } finally {
+    await admin.end();
+  }
+}
 
 /** 创建一个全新的空库并跑完全部迁移（或按 migrateBefore 只跑前一部分）。每个测试文件调用一次，互不共享数据。 */
 export async function createTestDb(options: TestDbOptions = {}): Promise<DbHandle> {
@@ -44,7 +68,7 @@ export async function createTestDb(options: TestDbOptions = {}): Promise<DbHandl
     rmSync(folder, { recursive: true, force: true });
   }
   // 升级前夹具用当前代码写数据：临时补上缺失的列 / 表，第一次 migrate 前撤掉（pre-upgrade-shims.ts）。
-  return withPreUpgradeShims(handle);
+  return withPreUpgradeShims(handle, (write) => withMigrationQuietLock(() => handle.db.transaction(write)));
 }
 
 /** 复制出只含目标迁移之前那些迁移的临时目录（SQL 文件 + 截断的 journal）。 */
@@ -76,16 +100,8 @@ async function createFreshPgDatabase(adminUrl: string): Promise<DbHandle> {
   const handle = createPgDb(url.toString(), { max: 5 });
   return {
     ...handle,
-    // 迁移是单事务，提交时一次灌满共享失效队列，正在读的别的连接会被整体重置缓存（F-648 r19）。迁移持共享锁，
-    // 页数计量持独占锁（MIGRATION_QUIET_LOCK），两者互斥；迁移之间仍并行。锁放在管理库，各测试文件共用。
-    async migrate(folder) {
-      await admin.unsafe(`SELECT pg_advisory_lock_shared(${MIGRATION_QUIET_LOCK})`);
-      try {
-        await handle.migrate(folder);
-      } finally {
-        await admin.unsafe(`SELECT pg_advisory_unlock_shared(${MIGRATION_QUIET_LOCK})`);
-      }
-    },
+    // 迁移复用建库的管理连接。撤垫片的事务此时已经释放了自己的共享锁。
+    migrate: (folder) => underSharedLock(admin, () => handle.migrate(folder)),
     async close() {
       await handle.close();
       await admin.unsafe(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
