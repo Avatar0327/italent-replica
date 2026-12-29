@@ -12,7 +12,17 @@ import { sameValue, type Values } from '../foundation/forms/values.js';
 import { useRemote } from '../org/page-support.js';
 import { store, useTransferVisible } from './commands.js';
 import { text } from './messages.js';
-import { collection, orgReceipt, itemValues, detailPath, type Detail, type OrgEntry, type OrgItem } from './model.js';
+import {
+  collection,
+  orgReceipt,
+  itemValues,
+  detailPath,
+  isDeactivationTransfer,
+  retargetFields,
+  type Detail,
+  type OrgEntry,
+  type OrgItem,
+} from './model.js';
 
 // 发送与结果回查共用路径模板，按命令原分区回查。
 const partitionOf = (key: unknown) => (key === 'position' || key === 'transfer' ? key : 'org');
@@ -72,14 +82,34 @@ export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) 
   return { current: instance, orgs, positions, transfers, showTransfers };
 }
 
+// DEC-1594：只为当前生成行冲突记录读回的键。null 表示已确认行消失，重读失败不能撤销这个结论。
+function useRetargetRead(state?: Submission) {
+  const [read, setRead] = useState<{ commandId: string; keys: string[] | null }>();
+  const disclosed = (row: object) => retargetFields.filter((key) => Object.hasOwn(row, key));
+  function begin(current?: Submission) {
+    if (current?.status !== 'conflict' || !isDeactivationTransfer(current.baseline) || !current.command) return;
+    const commandId = current.command.id;
+    setRead((previous) => (previous?.commandId === commandId && previous.keys === null ? previous : undefined));
+    return (item?: OrgItem) => setRead({ commandId, keys: item ? disclosed(item) : null });
+  }
+  // 等待期间表单不展示冲突状态，但字段仍以命令里已确认的基线为准。
+  function keys() {
+    if (state?.status !== 'conflict' || !isDeactivationTransfer(state.baseline)) return;
+    if (read && read.commandId === state.command?.id) return read.keys ?? [];
+    return disclosed(state.baseline);
+  }
+  return { begin, conflictKeys: keys() };
+}
+
 export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
   const api = useApiClient();
   const path = detailPath(row.id);
   const url = path + '/org-items';
   const command = useCommandForm(slotKey(url), store);
+  const { begin, conflictKeys } = useRetargetRead(command.state);
   const reread = () => {
-    const { context, command: sent } = command.peek() ?? {};
-    return command.reread(() => latestOf(api, path, context, preview, row, sent?.id));
+    const current = command.peek();
+    return command.reread(() => latestOf(api, path, current, preview, row, begin(current)));
   };
   function done() {
     command.clear();
@@ -148,7 +178,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
       cancelRead.get(row)?.(messages.failedRead);
     command.clear();
   };
-  const form = { ...command, reload: reread, queryResult, state, confirm, clear };
+  const form = { ...command, reload: reread, queryResult, state, confirm, clear, conflictKeys };
   return { form, save, readItem: (id: string) => readItem(api, path, id), notice: itemNotice(state) };
 }
 
@@ -171,14 +201,14 @@ export async function readItem(
   api: ApiClient,
   path: string,
   itemId: string,
-  publish?: (rows: OrgItem[]) => void,
+  publish?: (rows: OrgItem[], item?: OrgItem) => void,
   section: 'org' | 'position' | 'transfer' = 'org',
   cancelled?: Promise<never>,
 ) {
   const read = api.request<{ items: OrgItem[] }>(path + '/items/' + section);
   const { items } = await (cancelled ? Promise.race([read, cancelled]) : read);
-  publish?.(items);
   const item = items.find((row) => row.id === itemId);
+  publish?.(items, item);
   if (!item) throw new Error(text.itemGone);
   return item;
 }
@@ -186,18 +216,24 @@ export async function readItem(
 async function latestOf(
   api: ApiClient,
   path: string,
-  context: Values | undefined,
+  current: Submission | undefined,
   preview: PreviewRefresh,
   row: Detail,
-  readCommandId?: string,
+  onConflictItem?: (item?: OrgItem) => void,
 ) {
+  const context = current?.context;
+  const readCommandId = current?.command?.id;
   const itemId = context?.entry === 'edit' && context.itemId;
   const section = partitionOf(context?.section);
   const cancelled = new Promise<never>((_, reject) => cancelRead.set(row, reject));
   const active = <T>(read: Promise<T>) => Promise.race([read, cancelled]);
   const latest = await active(api.request<Detail>(path));
   // 先提交明细加载态，再让命令槽发布可核对的版本。
-  const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items, section, latest));
+  const publish = (items?: OrgItem[], item?: OrgItem) =>
+    flushSync(() => {
+      onConflictItem?.(item);
+      preview.refresh(items, section, latest);
+    });
   const item =
     typeof itemId === 'string'
       ? itemValues(await readItem(api, path, itemId, publish, section, cancelled), section)

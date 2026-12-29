@@ -199,7 +199,7 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items>; tran
   const orgs = nodes.flatMap((n) => (n.itemId && !n.orgId ? [{ id: n.itemId, name: n.name }] : []));
   const date = peopleDate(row, form);
   const position = usePositionFields(kind, field, date, nodes, transfer ? undefined : base, form.state);
-  const create = useTransferFields(transfer, kind ? date : '', nodes, base, form.state);
+  const create = useTransferFields(transfer, kind ? date : '', nodes, base, form.state, form.conflictKeys);
   const fields = create?.fields ?? position.fields;
   const state = transfer ? create?.state : position.state;
   const dates = dateField(form, dateVisible);
