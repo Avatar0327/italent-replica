@@ -17,6 +17,8 @@ import {
   sourceIds,
   type PartTimeItem,
 } from './part-time-items.js';
+import { positionDepartmentError } from './position-department.js';
+import { loadPositions } from './position-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
@@ -130,6 +132,11 @@ function receipt(ctx: TenantContext, { id, saved }: Replay, itemId?: string) {
 export async function rebasePartTimes(tx: Tx, ctx: WriteContext, view: AdjustmentView, rows: Entry[], single = false) {
   const entries = single ? rows : rows.filter(({ row }) => row.operation !== 1);
   for (const { row, revision, originals } of entries) {
+    if (single) {
+      const positions = row.positionItemId ? await loadPositions(tx, ctx.tenantId, view.id) : [];
+      const error = await positionDepartmentError(tx, view.effectiveDate, 'partTime', row, positions);
+      if (error) throw error;
+    }
     const after = { ...row, baseRecordRevision: revision, ...originals };
     await persistPartTime(tx, ctx, view, { before: row, after }, true);
   }

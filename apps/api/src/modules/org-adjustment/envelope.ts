@@ -30,12 +30,20 @@ export const TRANSFER_DEPARTMENT_FIELD = 'transferItems.departmentId';
 const EMPLOYEE_FIELD = 'transferItems.employeeId';
 const HIDDEN_VALIDATION_MESSAGE = '有无权查看的内容未通过校验';
 const POSITION_MESSAGE = '职位必须属于任职部门';
-export const TRANSFER_POSITION_MISMATCH = {
-  reason: 'VALIDATION_FAILED',
-  field: `transferItems.positionId,${TRANSFER_DEPARTMENT_FIELD}`,
-  message: POSITION_MESSAGE,
-  fields: { positionId: POSITION_MESSAGE },
-} as const;
+const positionFields = {
+  transfer: `transferItems.positionId,${TRANSFER_DEPARTMENT_FIELD}`,
+  partTime: 'partTimeItems.positionId,partTimeItems.departmentId',
+};
+
+// DEC-1591：回执标出实际引用列，查看权与 projectPartTime 一致，两种职位共用同一表单字段。
+export function positionMismatch(section: keyof typeof positionFields, key: 'positionId' | 'positionItemId') {
+  return {
+    reason: 'VALIDATION_FAILED',
+    field: positionFields[section],
+    message: POSITION_MESSAGE,
+    fields: { [key]: POSITION_MESSAGE },
+  } as const;
+}
 
 /** DEC-1486：类型随员工授权，兼容性提示同时依赖两列。写入校验和执行回执都按当前查看权披露。 */
 export function transferMismatchMessage(viewable: Viewable, message: string) {
@@ -55,7 +63,8 @@ const sourceFields = (issue: Issue, initiator = false): string[] => {
 
 /** DEC-1576：用内部字段来源标记两列的披露条件，失败审计和公开回执只保留通用原因码。 */
 function hidePositionMismatch(issue: Issue, viewable: Viewable) {
-  return issue.field === TRANSFER_POSITION_MISMATCH.field && !sees(viewable, ...sourceFields(issue));
+  const mismatch = issue.field === positionFields.transfer || issue.field === positionFields.partTime;
+  return mismatch && !sees(viewable, ...sourceFields(issue));
 }
 
 export const ORG_CODE_DUPLICATE = 'ORG_CODE_DUPLICATE';
