@@ -2612,3 +2612,244 @@ it.each([409, 412])('R2 P2-1 手工行 HTTP %i 关窗核对重开后缺键仍可
   expect(writes).toEqual([patch({ directManagerId: b }), patch({ directManagerId: manager }, 2)]);
   checkGeneratedPage();
 });
+
+// DEC-1594：只替换本组的行与响应，公共夹具仍负责记录所有读写和推进版本。
+const conflictRow = { ...ordinary, dottedManagerId: manager };
+const goneText = '该明细已不存在或无权查看';
+const reloadLabel = '重读最新版本';
+function withoutManagers(source: TransferRow) {
+  const result = { ...source };
+  delete result.directManagerId;
+  delete result.dottedManagerId;
+  return result;
+}
+
+function conflictReads(code: 409 | 412, first: TransferRow) {
+  const request = fetch;
+  const codes: number[] = [];
+  let respond = () => Response.json({ items: [first] });
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init);
+    if (url === list) return respond();
+    if (init.method !== 'PATCH' || response.status !== 409) return response;
+    const conflict =
+      code === 409
+        ? response
+        : Response.json({ error: { code: 'PRECONDITION_FAILED', message: '版本过期' } }, { status: 412 });
+    codes.push(conflict.status);
+    return conflict;
+  });
+  return {
+    codes,
+    items(...items: TransferRow[]) {
+      respond = () => Response.json({ items });
+    },
+    fail() {
+      respond = () => {
+        if (code === 412) throw new TypeError('offline');
+        return Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 500 });
+      };
+    },
+  };
+}
+
+const visibleTargets = () => changes.filter(({ label }) => field(label)).map(({ label }) => label);
+const targetLabels = changes.map(({ label }) => label);
+function assertGone(stage: string) {
+  expect.soft(visibleTargets(), stage).toEqual([]);
+  expect.soft(document.body.textContent, stage).not.toMatch(/已有部门|本单部门|合成经理|合成员工乙/);
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(button(confirmEdit, modal())).toBeUndefined();
+  checkGeneratedPage();
+}
+
+async function verifyGoneRecovery(
+  source: ReturnType<typeof conflictReads>,
+  releasePreview: (data: object) => Promise<void>,
+) {
+  expect(row('generated')).toBeNull();
+  expect(button(reloadLabel, modal())).toBeUndefined();
+  assertGone('列表先返回，预览仍在途');
+  pending = undefined;
+  await releasePreview({ effectiveDate: fixture.later, roots: [] });
+  expect(modal().textContent).toContain(goneText);
+  assertGone('预览完成');
+  const releaseList = defer((url) => url === list);
+  source.fail();
+  await click(reloadLabel, modal());
+  assertGone('手动重读等待中');
+  pending = undefined;
+  await releaseList({});
+  expect(modal().textContent).toContain('读取失败');
+  assertGone('手动重读失败，未重新看到原行');
+  source.items({ ...ordinary, directManagerId: null });
+  await click(reloadLabel, modal());
+  expect(visibleTargets()).toEqual(targetLabels);
+  expect(button(confirmEdit, modal()).disabled).toBe(false);
+  expect(modal().textContent).not.toContain(goneText);
+}
+
+for (const code of [409, 412] as const) {
+  for (const round of [1, 2]) {
+    it.each(['缺键', '显式空值', '行不存在', '读失败', '等待中'])(
+      'R3 P2-1 HTTP ' + code + ' 第' + round + '次冲突，%s',
+      async (outcome) => {
+        const source = conflictReads(code, conflictRow);
+        await open();
+        await editGenerated();
+        await pick('直属经理', '合成员工乙');
+        const expected = [generatedPatch({ directManagerId: b })];
+        status = 412;
+        if (round === 2) {
+          source.items(withoutManagers(conflictRow));
+          await click('保存');
+          await click(confirmEdit, modal());
+          expect(visibleTargets()).toEqual(['目标部门']);
+          await pick('目标部门', '本单部门2');
+          expected.push(generatedPatch({ department: { itemId: 'new' } }, 2));
+        }
+        const baseline = round === 1 ? targetLabels : ['目标部门'];
+        const release = defer((url) => url === (outcome === '等待中' ? list : detail + '/preview'));
+        if (outcome === '行不存在') source.items();
+        if (outcome === '读失败') source.fail();
+        if (outcome === '缺键') source.items(withoutManagers(conflictRow));
+        if (outcome === '显式空值') source.items({ ...ordinary, directManagerId: null });
+        await click('保存');
+        expect(source.codes).toEqual(Array(round).fill(code));
+        expect(button('保存', modal()).disabled).toBe(true);
+        expect(reads.filter((url) => url === list)).toHaveLength(round + 1);
+        if (outcome === '行不存在') {
+          expect(reads.filter((url) => url === detail + '/preview')).toHaveLength(round + 1);
+          await verifyGoneRecovery(source, release);
+        } else if (outcome === '等待中') {
+          expect(visibleTargets()).toEqual(baseline);
+          expect(button(confirmEdit, modal())).toBeUndefined();
+          pending = undefined;
+          source.items(withoutManagers(conflictRow));
+          await release({});
+          expect(visibleTargets()).toEqual(['目标部门']);
+        } else if (outcome === '读失败') {
+          expect(visibleTargets()).toEqual(baseline);
+          expect(modal().textContent).toContain('读取失败');
+          expect(modal().textContent).not.toContain(goneText);
+          expect(button(confirmEdit, modal())).toBeUndefined();
+        } else {
+          const visible = outcome === '缺键' ? ['目标部门'] : targetLabels;
+          expect(visibleTargets()).toEqual(visible);
+          pending = undefined;
+          await release({ effectiveDate: fixture.later, roots: [] });
+          expect(visibleTargets()).toEqual(visible);
+          await click(confirmEdit, modal());
+          expect(visibleTargets()).toEqual(visible);
+          for (const label of visible)
+            expect(field(label)?.querySelector<HTMLInputElement>('input,select')?.disabled, label).toBe(false);
+        }
+        expect(writes).toEqual(expected);
+        checkGeneratedPage();
+      },
+    );
+  }
+}
+
+it.each([409, 412] as const)('R3 对照 手工行 HTTP %i 行不存在，保留原控件和输入，不能重提', async (code) => {
+  const source = conflictReads(code, manual);
+  await open();
+  await click(edit, row('manual'));
+  await pick('直属经理', '合成员工乙');
+  source.items();
+  const release = defer((url) => url === detail + '/preview');
+  status = 412;
+  await click('保存');
+  expect(source.codes).toEqual([code]);
+  expect(visibleTargets()).toEqual(targetLabels);
+  expect(selected('直属经理')).toBe('合成员工乙');
+  pending = undefined;
+  await release({ effectiveDate: fixture.later, roots: [] });
+  expect(modal().textContent).toContain(goneText);
+  expect(visibleTargets()).toEqual(targetLabels);
+  expect(selected('直属经理')).toBe('合成员工乙');
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(button(confirmEdit, modal())).toBeUndefined();
+  expect(writes).toEqual([patch({ directManagerId: b })]);
+  checkGeneratedPage();
+});
+
+for (const kind of ['生成行', '手工行']) {
+  it.each(changes)('R3 P2-2 ' + kind + ' $label 结果未知，裁剪后恢复权限，未执行时仍按草稿重提', async (change) => {
+    const auto = kind === '生成行';
+    const first: TransferRow = { ...(auto ? ordinary : manual) };
+    if (auto) {
+      transferResponses([first]);
+      await open();
+      await editGenerated();
+    } else {
+      await startEdit(first);
+    }
+    await pick(change.label, change.value);
+    const department = change.key === 'departmentId';
+    const body = !auto && department ? { ...change.body, positionId: null } : change.body;
+    const write = auto ? generatedPatch(body) : patch(body);
+    status = 0;
+    await click('保存');
+    expect(writes).toEqual([write]);
+    const permission = department ? 'transferItems.departmentId' : 'transferItems.directManagerId';
+    hidden.add(permission);
+    if (department) {
+      delete first.departmentId;
+      delete first.departmentItemId;
+      delete first.departmentName;
+    } else {
+      delete first.directManagerId;
+      delete first.dottedManagerId;
+    }
+    await click('回查原单', modal());
+    expect(field(change.label)).toBeUndefined();
+    expect(modal().textContent).toContain('原单当前值');
+    expect(button('保存', modal()).disabled).toBe(true);
+    hidden.delete(permission);
+    pending = (url) => {
+      if (!url.includes('/commands/')) return;
+      return Promise.resolve(
+        Response.json({
+          commandId: url.split('/').at(-2),
+          commandType: 'PATCH ' + collection + '/:id/transfer-items/:id',
+          businessId: null,
+          businessType: null,
+          revision: null,
+          status: 'not_executed',
+          httpStatus: 503,
+          completedAt: fixture.date + 'T12:00:00.000Z',
+        }),
+      );
+    };
+    await click('查询结果', modal());
+    expect(modal().textContent).toContain('已确认原命令未执行，');
+    expect(button('保存', modal()).disabled).toBe(false);
+    expect(reads.filter((url) => url.includes('/commands/'))).toHaveLength(1);
+    const draft = department
+      ? field(change.label)?.querySelector('select')?.selectedOptions[0]?.textContent
+      : selected(change.label);
+    expect.soft(draft).toBe(change.value);
+    expect(writes).toEqual([write]);
+    checkGeneratedPage();
+    status = 200;
+    await click('保存');
+    expect(writes).toEqual([write, write]);
+    checkGeneratedPage();
+  });
+}
+
+it.each(changes)('R3 对照 生成行首次打开缺 $label，隐藏缺键项且不影响其他字段', async (missing) => {
+  const first: TransferRow = { ...ordinary };
+  delete first[missing.key];
+  if (missing.key === 'departmentId') {
+    delete first.departmentItemId;
+    delete first.departmentName;
+  }
+  transferResponses([first]);
+  await open();
+  await editGenerated();
+  expect(visibleTargets()).toEqual(targetLabels.filter((label) => label !== missing.label));
+  expect(writes).toEqual([]);
+  checkGeneratedPage();
+});
