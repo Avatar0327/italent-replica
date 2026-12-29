@@ -213,3 +213,7 @@ export async function parseOnboardRows(
     return { ...row, data, education };
   });
 }
+
+export function cleanOnboardCell(text: string): string {
+  return text;
+}
