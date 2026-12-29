@@ -67,7 +67,7 @@ export function TransferItems(props: Input) {
   const showLocal = access('positionId').visible && ['name', 'orgId', 'adjustType'].every((key) => job(key).visible);
   const local = access('positionId').visible && (job('name').visible || job('postId').visible);
   const path = local && row.sections.position?.count ? detailPath(row.id) + '/items/position' : null;
-  const transfer = { allowed, access, showLocal, path, table, revision: row.revision, job };
+  const transfer = { allowed, access, showLocal, path, table, revision: row.revision, job, rows: remote.data?.items };
   return <PositionEditor {...editor} remote={remote} transfer={transfer} />;
 }
 

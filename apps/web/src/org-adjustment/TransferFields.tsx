@@ -48,6 +48,7 @@ export interface TransferOptions {
   job(name: string): FormField['access'];
   path: string | null;
   revision: number;
+  rows?: OrgItem[];
   table(editButton?: (item: OrgItem) => React.ReactNode): React.ReactNode;
 }
 type Sources = { date: string; nodes: PreviewNode[]; catalog?: TransferCatalog; jobs: OrgItem[] };
@@ -168,7 +169,7 @@ export function useTransferFields(
   const current = state?.status === 'conflict' && state.latest ? state.latest.values : base;
   const generated = isDeactivationTransfer(base);
   // 限制同时用于控件、名称投影和内核的可提交字段，保留各字段原有的查看权。
-  const config = options && generated ? restricted(options, state && current) : options;
+  const config = options && generated ? restricted(options, current) : options;
   const active = config && (base || config.allowed) && date;
   const catalog = useRemote<TransferCatalog>(active ? catalogPath + date : null);
   // DEC-1590：主动回查与草稿同时显示，任一引用本单职位都需要查名。
@@ -242,13 +243,15 @@ export function useTransferFields(
 }
 
 function restricted(options: TransferOptions, current?: Values): TransferOptions {
+  // 重开或再次冲突等待重读时，列表里仍有上次读回的行，不能退回首次开窗时的权限。
+  const row = options.rows?.find((item) => item.id === current?.id) ?? current;
   return {
     ...options,
     access(name) {
       const access = options.access(name);
       if (!retargetFields.includes(name)) return { ...access, editable: false };
       // 权限快照可能滞后。重读缺键即收权，显式 null 仍是已披露的值。
-      if (current && !Object.hasOwn(current, name)) return { visible: false, editable: false };
+      if (!row || !Object.hasOwn(row, name)) return { visible: false, editable: false };
       return access;
     },
   };
