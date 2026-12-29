@@ -4,6 +4,7 @@ import { jobPositionObjects, jobPositionVersions, sql } from '@italent/db';
 import { addDays, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
+import { editFromApproval } from '../../apps/api/src/modules/org-adjustment/approval-edit.js';
 import { registerPartTimeRoutes } from '../../apps/api/src/modules/org-adjustment/part-time-routes.js';
 import { ORG_ADJUSTMENT_PART_TIME_POLICIES } from '../../apps/api/src/modules/org-adjustment/policy.js';
 import type { InstanceView } from './AC-APV-support.js';
@@ -91,7 +92,7 @@ async function fixture(entry: Entry, original = false, patch = false) {
     w.access.employment = onlyPeople(w.a, w.employeeId);
   };
   const endDate = addDays(w.head().effectiveDate, 1);
-  return { w, old, state, before, send, narrow, endDate, success: add ? 201 : 200 };
+  return { w, id, pending, old, state, before, send, narrow, endDate, success: add ? 201 : 200 };
 }
 
 const bytes = async (res: Response) => [res.status, await res.text()];
@@ -128,7 +129,7 @@ for (const entry of ['单行', '审批'] as const) {
     expect(await state()).toEqual(before);
   });
 
-  it(`AC-OA-08 ${entry} 新选职位不可达先于按钮、申请单和任职字段 403`, async () => {
+  it(`AC-OA-08 ${entry} 新选职位不可达先于按钮、部门和职位字段 403`, async () => {
     const { w, send, state, before, narrow } = await fixture(entry, false, true);
     const outside = await position(w, w.b);
     const valid = await position(w, w.a);
@@ -138,7 +139,8 @@ for (const entry of ['单行', '审批'] as const) {
     const button = entry === '单行' ? PART_TIME_BUTTONS.direct : 'EditApprovalIngApply';
     for (const [set, code] of [
       [w.access.deniedButtons, button],
-      [w.access.deniedFields, pos],
+      [w.access.deniedFields, 'departmentId'],
+      ...(entry === '单行' ? [[w.access.deniedFields, pos] as const] : []),
       [w.access.deniedFields, 'positionId'],
     ] as const) {
       set.add(code);
@@ -188,3 +190,28 @@ for (const entry of ['单行', '审批'] as const) {
     expect(await state()).toEqual(saved);
   });
 }
+
+it('DEC-1510④ 审批中心先验提交列，组织调整适配器内先验职位可达性再验申请单字段', async () => {
+  const { w, id, pending, send, before, state, narrow } = await fixture('审批');
+  const outside = await position(w, w.b);
+  const valid = await position(w, w.a);
+  narrow();
+  w.access.deniedFields.add(pos);
+  const blocked = await bytes(await send({ positionId: randomUUID() }));
+  expect(blocked[0]).toBe(403);
+  expect(await bytes(await send({ positionId: outside.id }))).toEqual(blocked);
+  const ctx = {
+    tenantId: w.tenant.id,
+    userId: pending!.actor.userId,
+    timezone: w.tenant.timezone,
+    now: w.clock(),
+    commandId: randomUUID(),
+    expectedRevision: before.revision,
+    exitEditAuthorize: w.authorize,
+  };
+  const edit = (value: string) =>
+    w.inTenant((tx) => editFromApproval(tx, ctx, id, { [pos]: [{ itemId: before.rows[0]!.id, value }] }));
+  await expect(edit(valid.id)).rejects.toMatchObject({ status: 403 });
+  await expect(edit(outside.id)).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
+  expect(await state()).toEqual(before);
+});

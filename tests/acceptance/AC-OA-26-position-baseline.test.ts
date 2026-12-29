@@ -97,6 +97,7 @@ it.skipIf(testDbMode() !== 'pg')('AC-OA-26 快照读甲、正式判乙、写前�
     section: 'position',
     itemId,
     reason: 'ORG_ADJUSTMENT_BASELINE_CHANGED',
+    message: '职位基线已变化',
   });
 });
 
