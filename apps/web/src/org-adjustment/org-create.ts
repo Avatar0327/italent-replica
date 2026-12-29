@@ -78,8 +78,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const url = path + '/org-items';
   const command = useCommandForm(slotKey(url), store);
   const reread = () => {
-    const context = command.peek()?.context;
-    return command.reread(() => latestOf(api, path, context, preview, row));
+    const { context, command: sent } = command.peek() ?? {};
+    return command.reread(() => latestOf(api, path, context, preview, row, sent?.id));
   };
   function done() {
     command.clear();
@@ -123,7 +123,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
         const receipt = await api
           .request(path + suffix, { method, command: { ...sent, body: write.body(sent.body) } })
           .catch((error: unknown) => {
-            if (entry === 'transfer' && error instanceof ApiError && error.status === 412)
+            const transfer = entry === 'transfer' || (entry === 'edit' && write.section === 'transfer');
+            if (transfer && error instanceof ApiError && error.status === 412)
               throw new ApiError(409, 'REVISION_CONFLICT', 'refresh', error.message, { message: error.serverMessage });
             if (error instanceof ApiError && error.status === 409 && error.code !== 'REVISION_CONFLICT')
               preview.refresh();
@@ -137,20 +138,33 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     if (result.error instanceof ApiError && result.error.status === 409) throw undefined;
     throw result.error;
   }
-  const error = command.state?.error;
   const waiting = waitingForConflictRead(command.state, preview);
   const view = cancelRead.has(row) ? preview : { ...preview, data: undefined };
   const state = waiting ? undefined : conflictView(command.state, dateVisible, view);
   const confirm = () => state && !state.readError && command.confirm();
-  const form = { ...command, reload: reread, queryResult, state, confirm };
+  const clear = () => {
+    // DEC-1523：关闭调动编辑窗先作废回查，未知命令仍由内核锁定。
+    if (state?.status === 'unknown' && state.context?.section === 'transfer' && state.context.entry === 'edit')
+      cancelRead.get(row)?.(messages.failedRead);
+    command.clear();
+  };
+  const form = { ...command, reload: reread, queryResult, state, confirm, clear };
+  return { form, save, readItem: (id: string) => readItem(api, path, id), notice: itemNotice(state) };
+}
+
+function itemNotice(state?: Submission) {
+  const error = state?.error;
+  const readError = state?.readError;
+  if (state?.context?.section === 'transfer' && readError instanceof Error && readError.message === text.itemGone)
+    return text.itemGone;
   const notice =
     error instanceof ApiError &&
     error.status >= 400 &&
     error.status < 500 &&
-    (command.status === 'conflict' || rejectionMessage(error) !== error.serverMessage)
+    (state?.status === 'conflict' || rejectionMessage(error) !== error.serverMessage)
       ? error.serverMessage
       : undefined;
-  return { form, save, readItem: (id: string) => readItem(api, path, id), notice: waiting ? undefined : notice };
+  return notice;
 }
 
 export async function readItem(
@@ -159,8 +173,10 @@ export async function readItem(
   itemId: string,
   publish?: (rows: OrgItem[]) => void,
   section: 'org' | 'position' | 'transfer' = 'org',
+  cancelled?: Promise<never>,
 ) {
-  const { items } = await api.request<{ items: OrgItem[] }>(path + '/items/' + section);
+  const read = api.request<{ items: OrgItem[] }>(path + '/items/' + section);
+  const { items } = await (cancelled ? Promise.race([read, cancelled]) : read);
   publish?.(items);
   const item = items.find((row) => row.id === itemId);
   if (!item) throw new Error(text.itemGone);
@@ -173,6 +189,7 @@ async function latestOf(
   context: Values | undefined,
   preview: PreviewRefresh,
   row: Detail,
+  readCommandId?: string,
 ) {
   const itemId = context?.entry === 'edit' && context.itemId;
   const section = partitionOf(context?.section);
@@ -182,13 +199,17 @@ async function latestOf(
   // 先提交明细加载态，再让命令槽发布可核对的版本。
   const publish = (items?: OrgItem[]) => flushSync(() => preview.refresh(items, section, latest));
   const item =
-    typeof itemId === 'string' ? itemValues(await active(readItem(api, path, itemId, publish, section)), section) : {};
+    typeof itemId === 'string'
+      ? itemValues(await readItem(api, path, itemId, publish, section, cancelled), section)
+      : {};
   // 删除后允许行消失。等详情期间可能已切到别的分区，仍要重读原命令的调动列表。
   if (section === 'transfer' && context?.entry === 'delete' && (latest.sections.transfer?.count ?? 0) > 0) {
     const { items } = await active(api.request<{ items: OrgItem[] }>(path + '/items/transfer'));
     publish(items);
   } else if (typeof itemId !== 'string') publish();
-  return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
+  const values = { ...item, effectiveDate: latest.effectiveDate };
+  const source = section === 'transfer' && context?.entry === 'edit' ? { readCommandId } : {};
+  return { id: latest.id, revision: latest.revision, values, ...source };
 }
 
 // 版本冲突先于 reread 发布。等申请单与当前视图均重读结束，失败也要放出重读入口。
@@ -199,6 +220,9 @@ function waitingForConflictRead(state: Submission | undefined, preview: PreviewR
 
 // 生效日期属于原单，只补入核对区，不加入新建命令的可编辑字段。
 function conflictView(state: Submission | undefined, dateVisible: boolean, preview: PreviewRefresh) {
+  // 内核会沿用上次的 latest。旧命令的核对或回查快照不能用于本次展示和回填。
+  if (state?.latest && 'readCommandId' in state.latest && state.latest.readCommandId !== state.command?.id)
+    return { ...state, latest: undefined };
   if (state?.status !== 'conflict' || !state.latest) return state;
   // 详情和预览由两次请求读回，缺少本轮预览时沿用内核的读取失败提示与重读入口。
   if (!preview.data) return { ...state, readError: messages.failedRead };
