@@ -264,6 +264,10 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/approval-edit.ts#transferPatchOf': [
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
+  'apps/api/src/modules/org-adjustment/approval-part-time.ts#checkEditPositions': [
+    'apps/api/src/modules/employment/part-time/read.ts#partTimeNotFound',
+    'apps/api/src/modules/org-adjustment/part-time-positions.ts#checkPartTimePositions',
+  ],
   'apps/api/src/modules/org-adjustment/approval-part-time.ts#judgePartTimeEdits': [
     'apps/api/src/modules/employment/part-time/read.ts#partTimeNotFound',
     'apps/api/src/modules/employment/part-time/validation.ts#requirePartTimeRecordScope',
@@ -303,10 +307,10 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/approval-part-time.ts#visibleEdits': [
     'apps/api/src/modules/employment/part-time/read.ts#partTimeNotFound',
+    '#checkEditPositions',
     '#forPreview',
     '#plan',
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertPartTimesVisible',
-    'apps/api/src/modules/org-adjustment/part-time-positions.ts#checkPartTimePositions',
   ],
   'apps/api/src/modules/org-adjustment/baseline.ts#rebase': [
     'apps/api/src/modules/org-adjustment/items-store.ts#auditItem',

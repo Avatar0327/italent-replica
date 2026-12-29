@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { addDays, ORG_ADJUSTMENT_OBJECT_CODE as OBJECT } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
+import type { EmploymentContext } from '../employment/types.js';
+import type { TransferAuthorityDeps } from './transfer-access.js';
 import { partTimeNotFound } from '../employment/part-time/read.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { invalid } from '../org/validation.js';
@@ -51,6 +53,7 @@ export interface PartTimeEdit extends EditRefs {
   effectiveDate: string;
   approvalSubjectOrgId: string;
   priorSubject: string;
+  priorEffectiveDate?: string;
   beforeParent: string | null;
   afterParent: string | null;
 }
@@ -139,6 +142,9 @@ async function plan(tx: Tx, ctx: ApprovalContext, world: ItemWorld, patches: Pat
   if (saved) {
     if (saved.some((r) => r.effectiveDate !== effectiveDate || r.approvalSubjectOrgId !== approvalSubjectOrgId))
       throw partTimeNotFound();
+    const priorDate = saved[0]!.priorEffectiveDate;
+    if (!z.iso.date().optional().safeParse(priorDate).success || saved.some((r) => r.priorEffectiveDate !== priorDate))
+      throw partTimeNotFound();
     await authorizeItem(tx, deps, ctx, { subjectOrgId: saved[0]!.priorSubject, orgIds: [] });
     if (saved.some((r) => r.beforeParent || r.afterParent)) {
       const fields = await getModuleViewableFieldsInTransaction(deps, ctx, OBJECT, tx);
@@ -156,6 +162,29 @@ function forPreview(world: ItemWorld, rows: PartTimeItem[], preview: boolean) {
 }
 
 type Stage = { preview: boolean; captured: Map<string, EditRefs> } | { saved: readonly PartTimeEdit[] };
+
+/** DEC-1510③ 同批改期按改前、改后顺序留存。即使职位相同，两天的部门也可能不同。 */
+async function checkEditPositions(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  emp: EmploymentContext,
+  beforeDate: string,
+  effectiveDate: string,
+  change: Pick<PartTimeEdit, 'before' | 'after'>,
+  anchors?: PositionScopes,
+): Promise<PositionScopes> {
+  const { before, after } = change;
+  if (!before.positionId || beforeDate === effectiveDate)
+    return checkPartTimePositions(tx, deps, emp, effectiveDate, change, anchors);
+
+  if (anchors !== undefined && !Array.isArray(anchors)) throw partTimeNotFound();
+  const oldSide = { before, after: null };
+  const original = await checkPartTimePositions(tx, deps, emp, beforeDate, oldSide, anchors?.slice(0, 1));
+  // 改后仍是原职位时只复核范围。换成新职位时才校验有效性，不再按改后日期查旧职位。
+  const candidate = { before: after.positionId === before.positionId ? before : null, after };
+  const current = await checkPartTimePositions(tx, deps, emp, effectiveDate, candidate, anchors?.slice(1));
+  return [...original, ...current];
+}
 
 async function visibleEdits(
   tx: Tx,
@@ -213,12 +242,14 @@ async function visibleEdits(
   if (!scope) throw partTimeNotFound();
   const positions = new Map<string, PositionScopes>();
   const emp = { ...ctx, scope };
+  const beforeDate = saved ? (saved[0]!.priorEffectiveDate ?? effectiveDate) : beforeWorld.view.effectiveDate;
   for (const change of changes) {
     const { before, prior } = change;
+    const checkPositions = (anchors?: PositionScopes) =>
+      checkEditPositions(tx, deps, emp, beforeDate, effectiveDate, change, anchors);
     // 预检和正式判权之间职位可能换部门。重放要用现权复核两次实际依据。
-    if (prior) await checkPartTimePositions(tx, deps, emp, effectiveDate, change, prior.previewPositions ?? []);
-    const savedPositions = prior ? (prior.positions ?? []) : undefined;
-    positions.set(before.id, await checkPartTimePositions(tx, deps, emp, effectiveDate, change, savedPositions));
+    if (prior) await checkPositions(prior.previewPositions ?? []);
+    positions.set(before.id, await checkPositions(prior ? (prior.positions ?? []) : undefined));
   }
   if (preview) {
     for (const { id } of rows) {
@@ -289,6 +320,7 @@ export async function judgePartTimeEdits(
         effectiveDate,
         approvalSubjectOrgId,
         priorSubject: beforeWorld.view.approvalSubjectOrgId,
+        ...(beforeWorld.view.effectiveDate !== effectiveDate && { priorEffectiveDate: beforeWorld.view.effectiveDate }),
         beforeParent: await parentOf(tx, beforeWorld, before),
         afterParent: await parentOf(tx, world, after),
       });
