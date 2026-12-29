@@ -1145,7 +1145,7 @@ it('E3 清空普通可空字段发 null，撤销虚线经理的选择恢复原�
   expect(writes).toEqual([patch({ postId: null, levelId: null, directManagerId: null, reasonCode: null })]);
 });
 
-it.each(['仅经理', 'create', 'Transfer.Hr', '仅摘要', '全只读'])('E4 手工行编辑权限 %s，生成行无编辑', async (mode) => {
+it.each(['仅经理', 'create', 'Transfer.Hr', '仅摘要', '全只读'])('E4 %s，手工行与生成行按权编辑', async (mode) => {
   if (mode === '仅摘要') recordMode = '仅摘要';
   if (mode === 'create' || mode === 'Transfer.Hr') readonly.add(mode);
   if (mode === '仅经理' || mode === '全只读') {
@@ -1153,7 +1153,8 @@ it.each(['仅经理', 'create', 'Transfer.Hr', '仅摘要', '全只读'])('E4 �
       if (mode === '全只读' || key !== 'transferItems.directManagerId') readonly.add(key);
   }
   await open();
-  expect(button(edit, row('generated'))).toBeUndefined();
+  if (mode === '仅经理') expect(actionNames('generated')).toEqual(['编辑']);
+  else expect(button(edit, row('generated'))).toBeUndefined();
   if (mode !== '仅经理') return expect(button(edit, row('manual'))).toBeUndefined();
   expect(button(add)).toBeUndefined();
   await click(edit, row('manual'));
