@@ -28,7 +28,7 @@ export async function lockPersonLink(tx: Tx, tenantId: string, userId: string): 
 
 /**
  * 重聘改账号前先取锁：租户行 → users（NO KEY UPDATE），与移出租户 / 停租同序（设计 §5.5.3）。
- * 调用方须已取完员工、组织锁等业务锁：账号锁不得早于组织锁，否则与首次入职（先组织锁后账号 FOR SHARE）成环。
+ * 调用方须已取完员工、组织锁等业务锁：账号锁不得早于组织锁，否则与首次入职（先组织锁后账号锁）成环。
  */
 export async function lockBoundAccount(tx: Tx, userId: string, ctx?: WriteContext): Promise<void> {
   if (ctx && (await holdTenant(tx, ctx, userId)) !== undefined) return;
@@ -90,7 +90,8 @@ export async function provisionEmployeeUser(
   if (other) throw conflict('ACCOUNT_BOUND_TO_OTHER_PERSON', '该登录邮箱的账号已绑定本租户的另一份人员档案');
 
   const query = tx.select().from(tenantMemberships).where(eq(tenantMemberships.userId, account.userId));
-  const [membership] = await (account.prelocked ? query : query.for('update'));
+  // DEC-1569：只改成员非键列，与材料规则 updated_by 外键持有的 KEY SHARE 相容。
+  const [membership] = await (account.prelocked ? query : query.for('no key update'));
   // DEC-158：外部用户以同一登录邮箱建档 / 入职时自动转为内部员工并绑定档案；成员关系、授权、管理员身份原样保留。
   // 这是外部用户转内部员工的唯一途径（不提供手工改类型入口）。转换只改用户类型与档案绑定，成员状态保持原样——
   // 已停用的仍停用，重新启用只能经有用户管理权限的入口（PR #60 P2-N1）。
@@ -139,12 +140,11 @@ async function keepBinding(
   if (login === null) {
     throw conflict('ACCOUNT_LOGIN_MISSING', '该账号还没有登录名，请先维护员工电子邮件后再办理');
   }
-  // 被移出租户后（重新）入职：恢复成员关系，绑定不变。先以 FOR SHARE 锁账号再锁成员行，与平台授予成员关系同序。
-  const account = await provisionAccount(tx, write, login, current.displayName);
-  if (account.prelocked && account.userId !== userId)
-    throw conflict('USER_REBIND_FORBIDDEN', '人员已绑定用户，不能改绑到另一登录账号');
+  // 被移出租户后（重新）入职：以已绑定账号预取更新锁，再锁成员行。恢复成员关系时仍须核对登录名。
+  const account = await provisionAccount(tx, write, login, current.displayName, userId);
+  if (account.userId !== userId) throw conflict('USER_REBIND_FORBIDDEN', '人员已绑定用户，不能改绑到另一登录账号');
   const query = tx.select().from(tenantMemberships).where(eq(tenantMemberships.userId, userId));
-  const [membership] = await (account.prelocked ? query : query.for('update'));
+  const [membership] = await (account.prelocked ? query : query.for('no key update'));
   const restored = { status: 'active' as const, userType: 'internal' as const, updatedAt: write.now };
   const saved = await updateMembership(tx, membership!, restored);
   await audit(tx, write, {

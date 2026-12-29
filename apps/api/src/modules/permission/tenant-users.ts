@@ -76,16 +76,26 @@ const notFound = () => new AppError('NOT_FOUND', '用户不存在');
 export const internalUserByProfile = () =>
   new AppError('FORBIDDEN', '内部员工随人员档案自动产生，请前往新增员工', { reason: 'INTERNAL_USER_BY_PROFILE' });
 
-/** 按登录邮箱找到或新建全局账号（不新建第二个），并以 FOR SHARE 锁住，与全局停用串行（迁移 0032）。 */
+/** 按登录邮箱找到或新建全局账号。先取更新锁，避免重聘持有 state 后再升级账号锁（DEC-1557）。 */
 export async function provisionAccount(
   tx: Tx,
   write: WriteContext,
   email: string,
   displayName: string,
+  boundUserId?: string,
 ): Promise<{ userId: string; created: boolean; prelocked?: boolean }> {
   // 锁序（B-01 §5.5.3）：租户行 → users。外部用户登记、建档入职绑定都经此，先取本租户行再碰账号
-  const planned = await holdTenant(tx, write, undefined, email);
-  if (planned === undefined) await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
+  const planned = await holdTenant(tx, write, boundUserId, email);
+  if (planned === undefined) {
+    if (boundUserId) {
+      await tx.execute(sql`SELECT tenant_lock_account(${boundUserId}::uuid, true)`);
+      // DEC-1569：等锁时旧邮箱可能已归他人，须在按邮箱锁账号前复核绑定账号的登录名。
+      const current = await tx.execute(sql`SELECT 1 FROM tenant_member_accounts(ARRAY[${boundUserId}::uuid])
+        WHERE email = lower(btrim(${email}))`);
+      if (!scopeRows(current).length)
+        throw new AppError('CONFLICT', '人员已绑定用户，不能改绑到另一登录账号', { reason: 'USER_REBIND_FORBIDDEN' });
+    } else await tx.execute(sql`SELECT tenant_lock_account(NULL)`);
+  }
   const [row] = scopeRows<{ account_id: string; created: boolean }>(
     await tx.execute(sql`SELECT account_id, created
       FROM tenant_provision_account(${email}, ${displayName}, ${auditActor(write.userId)}::uuid, ${write.commandId})`),
