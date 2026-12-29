@@ -136,7 +136,7 @@ for (const entry of ['单行', '审批'] as const) {
 
   it.each(['停用', '到期'])(`AC-OA-08 ${entry} 原职位%s仍能换掉或只改结束日，失去原部门范围则拒绝`, async (mode) => {
     for (const replace of [false, true]) {
-      const { w, send, state, before, old, narrow, endDate } = await fixture(entry, 'original');
+      const { w, id, send, state, before, old, narrow, endDate } = await fixture(entry, 'original');
       await old.next(mode === '停用' ? { enabled: false } : { stopDate: addDays(w.head().effectiveDate, -1) });
       const change = replace ? { positionId: (await position(w, w.b)).id } : { endDate };
       const missing = await bytes(await send({ positionId: randomUUID() }));
@@ -145,6 +145,15 @@ for (const entry of ['单行', '审批'] as const) {
       expect(missing[0]).toBe(failure);
       expect(await state()).toEqual(before);
       w.access.employment = ALL;
+      // DEC-1595：到期后只改结束日仍会保留原职位，此时已无生效日归属。
+      if (mode === '到期' && !replace) {
+        const head = await w.stored(id);
+        const rejected = await send(change);
+        expect(rejected.status, await rejected.clone().text()).toBe(400);
+        expect(await state()).toEqual(before);
+        expect(await w.stored(id)).toEqual(head);
+        continue;
+      }
       const res = await send(change);
       expect(res.status, await res.clone().text()).toBe(200);
       expect((await state()).rows[0]).toMatchObject(change);
