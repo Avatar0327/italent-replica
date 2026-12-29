@@ -78,8 +78,8 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   const url = path + '/org-items';
   const command = useCommandForm(slotKey(url), store);
   const reread = () => {
-    const context = command.peek()?.context;
-    return command.reread(() => latestOf(api, path, context, preview, row));
+    const { context, command: sent } = command.peek() ?? {};
+    return command.reread(() => latestOf(api, path, context, preview, row, sent?.id));
   };
   function done() {
     command.clear();
@@ -189,6 +189,7 @@ async function latestOf(
   context: Values | undefined,
   preview: PreviewRefresh,
   row: Detail,
+  readCommandId?: string,
 ) {
   const itemId = context?.entry === 'edit' && context.itemId;
   const section = partitionOf(context?.section);
@@ -206,7 +207,9 @@ async function latestOf(
     const { items } = await active(api.request<{ items: OrgItem[] }>(path + '/items/transfer'));
     publish(items);
   } else if (typeof itemId !== 'string') publish();
-  return { id: latest.id, revision: latest.revision, values: { ...item, effectiveDate: latest.effectiveDate } };
+  const values = { ...item, effectiveDate: latest.effectiveDate };
+  const source = section === 'transfer' && context?.entry === 'edit' ? { readCommandId } : {};
+  return { id: latest.id, revision: latest.revision, values, ...source };
 }
 
 // 版本冲突先于 reread 发布。等申请单与当前视图均重读结束，失败也要放出重读入口。
@@ -217,6 +220,9 @@ function waitingForConflictRead(state: Submission | undefined, preview: PreviewR
 
 // 生效日期属于原单，只补入核对区，不加入新建命令的可编辑字段。
 function conflictView(state: Submission | undefined, dateVisible: boolean, preview: PreviewRefresh) {
+  // 内核会沿用上次的 latest。旧命令的核对或回查快照不能用于本次展示和回填。
+  if (state?.latest && 'readCommandId' in state.latest && state.latest.readCommandId !== state.command?.id)
+    return { ...state, latest: undefined };
   if (state?.status !== 'conflict' || !state.latest) return state;
   // 详情和预览由两次请求读回，缺少本轮预览时沿用内核的读取失败提示与重读入口。
   if (!preview.data) return { ...state, readError: messages.failedRead };

@@ -37,7 +37,7 @@ export interface TransferOptions {
   access(name: string): FormField['access'];
   allowed: boolean;
   showLocal: boolean;
-  showName: boolean;
+  job(name: string): FormField['access'];
   path: string | null;
   revision: number;
   table(editButton?: (item: OrgItem) => React.ReactNode): React.ReactNode;
@@ -159,7 +159,9 @@ export function useTransferFields(
 ) {
   const active = config && (base || config.allowed) && date;
   const catalog = useRemote<TransferCatalog>(active ? catalogPath + date : null);
-  const localPath = config && (base || (config.showLocal && config.access('positionId').editable)) && config.path;
+  const current = state?.status === 'conflict' && state.latest ? state.latest.values : base;
+  const candidates = config?.showLocal && config.access('positionId').editable;
+  const localPath = (current?.positionItemId || candidates) && config?.path;
   const local = useRemote<Items>(active && localPath ? localPath : null);
   const revision = useRef(config?.revision);
   useLayoutEffect(() => {
@@ -172,7 +174,7 @@ export function useTransferFields(
   const fields: FormField[] = [];
   for (const name of inputs) {
     const localOnly = name === 'positionItemId' && !config.showLocal;
-    if (localOnly && !base?.positionItemId) continue;
+    if (localOnly && !current?.positionItemId) continue;
     const label = labels[name];
     const access = { ...config.access(name) };
     if ((base && name === 'employeeId') || localOnly) access.editable = false;
@@ -192,7 +194,8 @@ export function useTransferFields(
             const job = jobs.find((j) => j.id === get('positionItemId'));
             if (!job && !checkPost) throw new Error(text.refGone);
             const post = get('postId');
-            if (post && job?.postId && job.postId !== post) throw new Error(text.postMismatch);
+            const comparePost = !base || config.job('postId').visible;
+            if (comparePost && post && job?.postId && job.postId !== post) throw new Error(text.postMismatch);
             return;
           }
           const types = catalog.data?.types;
@@ -243,7 +246,7 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
   function useLabels(field: string) {
     const access = config?.access(field);
     const diff = changes?.find((d) => d.field === field);
-    const visible = access?.visible && base && (field !== 'positionItemId' || config?.showName);
+    const visible = access?.visible && base && (field !== 'positionItemId' || config?.job('name').visible);
     const localOnly = field === 'positionItemId' && !config?.showLocal;
     const readonly = field === 'employeeId' || !access?.editable || localOnly;
     function useName(value: unknown, asOf = date) {
