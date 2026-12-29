@@ -8,7 +8,6 @@
  * - P2-9 同一命令 ID 重试恢复与开放：重放首次结果，不报“租户已存在”或“不在恢复隔离状态”。
  */
 import { randomUUID } from 'node:crypto';
-import { openRestoredTenant, restoreTenant } from '@italent/api';
 import {
   backupChecksum,
   BackupIntegrityError,
@@ -32,6 +31,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newUser, provisioned, type ProvisionResult, seedOperator } from './support/platform-api.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 import { uniqueSuffix } from './support/unique.js';
+import { openRestoredTenant, restoreTenant } from './support/tenant-restore.js';
 
 const testDb = useTestDb();
 const TODAY = '2026-10-01';

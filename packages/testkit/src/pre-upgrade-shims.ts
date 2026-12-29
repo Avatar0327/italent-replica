@@ -1,4 +1,4 @@
-import { withPreApprovalSources } from './pre-approval-sources.js';
+import { type ShimTransaction, withPreApprovalSources } from './pre-approval-sources.js';
 import { type DbHandle, sql } from '@italent/db';
 
 /**
@@ -208,8 +208,8 @@ async function existingColumns(handle: DbHandle): Promise<Set<string>> {
 }
 
 /** 补上缺的垫片对象，并让第一次 migrate 先撤掉它们；不改变已有正式对象。 */
-export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
-  handle = await withPreApprovalSources(handle);
+export async function withPreUpgradeShims(handle: DbHandle, transaction: ShimTransaction): Promise<DbHandle> {
+  handle = await withPreApprovalSources(handle, transaction);
   const present = await existingColumns(handle);
   const tables = new Set([...present].map((key) => key.split('.')[0]));
   const added = PRE_UPGRADE_SHIMS.filter((s) => tables.has(s.table) && !present.has(`${s.table}.${s.column}`));
@@ -217,7 +217,7 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
   const lockShim = await lockFunctionMissing(handle);
   if (!added.length && !addedTables.length && !lockShim) return handle;
   const temporaryOriginSeq = addedTables.some((shim) => shim.table === 'employment_field_origins');
-  await handle.db.transaction(async (tx) => {
+  await transaction(async (tx) => {
     if (temporaryOriginSeq) {
       await tx.execute(sql`CREATE SEQUENCE employment_origin_seq`);
       await tx.execute(sql`GRANT USAGE, SELECT ON SEQUENCE employment_origin_seq TO app_user`);
@@ -246,7 +246,7 @@ export async function withPreUpgradeShims(handle: DbHandle): Promise<DbHandle> {
     ...handle,
     async migrate(folder) {
       if (pending) {
-        await handle.db.transaction(async (tx) => {
+        await transaction(async (tx) => {
           for (const s of added) {
             await tx.execute(sql`ALTER TABLE ${ident(s.table)} DROP COLUMN ${ident(s.column)}`);
           }
