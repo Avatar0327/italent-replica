@@ -118,7 +118,7 @@ function versions(tenant: string, kind: Kind, scope: ModuleScope, input: SQL) {
       WHERE v.code=i.code OR m.id IS NOT NULL
     ), checked AS (
       SELECT *,bool_and(visible) OVER (PARTITION BY n) AS complete,
-        bool_or(holder) OVER (PARTITION BY n) AS has_holder
+        bool_or(visible AND holder) OVER (PARTITION BY n) AS has_holder
       FROM hits
     ) SELECT * ${position ? postCheck : sql``} FROM checked
       WHERE visible AND (mapped OR holder OR NOT has_holder)`;
