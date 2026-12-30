@@ -3202,7 +3202,7 @@ function reviewedTargets() {
   const rows = [...modal().querySelectorAll('table tbody tr')];
   return rows
     .map((entry) => [...entry.querySelectorAll('td')].map((td) => td.textContent?.replace(/^"|"$/g, '') ?? ''))
-    .filter(([label]) => targetLabels.includes(label))
+    .filter(([label = '']) => targetLabels.includes(label))
     .map(([label, , latest, mine]) => [label, latest, mine])
     .sort();
 }
