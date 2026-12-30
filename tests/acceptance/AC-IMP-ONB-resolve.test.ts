@@ -12,6 +12,7 @@ import { registerScopeProvider, type ModuleScope } from '../../apps/api/src/modu
 import { employmentSession } from './AC-EMP-support.js';
 import { forceDisableOrg } from './AC-EST-support.js';
 import { exitWorld } from './AC-EXIT-support.js';
+import { tenantApi } from './support/tenant-api.js';
 
 const database = useTestDb();
 const day = '2026-09-23';
@@ -365,4 +366,179 @@ it('AC-IMP-ONB V6 DEC-139 部门入职日可用、次日停用，整段不可任
   const [result] = await x.run([row(2, { F: 'onlyOff', G: before })]);
   expect(result?.errors).toEqual([disabled('F')]);
   expect(result?.ids.departmentId).toBeUndefined();
+});
+
+async function reuseFixture(db: Db) {
+  const { tenantId, userId, clock } = x.ctx;
+  const api = tenantApi(db, { clock });
+  const path = '/api/tenant/org/organizations';
+  async function department(name: string, establishedOn: string) {
+    const response = await api.request('POST', path, {
+      tenant: tenantId,
+      user: userId,
+      ifMatch: 0,
+      body: { name, establishedOn, code: 'DA', parents: { admin: { parentId: tenantId } } },
+    });
+    expect(response.status, await response.clone().text()).toBe(201);
+    return (await response.json()) as { id: string; revision: number };
+  }
+  const first = await department('合成甲部门', before);
+  const changed = await api.request('PATCH', path + '/' + first.id, {
+    tenant: tenantId,
+    user: userId,
+    ifMatch: first.revision,
+    body: { code: 'DA2', effectiveDate: day },
+  });
+  expect(changed.status, await changed.clone().text()).toBe(200);
+  const second = await department('合成乙部门', after);
+
+  const oldPost = randomUUID();
+  const newPost = randomUUID();
+  const laterPost = randomUUID();
+  const oldLevel = randomUUID();
+  const newLevel = randomUUID();
+  await withTenant(db, tenantId, async (tx) => {
+    await tx.execute(sql`INSERT INTO job_post_objects(tenant_id,id) VALUES
+      (${tenantId},${oldPost}),(${tenantId},${newPost}),(${tenantId},${laterPost})`);
+    await tx.execute(sql`INSERT INTO job_post_versions
+      (tenant_id,object_id,version_no,code,name,start_date,stop_date) VALUES
+      (${tenantId},${oldPost},1,'RP','合成旧职务',${before},${before}),
+      (${tenantId},${newPost},1,'RP','合成新职务',${day},'9999-12-31'),
+      (${tenantId},${laterPost},1,'LATER','合成未启用职务',${after},'9999-12-31')`);
+    await tx.execute(sql`INSERT INTO job_level_objects(tenant_id,id) VALUES
+      (${tenantId},${oldLevel}),(${tenantId},${newLevel})`);
+    await tx.execute(sql`INSERT INTO job_level_versions
+      (tenant_id,object_id,version_no,code,name,start_date,stop_date,level) VALUES
+      (${tenantId},${oldLevel},1,'RL','合成旧职级',${before},${day},1),
+      (${tenantId},${newLevel},1,'RL','合成新职级',${after},'9999-12-31',2)`);
+    // 旧对象同时靠映射命中，即使已失效也不能在选择当天持有者时被去掉。
+    await tx.execute(sql`INSERT INTO job_import_mappings(tenant_id,kind,source_code,level_id)
+      VALUES (${tenantId},'levels','RL',${oldLevel})`);
+
+    async function position(
+      code: string,
+      postId: string,
+      start: string,
+      stop = '9999-12-31',
+      orgId = x.ids.departmentId,
+      enabled = true,
+    ) {
+      const id = randomUUID();
+      await tx.execute(sql`INSERT INTO job_position_objects(tenant_id,id) VALUES (${tenantId},${id})`);
+      await tx.execute(sql`INSERT INTO job_position_versions
+        (tenant_id,object_id,version_no,code,name,start_date,stop_date,org_id,post_id,enabled)
+        VALUES (${tenantId},${id},1,${code},${'合成职位' + code},${start},${stop},${orgId},${postId},${enabled})`);
+      return id;
+    }
+    const [revised] = rowsOf<{ object_id: string }>(
+      await tx.execute(sql`SELECT object_id FROM job_post_versions
+      WHERE tenant_id=${tenantId} AND code='REV' AND version_no=1`),
+    );
+    await position('IMPLICIT', revised!.object_id, before);
+    await position('EXPIRED', oldPost, before);
+    await position('FUTURE', laterPost, day);
+    await position('DISABLED', revised!.object_id, before, before);
+    await position('CUT', oldPost, before, before, x.other);
+    await position('CUT', newPost, day, '9999-12-31', x.ids.departmentId, false);
+    await position('REUSE', oldPost, before, before, x.other);
+    await position('REUSE', newPost, day);
+  });
+  return { first, second, oldPost, newPost, oldLevel };
+}
+
+let reuse: Awaited<ReturnType<typeof reuseFixture>>;
+beforeAll(async () => {
+  reuse = await reuseFixture(database().db);
+});
+
+it('AC-IMP-ONB DEC-1602 P2-1 部门改码后让出 DA，前后入职各取当天持有者', async () => {
+  expect(await x.run([row(2, { F: 'DA', G: before }), row(3, { F: 'DA', G: after })])).toMatchObject([
+    { errors: [], ids: { departmentId: reuse.first.id } },
+    { errors: [], ids: { departmentId: reuse.second.id } },
+  ]);
+});
+
+it('AC-IMP-ONB DEC-1602 P2-1 同一职务编码在失效日取旧职务、次日取新职务', async () => {
+  expect(await x.run([row(2, { I: 'RP', G: before }), row(3, { I: 'RP', G: day })])).toMatchObject([
+    { errors: [], ids: { postId: reuse.oldPost } },
+    { errors: [], ids: { postId: reuse.newPost } },
+  ]);
+});
+
+it('AC-IMP-ONB DEC-1602 P2-1 职级在入职日持码，忽略首版未到启用日的同码对象', async () => {
+  expect(await x.run([row(2, { J: 'RL' })])).toMatchObject([{ errors: [], ids: { levelId: reuse.oldLevel } }]);
+});
+
+it('AC-IMP-ONB DEC-1602 P2-1 稳定映射仍命中旧职级，当天业务码已给新职级，保留歧义', async () => {
+  expect(await x.run([row(2, { J: 'RL', G: after })])).toMatchObject([
+    { errors: [issue('J', 'REF_AMBIGUOUS')], ids: { departmentId: x.ids.departmentId } },
+  ]);
+});
+
+it('AC-IMP-ONB DEC-1602 P2-1 当天没有持有者，未设立与已失效仍为 REF_DISABLED', async () => {
+  const results = await x.run([row(2, { I: 'LATER' }), row(3, { H: 'DISABLED' })]);
+  expect(results.map((r) => r.errors)).toEqual([[disabled('I')], [disabled('H')]]);
+});
+
+it('AC-IMP-ONB DEC-1602 P2-1 已停用但仍持码的职位排除过期对象，停用和歧义分开判', async () => {
+  expect(await x.run([row(2, { H: 'CUT' }), row(3, { H: 'REUSE' })])).toMatchObject([
+    { errors: [disabled('H')] },
+    { errors: [] },
+  ]);
+});
+
+it('AC-IMP-ONB DEC-1602 P2-1 DEC-1456 被排除的旧职位在范围外，仍遮蔽停用原因', async () => {
+  const authorize = scoped({
+    [MODULE_OBJECTS.jobPosition.code]: {
+      ...all,
+      all: false,
+      terms: [{ dimension: 'organization', orgIds: [x.ids.departmentId], personIds: [] }],
+    },
+  });
+  const input = [row(2, { H: 'CUT' }), row(3, { H: 'REUSE' })];
+  const results = await x.run(input, { authorize });
+  expect(results[0]?.errors).toEqual([issue('H')]);
+  expect(results[0]?.ids).toEqual({ departmentId: x.ids.departmentId });
+  expect(results[1]?.errors).toEqual([]);
+  expect(results[1]?.ids.positionId).toBeDefined();
+});
+
+it.each([
+  ['同日末版已停用', 'IMPLICIT'],
+  ['已失效', 'EXPIRED'],
+  ['尚未启用', 'FUTURE'],
+])('AC-IMP-ONB DEC-1602 P2-2 只填职位，自带职务%s，两种查看权回执逐字一致', async (_, H) => {
+  const input = [row(2, { H })];
+  const visible = await x.run(input);
+  const hidden = await x.run(input, { authorize: scoped({}, MODULE_OBJECTS.jobPost.code) });
+  expect(JSON.stringify(hidden)).toBe(JSON.stringify(visible));
+  expect(visible[0]?.errors).toEqual([invalid('H')]);
+  expect(visible[0]?.ids.postId).toBeUndefined();
+  expect(visible[0]?.data?.postCode).toBeUndefined();
+});
+
+it('AC-IMP-ONB DEC-1602 P2-2 自带职务当天可用，后续停用不影响，隐藏职务不影响', async () => {
+  const input = [row(2, { H: 'IMPLICIT', G: before }), row(3, { H: 'FUTURE', G: after })];
+  const result = await x.run(input);
+  expect(result.map((r) => r.errors)).toEqual([[], []]);
+  expect(JSON.stringify(await x.run(input, { authorize: scoped({}, MODULE_OBJECTS.jobPost.code) }))).toBe(
+    JSON.stringify(result),
+  );
+});
+
+it('AC-IMP-ONB DEC-1602 P2-2 职位未解析或归属不符不叠加，显式 I 列仍按职务报错', async () => {
+  const rows = await x.run([
+    row(2, { H: 'DISABLED' }),
+    row(3, { H: 'missing' }),
+    row(4, { F: 'SAME', H: 'IMPLICIT' }),
+    row(5, { H: 'IMPLICIT', I: 'REV' }),
+    row(6, { H: 'IMPLICIT', I: 'POST' }),
+  ]);
+  expect(rows.map((r) => r.errors)).toEqual([
+    [disabled('H')],
+    [issue('H')],
+    [invalid('H')],
+    [disabled('I')],
+    [invalid('I')],
+  ]);
 });
