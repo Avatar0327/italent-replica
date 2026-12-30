@@ -179,6 +179,13 @@ async function dictionaries(tx: Tx, tenant: string, rows: ResolvedOnboardRow[]) 
   }
 }
 
+/** 某日的在册状态：在职为 true，已离职或退休为 false，当日没有任职为 null。 */
+export const servingOn = (tenant: string, employee: SQL, date: SQL) => sql`(
+  SELECT bool_or(b.kind NOT IN ('leave','retirement'))
+  FROM employment_timeline h JOIN employment_records b ON b.tenant_id=h.tenant_id AND b.id=h.record_id
+  WHERE h.tenant_id=${tenant} AND h.employee_id=${employee} AND h.valid_during @> ${date}
+)`;
+
 // §6.1 的两种命中分开交给 4b；上级的两种命中按员工去重。范围按当日，任职按下属入职日。
 async function employees(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRow[], today: string) {
   const scope = await view(tx, ctx, EMPLOYEE_OBJECT);
@@ -212,11 +219,7 @@ async function employees(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRow[], 
         CROSS JOIN LATERAL (VALUES ('bySource',i.source),('manager',i.manager)) k(field,code)
         JOIN employee_import_mappings m ON m.tenant_id=${tenant} AND m.source_code=k.code
       )
-      SELECT c.*,EXISTS (
-        SELECT 1 FROM employment_timeline h JOIN employment_records b ON b.tenant_id=h.tenant_id AND b.id=h.record_id
-        WHERE h.tenant_id=${tenant} AND h.employee_id=c.id AND h.valid_during @> i.day
-          AND b.kind NOT IN ('leave','retirement')
-      ) AS active
+      SELECT c.*,${servingOn(tenant, sql`c.id`, sql`i.day`)} IS TRUE AS active
       FROM candidates c JOIN input i USING(n)
       JOIN employment_employees e ON e.tenant_id=${tenant} AND e.id=c.id
       LEFT JOIN employment_timeline t ON t.tenant_id=e.tenant_id AND t.employee_id=e.id
@@ -235,24 +238,30 @@ async function employees(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRow[], 
 }
 
 // §3.4：跨组传播。成环或上级歧义时整条下游链都没有层级，环自身只保留 MANAGER_CYCLE。
-function checkManagers(rows: ResolvedOnboardRow[]) {
+// DEC-1610：上级行在库内已有人时，serving 按下属行号给出其在下属入职日是否在职；没给的才比文件里的入职日期。
+export function checkManagers(rows: ResolvedOnboardRow[], serving: ReadonlyMap<number, boolean> = new Map()) {
   const byNumber = new Map(rows.map((row) => [row.rowNo, row]));
   for (const row of [...rows].sort((a, b) => (a.level ?? 0) - (b.level ?? 0))) {
     if (!row.managerRowNo || row.errors.some((e) => e.reason === 'MANAGER_CYCLE')) continue;
     const manager = byNumber.get(row.managerRowNo)!;
     if (row.level === null || manager.errors.length) row.errors.push({ column: 'AB', reason: 'MANAGER_ROW_FAILED' });
-    else if (row.data && manager.data!.entryDate! > row.data.entryDate!) {
+    else if (row.data && !(serving.get(row.rowNo) ?? manager.data!.entryDate! <= row.data.entryDate!)) {
       row.errors.push({ column: 'AB', reason: 'VALIDATION_FAILED' });
     }
   }
 }
 
-export async function resolveOnboardRows(tx: Tx, ctx: ImportReader, input: unknown): Promise<ResolvedOnboardRow[]> {
+/** 只解析引用，不判文件内上级：冲突分类要先得出上级行的结论，再沿链检查一次。 */
+export async function resolveReferences(
+  tx: Tx,
+  ctx: ImportReader,
+  input: unknown,
+): Promise<{ rows: ResolvedOnboardRow[]; today: string }> {
   const now = ctx.clock();
   const reader = { ...ctx, clock: () => now };
   const today = tenantLocalDate(now, ctx.timezone);
   const parsed = await parseOnboardRows(input, today, (codes) => lowerCodes(tx, codes));
-  const rows = parsed.map((row) => ({ ...row, ids: {} }));
+  const rows: ResolvedOnboardRow[] = parsed.map((row) => ({ ...row, ids: {} }));
   for (let i = 0; i < rows.length; i += 200) {
     const batch = rows.slice(i, i + 200).filter((row) => row.data);
     if (!batch.length) continue;
@@ -260,6 +269,11 @@ export async function resolveOnboardRows(tx: Tx, ctx: ImportReader, input: unkno
     await dictionaries(tx, ctx.tenantId, batch);
     await employees(tx, reader, batch, today);
   }
+  return { rows, today };
+}
+
+export async function resolveOnboardRows(tx: Tx, ctx: ImportReader, input: unknown): Promise<ResolvedOnboardRow[]> {
+  const { rows } = await resolveReferences(tx, ctx, input);
   checkManagers(rows);
   return rows;
 }

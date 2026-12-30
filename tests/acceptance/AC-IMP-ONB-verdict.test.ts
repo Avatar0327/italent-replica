@@ -426,6 +426,8 @@ it('AC-IMP-ONB C9 覆盖字段只含非空且会写入的档案列，指纹取�
   expect(second.targetRevision).toBeGreaterThan(start.revision);
   expect(second.fingerprint).not.toBe(first.fingerprint);
   const unrelated = await target();
+  // 每个覆盖字段都对得上档案版本的一列，否则当前值恒为空，指纹察觉不到变化。
+  expect(Object.keys(unrelated.current)).toEqual(expect.arrayContaining(columns));
   expect(targetFingerprint({ ...unrelated, revision: start.revision }, first.overwriteFields)).toBe(first.fingerprint);
 
   await x.patch(id, unrelated.revision, { mobilePhone: '13700000000', birthday: '1990-03-04' });
