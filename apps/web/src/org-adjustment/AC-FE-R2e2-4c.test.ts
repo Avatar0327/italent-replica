@@ -3196,3 +3196,133 @@ it('R4 P2-4 未执行重读在途关窗，列表重读成功后迟到的旧响�
   expect(writes).toEqual([write]);
   checkGeneratedPage();
 });
+
+// DEC-1603：只看核对表中的最新值和我的输入，表单里已有的姓名不能代替核对。
+function reviewedTargets() {
+  const rows = [...modal().querySelectorAll('table tbody tr')];
+  return rows
+    .map((entry) => [...entry.querySelectorAll('td')].map((td) => td.textContent?.replace(/^"|"$/g, '') ?? ''))
+    .filter(([label]) => targetLabels.includes(label))
+    .map(([label, , latest, mine]) => [label, latest, mine])
+    .sort();
+}
+
+type SecondConflict = 409 | 412 | '再次未知';
+type RestoredTarget = '目标部门' | '直属经理' | '虚线经理';
+
+async function secondConflict(code: SecondConflict, target: RestoredTarget, latest: TransferRow) {
+  const first = { ...ordinary, directManagerId: null };
+  transferResponses([first]);
+  const source = conflictReads(code === 412 ? 412 : 409, first);
+  await open();
+  await editGenerated();
+  await pick('目标部门', '本单部门1');
+  await pick(target === '虚线经理' ? target : '直属经理', '合成员工乙');
+  const supervisor = target === '虚线经理' ? { dottedManagerId: b } : { directManagerId: b };
+  const both = { ...moved, ...supervisor };
+  const department = target === '目标部门';
+  status = 0;
+  await click('保存');
+  expect(writes).toEqual([generatedPatch(both)]);
+  source.items(
+    department ? { ...clipDepartment(), directManagerId: null, dottedManagerId: null } : withoutManagers(first),
+  );
+  pending = notExecuted;
+  await click('回查原单', modal());
+  await click('查询结果', modal());
+  assertClipped(department, '首笔未执行，第二笔仅提交仍可见字段');
+  source.items(latest);
+  status = code === '再次未知' ? 0 : 412;
+  await click('保存');
+  if (code === '再次未知') {
+    expect(button('保存', modal()).disabled).toBe(true);
+    revision = 2;
+    await click('查询结果', modal());
+  }
+  const sent = [generatedPatch(both), generatedPatch(department ? supervisor : moved)];
+  expect(writes).toEqual(sent);
+  expect(source.codes).toEqual(code === '再次未知' ? [] : [code]);
+  expect(reads.filter((url) => url.includes('/commands/'))).toHaveLength(code === '再次未知' ? 2 : 1);
+  expect(rowReads()).toBe(4);
+  expect(button('保存', modal()).disabled).toBe(true);
+  checkGeneratedPage();
+  return { sent, both };
+}
+
+async function submitReviewed(sent: unknown[], next: unknown[]) {
+  await click(confirmEdit, modal());
+  expect(writes).toEqual(sent);
+  status = 200;
+  await click('保存');
+  expect(writes).toEqual([...sent, next]);
+  checkGeneratedPage();
+}
+
+const colleagueDepartment = { departmentId: crypto.randomUUID(), departmentName: '同事调整部门' };
+for (const [code, target] of [
+  [409, '直属经理'],
+  ['再次未知', '直属经理'],
+  [412, '直属经理'],
+  [412, '目标部门'],
+  [412, '虚线经理'],
+] as const) {
+  it('R5 P2-7 第二笔' + code + '，核对恢复的' + target + '并显式按新版本提交', async () => {
+    const department = target === '目标部门';
+    const dotted = target === '虚线经理';
+    const latest = {
+      ...ordinary,
+      directManagerId: dotted || department ? null : manager,
+      dottedManagerId: dotted ? manager : null,
+      ...(department ? colleagueDepartment : {}),
+    };
+    const { sent, both } = await secondConflict(code, target, latest);
+    expect.soft(reviewedTargets()).toEqual(
+      [
+        ['目标部门', department ? '同事调整部门' : '已有部门', '本单部门2'],
+        [dotted ? '虚线经理' : '直属经理', department ? '--' : '合成经理', '合成员工乙'],
+      ].sort(),
+    );
+    await submitReviewed(sent, generatedPatch(both, 2));
+  });
+}
+
+it('R5 P2-7 对照 经理仍被裁剪，核对不透露姓名或隐藏差异，后续只提交部门', async () => {
+  const latest = { ...withoutManagers(ordinary), ...colleagueDepartment };
+  const { sent } = await secondConflict(409, '直属经理', latest);
+  assertClipped(false, '冲突重读仍无权');
+  expect(reviewedTargets()).toEqual([['目标部门', '同事调整部门', '本单部门2']]);
+  expect(modal().querySelector('table')?.textContent).not.toMatch(/经理|隐藏|不在可见范围/);
+  await submitReviewed(sent, generatedPatch(moved, 2));
+});
+
+it('R5 P2-7 对照 恢复的经理和草稿相同，不列差异也不重发经理', async () => {
+  const latest = { ...ordinary, ...colleagueDepartment, directManagerId: b };
+  const { sent } = await secondConflict(409, '直属经理', latest);
+  expect(reviewedTargets()).toEqual([['目标部门', '同事调整部门', '本单部门2']]);
+  await submitReviewed(sent, generatedPatch(moved, 2));
+});
+
+it('R5 P2-7 第二笔已提交的部门与最新值相同，只核对和提交恢复的经理', async () => {
+  const latest = { ...ordinary, departmentId: null, departmentItemId: 'new', departmentName: null };
+  const { sent } = await secondConflict(409, '直属经理', latest);
+  expect.soft(reviewedTargets()).toEqual([['直属经理', '合成经理', '合成员工乙']]);
+  await submitReviewed(sent, generatedPatch({ directManagerId: b }, 2));
+});
+
+it('R5 P2-7 手工行对照 首笔未知回查缺键，第二笔仍带经理，冲突只核对服务端变化', async () => {
+  const { source, write } = await unknownDraft(false, false);
+  await click('回查原单', modal());
+  await click('查询结果', modal());
+  expect(rowReads()).toBe(2);
+  source.items({ ...manual, directManagerId: null });
+  status = 409;
+  await click('保存');
+  expect(source.codes).toEqual([409]);
+  expect(rowReads()).toBe(3);
+  expect(reads.filter((url) => url.includes('/commands/'))).toHaveLength(1);
+  expect(writes).toEqual([write, write]);
+  expect(button('保存', modal()).disabled).toBe(true);
+  expect(reviewedTargets()).toEqual([['直属经理', '--', '合成员工乙']]);
+  checkGeneratedPage();
+  await submitReviewed([write, write], patch({ ...changedBoth, positionId: null }, 2));
+});
