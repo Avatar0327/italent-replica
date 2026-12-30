@@ -20,6 +20,8 @@ import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { bumpRevision } from './items-store.js';
 import { itemRef, loadWorld, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
 import type { CopyNeed } from './deactivation-transfer.js';
+import type { GeneratedPartTime } from './part-time-access.js';
+import type { PartTimeSource } from './part-time-items.js';
 import { positionDepartmentError, positionDepartmentIssues } from './position-department.js';
 import type { PositionChange } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
@@ -68,6 +70,13 @@ export type TransferPatch = z.infer<typeof patchTransferSchema>;
  * `before` 为修改前的整行（新建为 null）；`save` 返回规范化后的调动输入。
  */
 export interface TransferGate {
+  authorizeParts(
+    tx: Tx,
+    view: AdjustmentView,
+    rows: readonly GeneratedPartTime[],
+    primary: () => Promise<void>,
+    sources?: ReadonlyMap<string, PartTimeSource>,
+  ): Promise<GeneratedPartTime[]>;
   save(
     tx: Tx,
     view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,

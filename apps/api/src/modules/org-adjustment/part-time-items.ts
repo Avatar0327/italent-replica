@@ -18,7 +18,7 @@ import {
   partTimeFrom,
   partTimeNotFound,
 } from '../employment/part-time/read.js';
-import { partTimeCurrentSql } from '../employment/part-time/span-sql.js';
+import { partTimeCurrentSql, partTimeEmptySql } from '../employment/part-time/span-sql.js';
 import { rowsOf } from '../employment/record-store.js';
 import { invalid } from '../org/validation.js';
 import { getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
@@ -197,18 +197,31 @@ export async function readPartTimeSource(
   return source;
 }
 
+/** DEC-1601①：片 5 开放前，按本次生成或复核实际取到的整支记录判关口。 */
+export function blocksDeactivation(parts: ReadonlyMap<string, PartTimeSource>) {
+  return parts.size > 0;
+}
+
 export const sourceIds = (rows: readonly PartTimeItem[]) => rows.flatMap((row) => row.partTimeRecordId ?? []);
 
 /** 同批取当前部门和基线，供可见性、改头与整单校验复用。 */
 export async function partTimeSources(
   tx: Tx,
   tenantId: string,
-  ids: readonly string[],
+  ids: readonly string[] | { orgIds: readonly string[] },
   date: string,
   employeeId?: string,
 ) {
   const sources = new Map<string, PartTimeSource>();
-  if (!ids.length) return sources;
+  // 停用按改后生效日取整支当前快照。保留未来段（base 为空），授权后统一拒绝；空区间和已结束段不计。
+  const byOrg = 'orgIds' in ids;
+  const keys = byOrg ? ids.orgIds : ids;
+  if (!keys.length) return sources;
+  const list = sql`${`{${keys.join(',')}}`}::uuid[]`;
+  const where = byOrg
+    ? sql`${PART_TIME_DEPARTMENT} = ANY(${list}) AND NOT ${partTimeEmptySql(PART_TIME_START, PART_TIME_END)}
+          AND (${PART_TIME_END} IS NULL OR ${PART_TIME_END} >= ${date}::date)`
+    : sql`r.id = ANY(${list})`;
   type Row = Omit<PartTimeSource, 'base'> & PartTimeBaseline & { selectable: boolean };
   const rows = rowsOf<Row>(
     await tx.execute(sql`
@@ -217,9 +230,9 @@ export async function partTimeSources(
         b.revision, r.start_date::text AS "startDate",
         (r.kind=${PART_TIME_KIND} AND ${partTimeCurrentSql(PART_TIME_START, PART_TIME_END, date)}) AS selectable
       ${partTimeFrom({ tenantId })}
-      WHERE r.tenant_id=${tenantId} AND r.id = ANY(${`{${ids.join(',')}}`}::uuid[])
+      WHERE r.tenant_id=${tenantId} AND ${where}
         ${employeeId === undefined ? sql`` : sql`AND r.employee_id=${employeeId}::uuid`}
-        AND r.service_type <> 'primary'
+        AND r.service_type <> 'primary' ORDER BY r.id
     `),
   );
   for (const row of rows) {
@@ -347,6 +360,11 @@ export async function applyPartTimeItem(
   const rows = world.partTimes;
   const before = operation === 'add' ? null : rows.find((row) => row.id === itemId);
   if (before === undefined) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+  if (before?.generatedByItemId) {
+    const hidden = await hiddenEnvelopeIds(tx, deps, ctx, id);
+    if (hidden.has(before.id)) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+    throw generatedPartTime();
+  }
   const draft =
     operation === 'delete'
       ? null
@@ -391,7 +409,7 @@ const addSide = (input: PartTimeAdd) => ({
 });
 
 /** DEC-1435 口径③：同一兼职记录在本单至多一条结束 / 转移行（应用层判，不加索引）。 */
-function assertSingleEnd(rows: readonly PartTimeItem[], row: PartTimeItem) {
+export function assertSingleEnd(rows: readonly PartTimeItem[], row: PartTimeItem) {
   if (row.operation === ADD) return;
   const taken = rows.some(
     (other) => other.id !== row.id && other.operation !== ADD && other.partTimeRecordId === row.partTimeRecordId,
@@ -402,6 +420,11 @@ function assertSingleEnd(rows: readonly PartTimeItem[], row: PartTimeItem) {
       partTimeRecordId: row.partTimeRecordId,
     });
 }
+
+export const generatedPartTime = () =>
+  new AppError('CONFLICT', '系统生成的兼职明细随停用行，不能单独修改、删除或刷新', {
+    reason: 'ORG_ADJUSTMENT_ITEM_GENERATED',
+  });
 
 /**
  * 部门只能引用本单新增组织行、职位只能引用本单职位明细（照 assertOrgItemTarget，不靠 FK）。新侧不存在与两侧引用隐藏
