@@ -589,10 +589,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#scopeAllows',
   ],
   'apps/api/src/modules/org-adjustment/disclosure.ts#visibleItems': ['#orgInScope'],
-  'apps/api/src/modules/org-adjustment/envelope.ts#TRANSFER_POSITION_MISMATCH': [
-    '#POSITION_MESSAGE',
-    '#TRANSFER_DEPARTMENT_FIELD',
-  ],
   'apps/api/src/modules/org-adjustment/envelope.ts#WholeCheckError': ['#wholeVerdict'],
   'apps/api/src/modules/org-adjustment/envelope.ts#capIssues': ['#CHECK_LIMIT'],
   'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenError': [
@@ -602,17 +598,15 @@ export const GRAPH: Graph = {
     '#foldHiddenRowIssues',
   ],
   'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenRowIssues': ['#HIDDEN_ROW_INVALID', '#without'],
-  'apps/api/src/modules/org-adjustment/envelope.ts#hidePositionMismatch': [
-    '#TRANSFER_POSITION_MISMATCH',
-    '#sees',
-    '#sourceFields',
-  ],
+  'apps/api/src/modules/org-adjustment/envelope.ts#hidePositionMismatch': ['#positionFields', '#sees', '#sourceFields'],
   'apps/api/src/modules/org-adjustment/envelope.ts#hideUsedCode': [
     '#ORG_CODE_DUPLICATE',
     '#codeUsedMessage',
     '#sees',
     '#without',
   ],
+  'apps/api/src/modules/org-adjustment/envelope.ts#positionFields': ['#TRANSFER_DEPARTMENT_FIELD'],
+  'apps/api/src/modules/org-adjustment/envelope.ts#positionMismatch': ['#POSITION_MESSAGE', '#positionFields'],
   'apps/api/src/modules/org-adjustment/envelope.ts#sourceFields': [
     '#FIELD_KEY',
     '#PARENT_ORG_FIELD',
@@ -1506,6 +1500,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeOriginals',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
+    'apps/api/src/modules/org-adjustment/part-time-positions.ts#checkPartTimePositions',
     '#missing',
     '#receipt',
   ],
@@ -1514,6 +1509,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/part-time-rebase.ts#rebasePartTimes': [
     'apps/api/src/modules/org-adjustment/part-time-items.ts#persistPartTime',
+    'apps/api/src/modules/org-adjustment/position-department.ts#positionDepartmentError',
+    'apps/api/src/modules/org-adjustment/position-items.ts#loadPositions',
   ],
   'apps/api/src/modules/org-adjustment/part-time-rebase.ts#receipt': [
     'apps/api/src/modules/org-adjustment/access.ts#ADJUSTMENT_NOT_FOUND',
@@ -1527,6 +1524,13 @@ export const GRAPH: Graph = {
     '#OrgAdjustmentPausedError',
     'apps/api/src/modules/org/employment-linkage.ts#primaryDepartmentSql',
     'apps/api/src/modules/org/locks.ts#lockOrganizationSettings',
+  ],
+  'apps/api/src/modules/org-adjustment/position-department.ts#positionDepartmentError': ['#positionDepartmentIssues'],
+  'apps/api/src/modules/org-adjustment/position-department.ts#positionDepartmentIssues': [
+    'apps/api/src/modules/org-adjustment/envelope.ts#positionMismatch',
+    'apps/api/src/modules/org-adjustment/position-items.ts#isNewPosition',
+    'apps/api/src/modules/org-adjustment/position-items.ts#jobOrgsAt',
+    'apps/api/src/modules/org-adjustment/position-items.ts#samePositionDepartment',
   ],
   'apps/api/src/modules/org-adjustment/position-items.ts#CASCADE_PROBE': [
     '#OBJECT',
@@ -1652,6 +1656,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/position-items.ts#positionReference': [
     '#isNewPosition',
     '#positionMissing',
+    '#samePositionDepartment',
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
   'apps/api/src/modules/org-adjustment/position-items.ts#validatePosition': [
@@ -2238,6 +2243,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeBaselineIssues',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
+    'apps/api/src/modules/org-adjustment/position-department.ts#positionDepartmentIssues',
   ],
   'apps/api/src/modules/org-adjustment/service.ts#checkWorld': [
     'apps/api/src/modules/org-adjustment/establishment-items.ts#establishmentIssues',
@@ -2678,7 +2684,9 @@ export const GRAPH: Graph = {
     '#transferMiss',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferLimit': ['#TRANSFER_ITEM_LIMIT'],
-  'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferPosition': ['#transferPositionIssues'],
+  'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferPosition': [
+    'apps/api/src/modules/org-adjustment/position-department.ts#positionDepartmentError',
+  ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#captureBaseline': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -2747,8 +2755,7 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferMisses': ['#transferMiss'],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferPositionIssues': [
-    'apps/api/src/modules/org-adjustment/envelope.ts#TRANSFER_POSITION_MISMATCH',
-    'apps/api/src/modules/org-adjustment/position-items.ts#jobOrgsAt',
+    'apps/api/src/modules/org-adjustment/position-department.ts#positionDepartmentIssues',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw': ['#transferTargetFields'],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#employmentAllowed': [

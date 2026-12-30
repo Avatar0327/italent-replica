@@ -14,6 +14,7 @@ import { rowsOf } from '../org/read-model.js';
 import { establishmentIssues, establishmentMisses } from './establishment-items.js';
 import { partTimeMisses } from './part-time-access.js';
 import { partTimeBaselineIssues, partTimeSources, sourceIds } from './part-time-items.js';
+import { positionDepartmentIssues } from './position-department.js';
 import { positionIssues, positionMisses } from './position-items.js';
 import { checkOrgItems } from './item-check.js';
 import { followsStaged, type ItemWorld, loadWorld, OUT_OF_RANGE, outOfRange } from './item-tree.js';
@@ -225,7 +226,15 @@ async function checkPartTimes(tx: Tx, world: ItemWorld, rangeOnly: boolean) {
         message: '兼职引用了暂存的组织或职位明细',
       });
   }
-  return [...misses, ...issues];
+  const mismatches = await positionDepartmentIssues(
+    tx,
+    tenantId,
+    view.effectiveDate,
+    'partTime',
+    partTimes,
+    world.positions,
+  );
+  return [...misses, ...issues, ...mismatches];
 }
 
 /** 锁行 → revision → 申请人 → 状态；返回改前视图。 */

@@ -4,7 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { and, eq, orgAdjustmentPartTimeItems as table, sql, type Tx } from '@italent/db';
-import { addDays, PART_TIME_KIND } from '@italent/domain';
+import { addDays, ORG_ADJUSTMENT_OBJECT_CODE, PART_TIME_KIND } from '@italent/domain';
 import { z } from 'zod';
 import { recordAudit } from '../../audit/record.js';
 import type { CommandResult } from '../../commands.js';
@@ -21,12 +21,15 @@ import {
 import { partTimeCurrentSql } from '../employment/part-time/span-sql.js';
 import { rowsOf } from '../employment/record-store.js';
 import { invalid } from '../org/validation.js';
+import { getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
+import { trimError } from './envelope.js';
 import { hiddenEnvelopeIds, ROW_NOT_FOUND } from './hidden-rows.js';
 import { BASELINE_CHANGED } from './item-check.js';
 import { loadWorld, type ItemWorld } from './item-tree.js';
 import { bumpRevision } from './items-store.js';
 import { assertPartTimeInRange, authorizePartTime } from './part-time-access.js';
 import { checkPartTimePositions, type PositionScopes } from './part-time-positions.js';
+import { positionDepartmentError } from './position-department.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
@@ -362,7 +365,14 @@ export async function applyPartTimeItem(
   if (after) assertSingleEnd(rows, after);
   const change = { before, after };
   await assertPartTimeRefs(tx, deps, ctx, world, change);
-  if (after) assertPartTimeInRange(world, after, source?.departmentId ?? null);
+  if (after) {
+    assertPartTimeInRange(world, after, source?.departmentId ?? null);
+    const error = await positionDepartmentError(tx, view.effectiveDate, 'partTime', after, world.positions);
+    if (error) {
+      const fields = await getModuleViewableFieldsInTransaction(deps, ctx, ORG_ADJUSTMENT_OBJECT_CODE, tx);
+      throw trimError(error, fields);
+    }
+  }
   await persistPartTime(tx, ctx, view, change);
   const revision = await bumpRevision(tx, ctx, id);
   const body = { adjustmentId: id, revision, change, basis, ...(positions.length && { positions }) };
