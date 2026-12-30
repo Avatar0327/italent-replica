@@ -23,7 +23,9 @@ const start = addDays(APV_TODAY, -14);
 type Section = 'org' | 'transfer';
 type Version = { base: string; revision: number };
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 async function fixture(section: Section, whole: boolean) {
   const w = await transferWorld(testDb().db, 'oa26-f799');
@@ -49,7 +51,13 @@ async function fixture(section: Section, whole: boolean) {
   };
   const initial = await stored();
   w.access.org = only(w.a, w.b, unit);
-  w.access.employment = only(w.a, w.b, unit);
+  if (employee) {
+    const orgIds = [w.a, w.b, unit];
+    w.access.employment = {
+      ...only(...orgIds),
+      terms: [{ dimension: 'management', orgIds, personIds: [employee.id] }],
+    };
+  }
   // 经真实写服务追加两版。任职的两次调动都不晚于夹具时钟，当前部门与调整生效日部门一致。
   const advance = async (tx: Tx, prior: Version, outside: boolean): Promise<Version> => {
     const first = prior === initial;
@@ -145,8 +153,13 @@ async function interleave(scene: Scene, outside: boolean, atHidden = false) {
   let middle!: Version;
   let latest!: Version;
   const blockedBy = async (holder: number, lock: 'transactionid' | 'advisory') => {
+    let settled = false;
+    void request.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
     const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
+    while (!settled && Date.now() < deadline) {
       const [waiter] = resultRows<{ pid: number }>(
         await w.db.execute(sql`SELECT pid FROM pg_stat_activity
           WHERE datname=current_database() AND usename=current_user AND wait_event_type='Lock'
@@ -158,6 +171,7 @@ async function interleave(scene: Scene, outside: boolean, atHidden = false) {
         return;
       }
     }
+    if (settled) throw new Error(`等待 ${lock} 前请求已结束：${await (await request).text()}`);
     throw new Error(`未等到请求阻塞于 ${holder} 的 ${lock}`);
   };
   const response = await withHeldLock(
@@ -168,7 +182,7 @@ async function interleave(scene: Scene, outside: boolean, atHidden = false) {
         gatePid = resultRows<{ pid: number }>(locked)[0]!.pid;
       },
       afterRelease: async (tx) => {
-        latest = await advance(tx, middle, outside);
+        if (middle) latest = await advance(tx, middle, outside);
       },
     },
     async (gate) => {
