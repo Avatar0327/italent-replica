@@ -352,3 +352,18 @@ it('AC-OA-42 跟随暂存的生成行跳过基线和越界，改头仍复核全�
   );
   expect(await w.checked(id)).toEqual({ valid: true, errors: [], warnings: [] });
 });
+
+it('AC-OA-42 F-798 R1 只有职位明细改挂暂存组织，正式部门的兼职行仍报暂存引用', async () => {
+  const w = await ptCrudWorld(testDb().db, 'pt-staged-position');
+  const id = await w.draft();
+  const staged = (await w.item(id, newOrg(w.a, { isStaged: true }))).items[0]!.id;
+  const { id: positionItemId } = await positionItem(w, id, { orgId: w.a });
+  const row = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId: w.a, positionItemId });
+  const options = { ifMatch: (await w.state(id)).revision, body: { orgItemId: staged } };
+  await w.json(await w.call('PATCH', `${BASE}/${id}/position-items/${positionItemId}`, options));
+  expect(await w.rows(id)).toMatchObject([{ id: row.id, departmentId: w.a, departmentItemId: null, positionItemId }]);
+  const { errors } = await w.checked(id);
+  const target = { section: 'partTime', itemId: row.id };
+  expect(errors).toContainEqual(expect.objectContaining({ ...target, reason: 'ORG_ADJUSTMENT_STAGED_REFERENCE' }));
+  expect(errors).toContainEqual(expect.objectContaining({ ...target, reason: 'VALIDATION_FAILED' }));
+});

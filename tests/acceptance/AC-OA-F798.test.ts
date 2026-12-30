@@ -346,3 +346,84 @@ it.each(['新建', '修改', '单行刷新'])('AC-OA-F798 V8 %s成功后职位�
   expect(await again.json()).toEqual(await first.json());
   expect(await snapshot(w)).toEqual(before);
 });
+
+async function refreshFixture() {
+  const { w, id, employeeId, effectiveDate, base, save, send } = await setup();
+  const position = await w.position(w.a, '合成刷新职位');
+  const itemId = await save({ ...base, departmentId: w.a, positionId: position.id });
+  const revision = await w.revisionOf(id);
+  const move = () => w.editPosition(position.id, { effectiveDate, orgId: w.b });
+  const refresh = (row = itemId, idempotencyKey = randomUUID()) =>
+    w.call('POST', `${BASE}/${id}/items/partTime/${row}/rebase`, { ifMatch: revision, idempotencyKey, body: {} });
+  const patch = () => send({ endDate: addDays(effectiveDate, 1) }, itemId);
+  const a = onlyPeople(w.a, employeeId);
+  const b = onlyPeople(w.b, employeeId);
+  const both = { ...a, orgIds: [w.a, w.b], terms: [...a.terms!, ...b.terms!] };
+  return { w, itemId, revision, position, effectiveDate, move, refresh, patch, a, both };
+}
+
+it.each(['仅撤乙', '另撤职位字段写权', '另撤兼职按钮'])(
+  'AC-OA-F798 R1 职位移至乙后%s，单行刷新与修改、刷新陌生行逐字同一 404',
+  async (mode) => {
+    const { w, move, patch, refresh, a, both } = await refreshFixture();
+    await move();
+    w.access.employment = a;
+    if (mode === '另撤职位字段写权') w.access.deniedFields.add(pos);
+    if (mode === '另撤兼职按钮') w.access.deniedButtons.add(PART_TIME_BUTTONS.direct);
+    const before = await snapshot(w);
+    const bytes = async (res: Response) => [res.status, await res.text()];
+    const missing = await bytes(await refresh(randomUUID()));
+    expect(missing).toEqual([404, '{"error":{"code":"NOT_FOUND","message":"组织调整明细不存在"}}']);
+    expect(await bytes(await patch())).toEqual(missing);
+    expect(await bytes(await refresh())).toEqual(missing);
+    if (mode !== '仅撤乙') {
+      w.access.employment = both;
+      await ok(await refresh(), 403);
+    }
+    expect(await snapshot(w)).toEqual(before);
+  },
+);
+
+it('AC-OA-F798 R1 职位移至乙，甲乙均可达时单行刷新仍按职位字段报 400', async () => {
+  const { w, move, refresh, both } = await refreshFixture();
+  await move();
+  w.access.employment = both;
+  await rejected(w, refresh);
+});
+
+it('AC-OA-F798 R1 只见甲时单行刷新合规行成功，职位移出后原键原版本仍回首次结果', async () => {
+  const { w, itemId, revision, move, refresh, a } = await refreshFixture();
+  w.access.employment = a;
+  const key = randomUUID();
+  const first = await refresh(itemId, key);
+  await ok(first);
+  const body = await first.json();
+  expect(body).toMatchObject({ revision: revision + 1, items: [{ id: itemId }] });
+  expect(first.headers.get('etag')).toBe(`"${revision + 1}"`);
+  const replay = async () => {
+    const before = await snapshot(w);
+    const res = await refresh(itemId, key);
+    await ok(res);
+    expect(res.headers.get('etag')).toBe(first.headers.get('etag'));
+    expect(await res.json()).toStrictEqual(body);
+    expect(await snapshot(w)).toEqual(before);
+  };
+  await replay();
+  await move();
+  await replay();
+});
+
+it.each(['停用', '到期'])('AC-OA-F798 R1 单行刷新原职位%s，范围内仍按生效日归属处理', async (mode) => {
+  const { w, position, effectiveDate, refresh, a } = await refreshFixture();
+  w.access.employment = a;
+  if (mode === '停用') {
+    await w.editPosition(position.id, { effectiveDate, enabled: false });
+    await ok(await refresh());
+  } else {
+    await w.editPosition(position.id, {
+      effectiveDate: addDays(effectiveDate, -2),
+      stopDate: addDays(effectiveDate, -1),
+    });
+    await rejected(w, refresh);
+  }
+});
