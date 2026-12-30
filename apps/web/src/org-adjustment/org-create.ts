@@ -182,7 +182,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   async function save(write: OrgWrite, values: Values, editableFields: string[]) {
     const { effectiveDate } = row;
     const { entry, itemId } = write;
-    if (generated) keepHidden(current, editableFields);
+    if (generated && current) keepHidden(current, editableFields);
     if (checking && current?.status === 'idle') command.clear();
     const result = await command.submit({
       businessId: row.id,
@@ -191,7 +191,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
       values,
       editableFields,
       patchOnly: entry === 'edit',
-      context: (generated && current.context) || {
+      context: (generated && current?.context) || {
         entry,
         section: write.section ?? 'org',
         effectiveDate,
