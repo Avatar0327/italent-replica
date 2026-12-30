@@ -48,6 +48,8 @@ export interface OrgItem {
   employeeId?: string;
   departmentItemId?: string | null;
   generatedByItemId?: string | null;
+  generatedReason?: string | null;
+  baseRecordId?: string | null;
   positionItemId?: string | null;
   postId?: string | null;
   reasonCode?: string | null;
@@ -185,14 +187,24 @@ export function positionBody(values: Values, nodes: PreviewNode[], adjustType?: 
   const reference = org && !org.orgId ? { orgItemId: org.itemId } : orgId !== undefined && { orgId };
   return { ...body, ...reference, ...(adjustType !== undefined && { adjustType }) };
 }
+// R2-T08 §8.4：分批转移只改目标与上级，职位由服务端按实际部门变化重算。
+export const retargetFields = ['departmentId', 'directManagerId', 'dottedManagerId'];
+export function isDeactivationTransfer(item?: OrgItem | Values) {
+  return !!item?.generatedByItemId && item.generatedReason === 'deactivation_transfer';
+}
 export function transferBody(values: Values, nodes: PreviewNode[], catalog: TransferCatalog, base?: Values): Values {
-  const { departmentId, ...body } = itemBody(values, nodes, !!base);
+  const generated = isDeactivationTransfer(base);
+  const changes = generated
+    ? Object.fromEntries(Object.entries(values).filter(([key]) => retargetFields.includes(key)))
+    : values;
+  const { departmentId, ...body } = itemBody(changes, nodes, !!base);
   if (!base || departmentId !== undefined) {
     const department = nodes.find((node) => node.key === departmentId);
     if (!department) throw new Error(messages.failedRead);
     body.department = refOf(department);
     // DEC-1575：只清除已披露的旧职位。被裁剪时不推测原值，由服务端校验归属（F-795）。
-    if ((base?.positionId || base?.positionItemId) && !body.positionId && !body.positionItemId) body.positionId = null;
+    if (!generated && (base?.positionId || base?.positionItemId) && !body.positionId && !body.positionItemId)
+      body.positionId = null;
   }
   if (!base || body.transferTypeCode !== undefined) {
     const type = catalog.types.find((entry) => entry.code === body.transferTypeCode);

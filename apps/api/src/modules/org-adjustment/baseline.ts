@@ -12,25 +12,45 @@ import { auditItem, bumpRevision, loadItems, updateItem, type ItemsResult, type 
 import { ORG_INACTIVE } from './range.js';
 import { audit, editable, type WriteContext } from './service.js';
 
+export type OrgBaselines = ReadonlyMap<string, { versionId: string; revision: number }>;
+
+/** DEC-1592：锁单后、判隐藏行前只取基线，缺失仍由 rebase 在原有拒绝之后报告。 */
+export async function readOrgBaselines(
+  tx: Tx,
+  tenantId: string,
+  effectiveDate: string,
+  items: readonly OrgItem[],
+  itemId?: string,
+): Promise<OrgBaselines> {
+  const targets = new Set(items.filter((item) => !itemId || item.id === itemId).map((item) => item.targetOrgId));
+  targets.delete(null);
+  if (!targets.size) return new Map();
+  const snapshot = await loadOrgSnapshot(tx, tenantId, effectiveDate);
+  return new Map(
+    snapshot.filter((org) => targets.has(org.id)).map(({ id, versionId, revision }) => [id, { versionId, revision }]),
+  );
+}
+
 export async function rebaseItem(
   tx: Tx,
   ctx: WriteContext,
   id: string,
   itemId: string,
   hidden: ReadonlySet<string>,
+  orgs: OrgBaselines,
 ): Promise<ItemsResult> {
   const view = await editable(tx, ctx, id);
   const items = await loadItems(tx, ctx.tenantId, id);
   const item = items.find((row) => row.id === itemId);
   if (!item) throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
   assertRowReachable(items, itemId, hidden);
-  return rebase(tx, ctx, view.approvalSubjectOrgId, id, view.effectiveDate, [item]);
+  return rebase(tx, ctx, view.approvalSubjectOrgId, id, orgs, [item]);
 }
 
-export async function rebaseAll(tx: Tx, ctx: WriteContext, id: string): Promise<ItemsResult> {
+export async function rebaseAll(tx: Tx, ctx: WriteContext, id: string, orgs: OrgBaselines): Promise<ItemsResult> {
   const view = await editable(tx, ctx, id);
   const items = (await loadItems(tx, ctx.tenantId, id)).filter((item) => item.targetOrgId);
-  const result = await rebase(tx, ctx, view.approvalSubjectOrgId, id, view.effectiveDate, items);
+  const result = await rebase(tx, ctx, view.approvalSubjectOrgId, id, orgs, items);
   await audit(tx, ctx, 'org-adjustment.rebase', view, { ...view, revision: result.revision });
   return result;
 }
@@ -40,10 +60,9 @@ async function rebase(
   ctx: WriteContext,
   subjectOrgId: string,
   id: string,
-  effectiveDate: string,
+  orgs: OrgBaselines,
   items: readonly OrgItem[],
 ): Promise<ItemsResult> {
-  const orgs = new Map((await loadOrgSnapshot(tx, ctx.tenantId, effectiveDate)).map((org) => [org.id, org]));
   const missing = items.filter((item) => item.targetOrgId && !orgs.has(item.targetOrgId));
   if (missing.length) {
     throw new AppError('VALIDATION_FAILED', '组织在生效日不存在或未生效', {

@@ -107,9 +107,12 @@ export function EditorActions({ row, roots, selected, refresh, preview, item, se
     void save({ section, entry: action, itemId, body: () => ({}) }, {}, []).catch(() => undefined);
   }
   if (!edit) return null;
-  const rebase = section
-    ? section === 'position' && item?.baseVersionId && [2, 3, 4].includes(item.adjustType ?? 0)
-    : detail.can('EditOrgApprovalDetail', 'list_row');
+  const rebase =
+    section === 'transfer'
+      ? canRemove && item?.generatedByItemId === null && !!item.baseRecordId
+      : section === 'position'
+        ? item?.baseVersionId && [2, 3, 4].includes(item.adjustType ?? 0)
+        : detail.can('EditOrgApprovalDetail', 'list_row');
   return (
     <>
       <Space wrap>
