@@ -25,11 +25,18 @@ import {
   type PreviewNode,
 } from './model.js';
 import type { Items } from './PositionItems.js';
+import {
+  linkageDifference,
+  linkageDifferences,
+  linkageFields,
+  linkageInputs,
+  linkageLabels,
+} from './TransferLinkage.js';
 
 export const catalogPath = TRANSFER_API + '/catalog?initiator=hr&effectiveDate=';
 export const people = ['employeeId', 'directManagerId', 'dottedManagerId'];
 const labels = { ...text.transferFields, positionItemId: text.localPosition };
-export const inputs = [
+const references = [
   'employeeId',
   'departmentId',
   'transferTypeCode',
@@ -41,6 +48,7 @@ export const inputs = [
   'dottedManagerId',
   'reasonCode',
 ] as const;
+export const inputs: readonly string[] = [...references, ...linkageInputs];
 export interface TransferOptions {
   access(name: string): FormField['access'];
   allowed: boolean;
@@ -189,7 +197,7 @@ export function useTransferFields(
   const view = useTransferView(source, config, base, state);
   if (!config) return;
   const fields: FormField[] = [];
-  for (const name of inputs) {
+  for (const name of references) {
     const localOnly = name === 'positionItemId' && !config.showLocal;
     if (localOnly && !localRef) continue;
     const label = labels[name];
@@ -224,15 +232,11 @@ export function useTransferFields(
     const display = base && <ReadonlyValue name={name} label={view.display[name]?.label} />;
     fields.push({ name, label, access, control, rules, requiredMark: required, display });
   }
+  const linkage = linkageFields(config.access, !!active, base, current);
+  fields.push(...linkage.fields);
   const body = (values: Values) => transferBody(values, nodes, catalog.data!, base);
-  if (view.original) {
-    const items = fields
-      .filter((field) => field.access.visible)
-      .map(({ name, label }) => ({ key: name, label, children: view.original?.[name] }));
-    const display = <Descriptions column={1} size="small" items={items} />;
-    const access = { visible: true, editable: false };
-    fields.push({ name: 'original', label: messages.originalHint, access, control: null, display });
-  }
+  if (view.original) fields.push(originalField(fields, view.original));
+  fields.push(...linkage.hint);
   const warning = catalog.error || local.error ? messages.failedRead : undefined;
   function resetSources() {
     catalog.refresh();
@@ -240,6 +244,15 @@ export function useTransferFields(
   }
   const denied = (!base && (!config.allowed || !catalog.data)) || catalog.loading || local.loading;
   return { fields, body, warning, resetSources, denied, state: view.state };
+}
+
+function originalField(fields: FormField[], values: Record<string, React.ReactNode>): FormField {
+  const items = fields
+    .filter((field) => field.access.visible)
+    .map(({ name, label }) => ({ key: name, label, children: values[name] }));
+  const display = <Descriptions column={1} size="small" items={items} />;
+  const access = { visible: true, editable: false };
+  return { name: 'original', label: messages.originalHint, access, control: null, display };
 }
 
 function restricted(options: TransferOptions, keys: readonly string[]): TransferOptions {
@@ -286,6 +299,7 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
       if (field in base && !(field in state.latest.values) && !changes.some((d) => d.field === field))
         changes.push({ field, before: base[field], latest: undefined, mine: state.values[field] });
     }
+    changes = linkageDifferences(changes, state, state.latest.values);
   }
   const original = state?.latest && state.status !== 'conflict' && state.status !== 'idle';
   const hidden = pageText.hiddenReference;
@@ -338,8 +352,9 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
   if (base && original && state) {
     // 回查结果单独展示，不交给表单回填，联动清空的只读字段也保留草稿。
     const values = Object.fromEntries(labels.map(({ field, latest }) => [field, latest]));
-    return { display, date, state: { ...state, latest: undefined }, original: values };
+    const latest = { ...values, ...linkageLabels(current) };
+    return { display, date, state: { ...state, latest: undefined }, original: latest };
   }
-  const differences = changes?.map((d) => labels.find((item) => item.field === d.field) ?? d);
+  const differences = changes?.map((d) => labels.find((item) => item.field === d.field) ?? linkageDifference(d));
   return { display, date: latestDate, state: state && differences ? { ...state, differences } : state };
 }

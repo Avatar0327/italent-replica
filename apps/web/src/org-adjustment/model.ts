@@ -43,8 +43,21 @@ export interface Detail extends Head {
   contentView: { mode: string };
   sections: Partial<Record<'org' | 'position' | 'transfer', { count: number; hiddenRowCount: number }>>;
 }
+export interface Trial {
+  months: number;
+  startDate: string | null;
+}
 export interface OrgItem {
   id: string;
+  withEstablishment?: boolean;
+  dutyTransfer?: Values | null;
+  trial?: Trial | null;
+  adjustSalary?: boolean;
+  contractChange?: Values | null;
+  linkageStatus?:
+    | { status: 'pending' }
+    | { status: 'executed'; failedItemCount: number }
+    | { status: 'failed'; reason: string | null };
   employeeId?: string;
   departmentItemId?: string | null;
   generatedByItemId?: string | null;
@@ -192,12 +205,36 @@ export const retargetFields = ['departmentId', 'directManagerId', 'dottedManager
 export function isDeactivationTransfer(item?: OrgItem | Values) {
   return !!item?.generatedByItemId && item.generatedReason === 'deactivation_transfer';
 }
+/** 读回的合同变更是平铺的，自定义字段键带 `custom:` 前缀。null 和 false 也是变更内容，原样还原。 */
+function contractInput({ targetId, ...entries }: Values) {
+  const prefix = 'custom:';
+  const fields: Values = {};
+  const customFields: Values = {};
+  for (const [key, value] of Object.entries(entries)) {
+    if (key.startsWith(prefix)) customFields[key.slice(prefix.length)] = value;
+    else fields[key] = value;
+  }
+  return { targetId, fields: Object.keys(customFields).length ? { ...fields, customFields } : fields };
+}
+/** DEC-1609：服务端整份替换补齐项，没改的几项按最新基线原样带回。全部清空时为空对象。 */
+function linkageBody({ dutyTransfer, trial, adjustSalary, contractChange }: Partial<OrgItem>): Values {
+  const onTrial = trial && { months: trial.months, ...(trial.startDate && { startDate: trial.startDate }) };
+  return {
+    ...(dutyTransfer && { dutyTransfer }),
+    ...(onTrial && { onTrial }),
+    ...(adjustSalary && { adjustSalary }),
+    ...(contractChange && { contract: contractInput(contractChange) }),
+  };
+}
 export function transferBody(values: Values, nodes: PreviewNode[], catalog: TransferCatalog, base?: Values): Values {
   const generated = isDeactivationTransfer(base);
   const changes = generated
     ? Object.fromEntries(Object.entries(values).filter(([key]) => retargetFields.includes(key)))
     : values;
-  const { departmentId, ...body } = itemBody(changes, nodes, !!base);
+  const { departmentId, trial, adjustSalary, ...body } = itemBody(changes, nodes, !!base);
+  // 编辑时键在即有改动，清空最后一项也要提交。新增没填则不带。
+  if (base ? trial !== undefined || adjustSalary !== undefined : trial || adjustSalary)
+    body.linkage = linkageBody({ ...base, ...changes });
   if (!base || departmentId !== undefined) {
     const department = nodes.find((node) => node.key === departmentId);
     if (!department) throw new Error(messages.failedRead);
