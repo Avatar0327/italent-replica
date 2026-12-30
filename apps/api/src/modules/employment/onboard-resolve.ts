@@ -19,7 +19,9 @@ type Parsed = Awaited<ReturnType<typeof parseOnboardRows>>[number];
 type Reference = 'departmentId' | 'positionId' | 'postId' | 'levelId' | 'employmentType' | 'directManagerId';
 export type ResolvedOnboardRow = Parsed & {
   ids: Partial<Record<Reference, string>>;
+  /** 只含提交人可见范围内的人员，空值不代表工号未被占用。 */
   byCode?: string;
+  /** 只含提交人可见范围内的人员，空值不代表原系统编码未被占用。 */
   bySource?: string;
 };
 
@@ -30,7 +32,15 @@ const objects = [
   ['levels', 'levelCode', 'J', 'levelId'],
 ] as const;
 type Kind = (typeof objects)[number][0];
-type Hit = { n: number; id: string; active: boolean; complete?: boolean; org_id?: string; post_id?: string };
+type Hit = {
+  n: number;
+  id: string;
+  active: boolean;
+  complete?: boolean;
+  org_id?: string;
+  post_id?: string;
+  post_available?: boolean;
+};
 
 async function view(tx: Tx, ctx: ImportReader, resource: string) {
   const authorize = authorizeInTransaction(ctx.authorize, tx);
@@ -75,29 +85,43 @@ function versions(tenant: string, kind: Kind, scope: ModuleScope, input: SQL) {
     ...(!job || position ? { org: sql`v.org_id` } : {}),
     creator: creatorSql(tenant, sql`v.${id}`, job ? 'job.create' : 'org.create', kind),
   });
+  // DEC-1602②：自带职务只判能否任职，先选入职日版本再看启用和失效日，不依赖职务查看权。
+  const postCheck = sql`, (
+    SELECT p.enabled AND p.stop_date >= checked.day FROM job_post_versions p
+    WHERE p.tenant_id=${tenant} AND p.object_id=checked.post_id AND p.start_date<=checked.day
+    ORDER BY p.start_date DESC,p.version_no DESC LIMIT 1
+  ) IS TRUE AS post_available`;
+  // DEC-1602①：编码占用只看版本期间。DEC-1456 的全部可见须在剔除过期或未来的同码对象前计算。
   return sql`WITH input AS (SELECT * FROM ${input} WHERE i.code IS NOT NULL),
+    mappings AS (
+      SELECT i.n, m.${target} AS id FROM input i JOIN ${mapping} m ON m.tenant_id=${tenant} AND m.source_code=i.code
+        ${job ? sql`AND m.kind=${kind}` : sql``}
+    ),
     candidates AS (
       SELECT i.n, v.${id} AS id FROM input i JOIN ${table} v ON v.tenant_id=${tenant} AND v.code=i.code
       UNION
-      SELECT i.n, m.${target} FROM input i JOIN ${mapping} m ON m.tenant_id=${tenant} AND m.source_code=i.code
-        ${job ? sql`AND m.kind=${kind}` : sql``}
+      SELECT n,id FROM mappings
     ), hits AS (
       SELECT i.n,c.id,(${visible}) IS TRUE AS visible,
+        m.id IS NOT NULL AS mapped,
+        v.code=i.code AND i.day BETWEEN v.start_date AND v.stop_date AS holder,
         v.enabled AND i.day BETWEEN v.start_date AND v.stop_date
           ${job ? sql`` : sql`AND ${departmentAvailable}`} AS active
-        ${position ? sql`,v.org_id,v.post_id` : sql``}
+        ${position ? sql`,v.org_id,v.post_id,i.day` : sql``}
       FROM candidates c JOIN input i USING(n)
+      LEFT JOIN mappings m ON m.n=c.n AND m.id=c.id
       JOIN LATERAL (
         SELECT * FROM ${table} b WHERE b.tenant_id=${tenant} AND b.${id}=c.id
         ORDER BY CASE WHEN b.start_date<=i.day THEN b.start_date END DESC NULLS LAST,
           b.start_date, b.version_no DESC LIMIT 1
       ) v ON true
-      WHERE v.code=i.code OR EXISTS (SELECT 1 FROM ${mapping} m
-        WHERE m.tenant_id=${tenant} AND m.source_code=i.code AND m.${target}=c.id
-          ${job ? sql`AND m.kind=${kind}` : sql``})
+      WHERE v.code=i.code OR m.id IS NOT NULL
     ), checked AS (
-      SELECT *,bool_and(visible) OVER (PARTITION BY n) AS complete FROM hits
-    ) SELECT * FROM checked WHERE visible`;
+      SELECT *,bool_and(visible) OVER (PARTITION BY n) AS complete,
+        bool_or(holder) OVER (PARTITION BY n) AS has_holder
+      FROM hits
+    ) SELECT * ${position ? postCheck : sql``} FROM checked
+      WHERE visible AND (mapped OR holder OR NOT has_holder)`;
 }
 
 function pick(row: ResolvedOnboardRow, hits: Hit[], column: string, field: Reference) {
@@ -124,8 +148,10 @@ async function resolveObjects(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRo
       const hit = pick(row, hits, column, field);
       if (!hit) continue;
       if (kind === 'positions') {
-        if (hit.org_id === row.ids.departmentId) positions.set(row.rowNo, hit);
-        else row.errors.push({ column, reason: 'VALIDATION_FAILED' });
+        const unavailable = !row.data!.postCode && hit.post_id && !hit.post_available;
+        if (hit.org_id !== row.ids.departmentId || unavailable)
+          row.errors.push({ column, reason: 'VALIDATION_FAILED' });
+        else positions.set(row.rowNo, hit);
       }
       const post = positions.get(row.rowNo)?.post_id;
       if (kind === 'posts' && post && post !== hit.id) row.errors.push({ column, reason: 'VALIDATION_FAILED' });
