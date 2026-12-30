@@ -1,11 +1,14 @@
 /** BE-11e2 片 4，DEC-1597。仅在集成用例替换生产关口，取数、判权、落点、台账都走产品代码。 */
 import { randomUUID } from 'node:crypto';
-import { orgAdjustmentPartTimeItems, sql } from '@italent/db';
-import { addDays, PART_TIME_BUTTONS } from '@italent/domain';
+import { orgAdjustmentPartTimeItems, sql, type Tx } from '@italent/db';
+import { addDays, MODULE_OBJECTS, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { EMPLOYMENT_OBJECT } from '../../apps/api/src/modules/employment/context.js';
 import * as partTimeItems from '../../apps/api/src/modules/org-adjustment/part-time-items.js';
+import * as validation from '../../apps/api/src/modules/employment/part-time/validation.js';
+import * as service from '../../apps/api/src/modules/org-adjustment/service.js';
+import * as permissions from '../../apps/api/src/modules/permission/module-access.js';
 import * as store from '../../apps/api/src/modules/employment/part-time/store.js';
 import { orgSubtreeAt } from '../../apps/api/src/modules/org/employment-linkage.js';
 import { generate } from '../../apps/api/src/modules/org-adjustment/deactivation-transfer.js';
@@ -674,4 +677,173 @@ it('AC-OA-34 P2-7 生成后新增未来兼职，替换关口后按依据已变�
     expect.objectContaining({ reason: stale, message: expect.stringContaining('重新生成') }),
   );
   expect(await snapshot(w)).toEqual(before);
+});
+
+// DEC-1607：先判整批兼职可达，再按主职原次序授权，最后判兼职写权。
+type Action = '新建' | '改目标' | '删除';
+
+async function mixedCommand(action: Action, emptyPlan = false) {
+  openPlan();
+  const w = await fixture('mixed-plan');
+  if (emptyPlan) await ok(await w.addStop(), 201);
+  const primary = await w.hireIn(w.src);
+  await w.record();
+  if (action !== '新建' && !emptyPlan) {
+    await ok(await w.addStop(), 201);
+    expect(await w.transfers()).toMatchObject([{ employee_id: primary }]);
+    expect(await w.parts()).toMatchObject([{ employeeId: w.employeeId }]);
+  }
+  const method = action === '新建' ? 'POST' : action === '改目标' ? 'PATCH' : 'DELETE';
+  const path = `${BASE}/${w.id}/org-items${action === '新建' ? '' : `/${await lead(w)}`}`;
+  const body = action === '新建' ? w.stopBody() : action === '改目标' ? { transferTo: { orgId: w.a } } : undefined;
+  const key = randomUUID();
+  const ifMatch = await w.revisionOf(w.id);
+  const send = () => w.call(method, path, { body, idempotencyKey: key, ifMatch });
+  const onlyEmployee = (employee: string) => orgScope([employee], w.a, w.b, w.src, w.sub);
+  return { w, send, key, primaryOnly: onlyEmployee(primary), partOnly: onlyEmployee(w.employeeId) };
+}
+
+type MixedCommand = Awaited<ReturnType<typeof mixedCommand>>;
+
+async function commandState({ w, key }: MixedCommand) {
+  const history = await w.inTenant(async (tx) =>
+    resultRows(
+      await tx.execute(sql`
+      SELECT (SELECT jsonb_agg(c) FROM command_ledger c WHERE command_id=${key}) receipt,
+        (SELECT jsonb_agg(a ORDER BY id) FROM audit_events a WHERE object_type LIKE 'org-adjustment%') changes`),
+    ),
+  );
+  return { history, plan: await snapshot(w) };
+}
+
+async function rejectMixed(command: MixedCommand, sameBody?: string) {
+  const before = await commandState(command);
+  const res = await command.send();
+  await expectError(res, 404, 'NOT_FOUND');
+  if (sameBody !== undefined) expect(await res.text()).toBe(sameBody);
+  expect(await commandState(command)).toEqual(before);
+}
+
+for (const action of ['新建', '改目标', '删除'] as const) {
+  it(`AC-OA-34 DEC-1607 ${action}，兼职员工不可达且无任职新增权，回执同陌生明细`, async () => {
+    // 改目标时由空计划首次生成混合行，避免旧行的可达性替新行挡住请求。
+    const cmd = await mixedCommand(action, action === '改目标');
+    const { w } = cmd;
+    w.access.employment = cmd.primaryOnly;
+    w.access.deniedOps = new Set([`object.create@${EMPLOYMENT_OBJECT}`]);
+    const missing = await w.part('DELETE', randomUUID());
+    await expectError(missing, 404, 'NOT_FOUND');
+    await rejectMixed(cmd, await missing.text());
+  });
+
+  it(`AC-OA-34 DEC-1607 ${action}，主职员工不可达先于兼职任职更新权`, async () => {
+    const cmd = await mixedCommand(action);
+    cmd.w.access.employment = cmd.partOnly;
+    cmd.w.access.deniedOps = new Set([`object.update@${EMPLOYMENT_OBJECT}`]);
+    await rejectMixed(cmd);
+  });
+
+  it(`AC-OA-34 DEC-1607 ${action}后同键重放，主职员工不可达先于兼职写权`, async () => {
+    const cmd = await mixedCommand(action);
+    await ok(await cmd.send(), action === '新建' ? 201 : 200);
+    cmd.w.access.employment = cmd.partOnly;
+    cmd.w.access.deniedFields.add('partTimeItems.endDate');
+    await rejectMixed(cmd);
+  });
+
+  it(`AC-OA-34 DEC-1607 ${action}及重放，每个事务在锁单后只解析一次任职范围`, async () => {
+    const cmd = await mixedCommand(action);
+    const locked = new Set<Tx>();
+    const reads: Tx[] = [];
+    const load = service.loadAdjustment;
+    const resolve = permissions.resolveModuleScopeInTransaction;
+    vi.spyOn(service, 'loadAdjustment').mockImplementation(async (...args) => {
+      const view = await load(...args);
+      if (args[3] && view?.id === cmd.w.id) locked.add(args[0]);
+      return view;
+    });
+    vi.spyOn(permissions, 'resolveModuleScopeInTransaction').mockImplementation((...args) => {
+      if (args[3] === EMPLOYMENT_OBJECT) {
+        expect(locked.has(args[2])).toBe(true);
+        reads.push(args[2]);
+      }
+      return resolve(...args);
+    });
+    for (let i = 1; i <= 2; i++) {
+      await ok(await cmd.send(), action === '新建' ? 201 : 200);
+      expect(reads).toHaveLength(i);
+      expect(new Set(reads).size).toBe(i);
+    }
+  });
+}
+
+it('AC-OA-34 DEC-1607 仅有可达主职，缺任职新增权仍回 403', async () => {
+  const w = await fixture('mixed-main-only');
+  await w.hireIn(w.src);
+  const before = await snapshot(w);
+  w.access.deniedOps = new Set([`object.create@${EMPLOYMENT_OBJECT}`]);
+  await expectError(await w.addStop(), 403, 'FORBIDDEN');
+  expect(await snapshot(w)).toEqual(before);
+});
+
+function switchAfterPart(change: (tx: Tx) => Promise<void>) {
+  const check = validation.requirePartTimeRecordScope;
+  let changed = false;
+  vi.spyOn(validation, 'requirePartTimeRecordScope').mockImplementation(async (...args) => {
+    await check(...args);
+    if (!changed) {
+      await change(args[0]);
+      changed = true;
+    }
+  });
+  return () => changed;
+}
+
+it('AC-OA-34 DEC-1607 删除，兼职检查后换为仅主职范围，两份互斥范围不能拼接', async () => {
+  const cmd = await mixedCommand('删除');
+  cmd.w.access.employment = cmd.partOnly;
+  const changed = switchAfterPart(async () => {
+    cmd.w.access.employment = cmd.primaryOnly;
+  });
+  await rejectMixed(cmd);
+  expect(changed()).toBe(true);
+});
+
+it.skipIf(!process.env.TEST_DATABASE_URL)('AC-OA-34 DEC-1607 PG16 双连接，兼职检查后提交换权仍不得删除', async () => {
+  const cmd = await mixedCommand('删除');
+  const { w } = cmd;
+  const pid = async (tx: Tx) => resultRows<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() pid`))[0]!.pid;
+  const read = async (tx: Tx) => {
+    const rows = resultRows(
+      await tx.execute(sql`
+      SELECT revision FROM permission_user_app_scopes WHERE user_id=${w.hr.id} AND app_code='BE11e2P4'`),
+    );
+    return rows.length ? cmd.primaryOnly : cmd.partOnly;
+  };
+  permissions.registerScopeProvider(w.authorize, {
+    authorize: async () => true,
+    fields: async (_tenant, _user, code) =>
+      new Set(
+        Object.values(MODULE_OBJECTS)
+          .find((obj) => obj.code === code)
+          ?.fields.map((field) => field.code) ?? [],
+      ),
+    scope: async (q, tx) => {
+      if (q.objectCode !== EMPLOYMENT_OBJECT) return ALL;
+      return tx ? read(tx) : w.inTenant(read);
+    },
+  });
+  expect(await w.inTenant(read)).toBe(cmd.partOnly);
+  // 明确等到原兼职检查通过，再由另一连接提交范围版本，提交完成才放行删除事务。
+  const changed = switchAfterPart(async (reader) => {
+    const original = await pid(reader);
+    await w.inTenant(async (writer) => {
+      expect(await pid(writer)).not.toBe(original);
+      await writer.execute(sql`INSERT INTO permission_user_app_scopes (tenant_id,user_id,app_code)
+        VALUES (${w.tenantId},${w.hr.id},'BE11e2P4')`);
+    });
+  });
+  await rejectMixed(cmd);
+  expect(changed()).toBe(true);
+  expect(await w.inTenant(read)).toBe(cmd.primaryOnly);
 });
