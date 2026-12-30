@@ -18,6 +18,7 @@ import { text } from './messages.js';
 import {
   isDeactivationTransfer,
   itemValues,
+  linkageInputs,
   missing,
   retargetFields,
   transferBody,
@@ -25,13 +26,7 @@ import {
   type PreviewNode,
 } from './model.js';
 import type { Items } from './PositionItems.js';
-import {
-  linkageDifference,
-  linkageDifferences,
-  linkageFields,
-  linkageInputs,
-  linkageLabels,
-} from './TransferLinkage.js';
+import { linkageDifferences, linkageFields, linkageLabels } from './TransferLinkage.js';
 
 export const catalogPath = TRANSFER_API + '/catalog?initiator=hr&effectiveDate=';
 export const people = ['employeeId', 'directManagerId', 'dottedManagerId'];
@@ -232,7 +227,7 @@ export function useTransferFields(
     const display = base && <ReadonlyValue name={name} label={view.display[name]?.label} />;
     fields.push({ name, label, access, control, rules, requiredMark: required, display });
   }
-  const linkage = linkageFields(config.access, !!active, base, current);
+  const linkage = linkageFields(config.access, !!active, current ?? {}, base, state);
   fields.push(...linkage.fields);
   const body = (values: Values) => transferBody(values, nodes, catalog.data!, base);
   if (view.original) fields.push(originalField(fields, view.original));
@@ -243,7 +238,7 @@ export function useTransferFields(
     local.refresh();
   }
   const denied = (!base && (!config.allowed || !catalog.data)) || catalog.loading || local.loading;
-  return { fields, body, warning, resetSources, denied, state: view.state };
+  return { fields, body, warning, resetSources, denied, state: view.state, withheld: linkage.withheld };
 }
 
 function originalField(fields: FormField[], values: Record<string, React.ReactNode>): FormField {
@@ -299,7 +294,7 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
       if (field in base && !(field in state.latest.values) && !changes.some((d) => d.field === field))
         changes.push({ field, before: base[field], latest: undefined, mine: state.values[field] });
     }
-    changes = linkageDifferences(changes, state, state.latest.values);
+    changes = linkageDifferences(changes, state, state.latest.values, config!.access);
   }
   const original = state?.latest && state.status !== 'conflict' && state.status !== 'idle';
   const hidden = pageText.hiddenReference;
@@ -355,6 +350,6 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
     const latest = { ...values, ...linkageLabels(current) };
     return { display, date, state: { ...state, latest: undefined }, original: latest };
   }
-  const differences = changes?.map((d) => labels.find((item) => item.field === d.field) ?? linkageDifference(d));
+  const differences = changes?.map((d) => labels.find((item) => item.field === d.field) ?? d);
   return { display, date: latestDate, state: state && differences ? { ...state, differences } : state };
 }

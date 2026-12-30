@@ -656,7 +656,9 @@ it('P2-2 重读后试岗和调薪变只读，草稿不被最新值盖掉；再�
     expect(shown('设置试岗')).toBe('5 个月，2032-06-01 开始' + held);
     expect(shown('调薪标志')).toBe('是' + held);
     expect(difference('设置试岗')?.slice(1)).toEqual(['9 个月', '5 个月，2032-06-01 开始']);
-    expect(difference('职责转交')?.slice(1)).toEqual([unseen, '未修改，本次不提交']);
+    // 第一次确认后基线里已没有职责转交，第二次重读对它没有新变化，不再列出。
+    const lost = version === 2 ? [unseen, '未修改，本次不提交'] : undefined;
+    expect(difference('职责转交')?.slice(1)).toEqual(lost);
     expect(difference('补齐项')?.[2]).toBe('本次不提交：设置试岗、调薪标志');
     clean();
     await click(confirm, modal());

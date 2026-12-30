@@ -3,14 +3,14 @@ import { x as exitText } from '../exit/messages.js';
 import type { FormField } from '../foundation/FormOverlay.js';
 import { useFormLock } from '../foundation/forms/FormLock.js';
 import type { Difference, Submission } from '../foundation/forms/store.js';
-import type { Values } from '../foundation/forms/values.js';
+import { sameValue, type Values } from '../foundation/forms/values.js';
 import { pageText } from '../job/messages.js';
 import { emptyLinkage } from '../transfer/linkage-api.js';
 import { TrialFields } from '../transfer/LinkageFields.js';
 import type { LinkageDraft } from '../transfer/types.js';
 import { yesNo } from './HeadFields.js';
 import { labels, text } from './messages.js';
-import { isDeactivationTransfer, missing, type OrgItem, type Trial } from './model.js';
+import { isDeactivationTransfer, linkageInputs, missing, type OrgItem, type Trial } from './model.js';
 
 type Access = (name: string) => FormField['access'];
 /** 任一项有改动，服务端都会整份替换补齐项。 */
@@ -18,7 +18,7 @@ const merged = ['trial', 'adjustSalary'];
 /** 职责转交和变更合同只显示有无，填写另做（FE-R2e2-4c-3b）。 */
 const summaries = ['dutyTransfer', 'contractChange'];
 const carried = [...merged, ...summaries];
-export const linkageInputs = ['withEstablishment', ...merged];
+const names: Record<string, string> = text.linkageFields;
 
 function linkageLabel(field: string, value: unknown) {
   if (value === undefined) return pageText.hiddenReference;
@@ -60,57 +60,69 @@ function linkageBlocked(access: Access, current: Values) {
   return carried.some((key) => !(key in current) || (!!current[key] && !access(key).editable));
 }
 
-export function linkageFields(access: Access, active: boolean, base?: Values, current: Values = {}) {
+/** DEC-1612：权限快照可能滞后，最近一次重读没返回的项也不能写。改过但现在不能写的，草稿留着，不提交。 */
+function linkageState(access: Access, current: Values, base?: Values, state?: Submission) {
   const blocked = !!base && !isDeactivationTransfer(base) && linkageBlocked(access, current);
-  const shown = Object.entries(text.linkageFields).filter(([name]) => base || !summaries.includes(name));
+  const writable = (name: string) =>
+    access(name).editable && (!base || name in current) && !(blocked && merged.includes(name));
+  const differs = (name: string) => !(name in current) || !sameValue(state?.values[name], current[name]);
+  const edited = linkageInputs.filter((name) => state?.editedFields.includes(name));
+  const withheld = edited.filter((name) => !writable(name) && differs(name));
+  return { blocked, writable, withheld, note: text.withheldFields(withheld.map((name) => names[name]).join('、')) };
+}
+
+export function linkageFields(access: Access, active: boolean, current: Values, base?: Values, state?: Submission) {
+  const { blocked, writable, withheld, note } = linkageState(access, current, base, state);
+  const shown = Object.entries(names).filter(([name]) => base || !summaries.includes(name));
   const fields = shown.map(([name, label]): FormField => {
-    const { visible, editable } = access(name);
-    const fixed = summaries.includes(name) || (blocked && merged.includes(name));
+    const kept = withheld.includes(name) && text.withheld(linkageLabel(name, state?.values[name] ?? null));
     return {
       name,
       label,
-      access: { visible, editable: editable && !fixed },
+      access: { visible: !!kept || access(name).visible, editable: !summaries.includes(name) && writable(name) },
       control: active && <LinkageControl name={name} label={label} />,
       rules: name === 'trial' ? [trialRule] : [],
-      display: base && linkageLabel(name, current[name]),
+      display: kept || (base && linkageLabel(name, current[name])),
     };
   });
+  // 本来就无权编辑的人不需要解释。
+  const notes = blocked && merged.some((name) => access(name).editable) ? [text.linkageLocked] : [];
+  if (withheld.length) notes.push(note);
   const hint: FormField = {
     name: 'linkageHint',
     label: text.linkage,
     access: { visible: true, editable: false },
     control: null,
-    display: text.linkageLocked,
+    display: notes.join('；'),
   };
-  // 本来就无权编辑的人不需要解释。
-  return { fields, hint: blocked && merged.some((name) => access(name).editable) ? [hint] : [] };
+  return { fields, hint: notes.length ? [hint] : [], withheld: !!withheld.length };
 }
 
-/** 核对区列出下一笔会带上的全部补齐项，以及重读后看不到的项。 */
-export function linkageDifferences(changes: Difference[], state: Submission, latest: Values) {
+/** 核对区列出下一笔会带上的全部补齐项、重读后看不到的项和这次不提交的项，并转成文案。 */
+export function linkageDifferences(changes: Difference[], state: Submission, latest: Values, access: Access) {
+  const { blocked, writable, withheld, note } = linkageState(access, latest, state.baseline, state);
   const edited = (field: string) => state.editedFields.includes(field);
-  const replacing = merged.some(edited);
-  const listed = carried.filter((field) => replacing || (field in state.baseline && !(field in latest)));
-  if (edited('withEstablishment')) listed.unshift('withEstablishment');
-  const rows = listed.map((field) => {
-    const before = state.baseline[field];
-    // 主动清空按空值显示，不能与缺键混同（DEC-1606）。
-    return { field, before, latest: latest[field], mine: edited(field) ? (state.values[field] ?? null) : before };
+  const replacing = merged.some((field) => edited(field) && writable(field));
+  const listed = Object.keys(names).filter((field) => {
+    if (edited(field) || changes.some((row) => row.field === field)) return true;
+    return carried.includes(field) && (replacing || (field in state.baseline && !(field in latest)));
   });
+  const rows = listed.map((field): Difference => {
+    const [before, now] = [state.baseline[field], latest[field]];
+    // 合同里 null 与缺键含义不同，不能用忽略空键的内核比较。
+    const changed = summaries.includes(field) && before && now && JSON.stringify(before) !== JSON.stringify(now);
+    const skipped = now === undefined || (blocked && carried.includes(field));
+    const untouched = skipped ? text.untouchedSkipped : text.untouched(now === null);
+    return {
+      field,
+      before: linkageLabel(field, before),
+      latest: changed ? text.changedContent : linkageLabel(field, now),
+      // 主动清空按空值显示，不能与没改过或缺键混同（DEC-1606、DEC-1612）。
+      mine: edited(field) ? linkageLabel(field, state.values[field] ?? null) : untouched,
+    };
+  });
+  if (withheld.length) rows.push({ field: 'linkageHint', before: undefined, latest: undefined, mine: note });
   return [...changes.filter(({ field }) => !listed.includes(field)), ...rows];
-}
-
-export function linkageDifference(row: Difference): Difference {
-  const { field, before, latest, mine } = row;
-  if (!(field in text.linkageFields)) return row;
-  // 合同里 null 与缺键含义不同，不能用忽略空键的内核比较。
-  const changed = summaries.includes(field) && before && latest && JSON.stringify(before) !== JSON.stringify(latest);
-  return {
-    field,
-    before: linkageLabel(field, before),
-    latest: changed ? text.changedContent : linkageLabel(field, latest),
-    mine: linkageLabel(field, mine),
-  };
 }
 
 type ControlProps = {

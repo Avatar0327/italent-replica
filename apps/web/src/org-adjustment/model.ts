@@ -205,6 +205,7 @@ export const retargetFields = ['departmentId', 'directManagerId', 'dottedManager
 export function isDeactivationTransfer(item?: OrgItem | Values) {
   return !!item?.generatedByItemId && item.generatedReason === 'deactivation_transfer';
 }
+export const linkageInputs = ['withEstablishment', 'trial', 'adjustSalary'];
 /** 读回的合同变更是平铺的，自定义字段键带 `custom:` 前缀。null 和 false 也是变更内容，原样还原。 */
 function contractInput({ targetId, ...entries }: Values) {
   const prefix = 'custom:';
