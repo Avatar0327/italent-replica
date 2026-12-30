@@ -110,6 +110,7 @@ const refusal: Record<number, [string, string]> = {
   403: ['FORBIDDEN', '无权执行该操作'],
   404: ['NOT_FOUND', '合同数据不存在'],
   409: ['REVISION_CONFLICT', '版本冲突'],
+  412: ['PRECONDITION_FAILED', '原单版本已变化'],
 };
 /** 他人先改好的行随版本一起换上：409 与断网两条路径都从下一次读回开始看到。 */
 function advance() {
@@ -125,7 +126,7 @@ function write(url: string, init: RequestInit) {
     throw new TypeError('offline');
   }
   if (status !== 200) {
-    if (status === 409) advance();
+    if (status === 409 || status === 412) advance();
     const [code, message] = refusal[status]!;
     return Response.json({ error: { code, message } }, { status });
   }
@@ -174,7 +175,7 @@ function read(url: string): unknown {
     return { types: [{ code: 'move', name: '平调', formId: 'formA' }], reasons: [] };
   const people = [a, b, manager].map((id, index) => ({ id, name: names[index] }));
   if (url.startsWith('/api/tenant/employment/employees?')) return { items: people };
-  if (url.startsWith('/api/tenant/personnel/employees/')) return people.find((p) => url.endsWith(p.id)) ?? {};
+  if (url.startsWith('/api/tenant/personnel/employees/')) return people.find((p) => url.endsWith(p.id!)) ?? {};
   return { items: [], total: 0 };
 }
 
@@ -275,7 +276,8 @@ function difference(label: string) {
   const line = [...modal().querySelectorAll('table tbody tr')].find(
     (el) => el.querySelector('td')?.textContent === label,
   );
-  return line && [...line.querySelectorAll('td')].slice(1).map((el) => el.textContent);
+  // 内核核对表给文案加引号（CommandStatus display），各字段一致，这里只比内容。
+  return line && [...line.querySelectorAll('td')].slice(1).map((el) => el.textContent.replace(/^"(.*)"$/, '$1'));
 }
 async function edit(...items: Row[]) {
   if (items.length) rows = items;
@@ -306,7 +308,7 @@ it.each([
   ['调薪', { adjustSalary: true }, { 调薪标志: '是', 设置试岗: '--' }],
   ['四项都有', full, { 带编调动: '是', 调薪标志: '是', 职责转交: '有', 变更合同: '有' }],
 ] as const)('L1 往返 %s：读出后只改直属经理，不带补齐项，读回不变', async (_name, values, texts) => {
-  const item = { ...blank, ...values };
+  const item: Row = { ...blank, ...values };
   next = [{ ...item, directManagerId: b }];
   await edit(item);
   expect(cells()).toMatchObject(texts);
@@ -502,10 +504,10 @@ it.each([404, 403])('L4 页面 服务端 %i 拒绝只改试岗，显示原文，
 const base: Row = { ...full, trial: null, adjustSalary: false };
 const theirs: Row = { ...base, adjustSalary: true, dutyTransfer: otherDuty };
 const mine = { months: 5 };
-async function conflict(first = base, latest = theirs) {
+async function conflict(first = base, latest = theirs, code = 409) {
   await edit(first);
   await type('Months', '5');
-  status = 409;
+  status = code;
   next = [latest];
   await click('保存');
   expect(button('保存', modal()).disabled).toBe(true);
@@ -527,6 +529,17 @@ it('L5 本人只改试岗，他人改调薪和职责转交，四项都列出，�
     patch({ linkage: sent }),
     patch({ linkage: { ...sent, dutyTransfer: otherDuty, adjustSalary: true } }, 2),
   ]);
+});
+it('L5 HTTP 412 同样重读核对，四项按读回的最新值合成', async () => {
+  await conflict(base, theirs, 412);
+  expect(modal().textContent).toContain(refusal[412]![1]);
+  expect(difference('设置试岗')).toEqual(['--', '--', '5 个月']);
+  expect(difference('调薪标志')).toEqual(['否', '是', '否']);
+  await click(confirm, modal());
+  status = 200;
+  await click('保存');
+  const sent = { dutyTransfer: otherDuty, onTrial: mine, adjustSalary: true, contract };
+  expect(writes[1]).toEqual(patch({ linkage: sent }, 2));
 });
 it('L5 再次 409，核对表改列第二次读回的内容，提交合成再取最新', async () => {
   await conflict();

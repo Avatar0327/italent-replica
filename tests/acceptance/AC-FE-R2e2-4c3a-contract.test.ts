@@ -4,7 +4,7 @@ import { CONTRACT_OBJECT, MODULE_OBJECTS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { registerScopeProvider } from '../../apps/api/src/modules/permission/module-access.js';
-import { createApiClient } from '../../apps/web/src/foundation/client.js';
+import { createApiClient, type ApiError } from '../../apps/web/src/foundation/client.js';
 import { createFormStore } from '../../apps/web/src/foundation/forms/store.js';
 import type { Values } from '../../apps/web/src/foundation/forms/values.js';
 import {
@@ -118,7 +118,10 @@ async function saveTrial(ctx: Awaited<ReturnType<typeof setup>>, trial: Values) 
   const api = createApiClient(() => ({ tenantId: w.tenant.id, identityKey: w.hr.id }));
   const writes: { path: string; body: Values; status: number; message?: string }[] = [];
   vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
-    const headers = Object.fromEntries(new Headers(init.headers).entries());
+    const headers: Record<string, string> = {};
+    new Headers(init.headers).forEach((value, key) => {
+      headers[key] = value;
+    });
     const body = JSON.parse(String(init.body));
     const response = await w.api.request(init.method!, path, {
       user: w.hr.id,
@@ -163,6 +166,7 @@ it('AC-FE-R2e2-4c-3a L4 对照 有全部权限时只改试岗成功，合同与�
   expect(await ctx.read()).toMatchObject({ dutyTransfer, contractChange, adjustSalary, trial });
 });
 
+const refusals: Record<number, string> = { 403: '无权执行该操作', 404: '合同数据不存在' };
 async function refused(ctx: Awaited<ReturnType<typeof setup>>, status: number, contractChange: unknown) {
   const { w, id } = ctx;
   const [before, revision] = [await ctx.stored(), await w.revisionOf(id)];
@@ -170,9 +174,10 @@ async function refused(ctx: Awaited<ReturnType<typeof setup>>, status: number, c
   expect(baseline.contractChange).toEqual(contractChange);
   expect(write.body).toMatchObject({ linkage: { onTrial: trial, dutyTransfer: ctx.linkage.dutyTransfer } });
   expect(write.status, write.message).toBe(status);
-  expect(write.message).toBeTruthy();
+  expect(write.message).toBe(refusals[status]);
   expect(state.status).toBe('rejected');
-  expect((state.error as Error).message).toBe(write.message);
+  // 页面取 serverMessage 显示原文（org-create.ts itemNotice），message 只是底座默认文案。
+  expect((state.error as ApiError).serverMessage).toBe(write.message);
   expect(state.values.trial).toEqual(trial);
   expect(await ctx.stored()).toEqual(before);
   expect(await w.revisionOf(id)).toBe(revision);
