@@ -4,7 +4,7 @@ import type { FormField } from '../foundation/FormOverlay.js';
 import { useFormLock } from '../foundation/forms/FormLock.js';
 import { messages } from '../foundation/forms/messages.js';
 import type { Submission } from '../foundation/forms/store.js';
-import type { Values } from '../foundation/forms/values.js';
+import { changedFields, type Values } from '../foundation/forms/values.js';
 import { ReferenceSelect } from '../job/JobEditor.js';
 import { pageText } from '../job/messages.js';
 import { referencePath, type JobRow } from '../job/page-model.js';
@@ -15,7 +15,15 @@ import { jobReferences } from '../transfer/messages.js';
 import type { TransferCatalog } from '../transfer/types.js';
 import { RefSelect, refField } from './CreateActions.js';
 import { text } from './messages.js';
-import { itemValues, missing, transferBody, type OrgItem, type PreviewNode } from './model.js';
+import {
+  isDeactivationTransfer,
+  itemValues,
+  missing,
+  retargetFields,
+  transferBody,
+  type OrgItem,
+  type PreviewNode,
+} from './model.js';
 import type { Items } from './PositionItems.js';
 
 export const catalogPath = TRANSFER_API + '/catalog?initiator=hr&effectiveDate=';
@@ -84,7 +92,7 @@ function Control({ name, label, date, nodes, catalog, jobs, value, disabled, onC
       const reason = form.getFieldValue('reasonCode');
       if (!base || !reasons(catalog, next).some((r) => r.code === reason)) clear('reasonCode');
     }
-    if (name === 'departmentId') clear('positionId', 'positionItemId');
+    if (name === 'departmentId' && !isDeactivationTransfer(base)) clear('positionId', 'positionItemId');
     if (name === 'positionId' && next) clear('positionItemId');
     if (name === 'positionItemId' && next) clear('positionId');
     onChange?.(dotted && base ? (next ?? initial) : next);
@@ -151,30 +159,39 @@ function ReadonlyValue({ name, label }: { name: string; label?: string }) {
 }
 
 export function useTransferFields(
-  config: TransferOptions | undefined,
+  options: TransferOptions | undefined,
   date: string,
   nodes: PreviewNode[],
   base?: Values,
   state?: Submission,
+  conflictKeys?: readonly string[],
 ) {
+  const current = state?.status === 'conflict' && state.latest ? state.latest.values : base;
+  const generated = isDeactivationTransfer(base);
+  // 限制同时用于控件、名称投影和内核的可提交字段，保留各字段原有的查看权。
+  const config = options && generated ? restricted(options, conflictKeys ?? Object.keys(base ?? {})) : options;
   const active = config && (base || config.allowed) && date;
   const catalog = useRemote<TransferCatalog>(active ? catalogPath + date : null);
-  const current = state?.status === 'conflict' && state.latest ? state.latest.values : base;
+  // DEC-1590：主动回查与草稿同时显示，任一引用本单职位都需要查名。
+  // 旧命令的快照已由 conflictView 排除。冲突重读时按回填后的行判断。
+  const localRef = current?.positionItemId || state?.latest?.values.positionItemId;
   const candidates = config?.showLocal && config.access('positionId').editable;
-  const localPath = (current?.positionItemId || candidates) && config?.path;
-  const local = useRemote<Items>(active && localPath ? localPath : null);
+  const localPath = (localRef || candidates) && config?.path;
+  // 回查生成行时，按本单引用查名无需生效日。候选仍以 active 为准。
+  const localActive = active || (generated && state?.latest && localRef && config?.job('name').visible);
+  const local = useRemote<Items>(localActive && localPath ? localPath : null);
   const revision = useRef(config?.revision);
   useLayoutEffect(() => {
-    if (revision.current !== config?.revision && active && config?.path) local.refresh();
+    if (revision.current !== config?.revision && localActive && config?.path) local.refresh();
     revision.current = config?.revision;
-  }, [active, config?.path, config?.revision, local.refresh]);
+  }, [localActive, config?.path, config?.revision, local.refresh]);
   const source = { date, nodes, catalog: catalog.data, jobs: local.data?.items ?? [] };
   const view = useTransferView(source, config, base, state);
   if (!config) return;
   const fields: FormField[] = [];
   for (const name of inputs) {
     const localOnly = name === 'positionItemId' && !config.showLocal;
-    if (localOnly && !current?.positionItemId) continue;
+    if (localOnly && !localRef) continue;
     const label = labels[name];
     const access = { ...config.access(name) };
     if ((base && name === 'employeeId') || localOnly) access.editable = false;
@@ -225,6 +242,34 @@ export function useTransferFields(
   return { fields, body, warning, resetSources, denied, state: view.state };
 }
 
+function restricted(options: TransferOptions, keys: readonly string[]): TransferOptions {
+  return {
+    ...options,
+    access(name) {
+      const access = options.access(name);
+      if (!retargetFields.includes(name)) return { ...access, editable: false };
+      // 权限快照可能滞后。重读缺键即收权，显式 null 仍是已披露的值。
+      if (!keys.includes(name)) return { visible: false, editable: false };
+      return access;
+    },
+  };
+}
+
+// DEC-1603：上笔请求可能没带当时被裁剪的草稿。按确认后的提交基线核对所有可写草稿。
+function generatedDifferences(config: TransferOptions, state: Submission, latest: Values) {
+  const drafts = retargetFields.filter((field) => {
+    const access = config.access(field);
+    return access.visible && access.editable && state.editedFields.includes(field);
+  });
+  const changes = (state.differences ?? []).filter(
+    ({ field }) => !retargetFields.includes(field) || (config.access(field).visible && !drafts.includes(field)),
+  );
+  for (const field of changedFields(state.values, latest, drafts)) {
+    changes.push({ field, before: state.baseline[field], latest: latest[field], mine: state.values[field] });
+  }
+  return changes;
+}
+
 // 只投影只读值和核对区；名称按原始引用单查，不依赖搜索中的候选。
 function useTransferView(source: Sources, config?: TransferOptions, base?: Values, state?: Submission) {
   const { date, nodes, jobs, catalog } = source;
@@ -232,9 +277,11 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
   const latestDate = base && date && typeof current?.effectiveDate === 'string' ? current.effectiveDate : date;
   const changedDate = config && base && latestDate && latestDate !== date;
   const latestCatalog = useRemote<TransferCatalog>(changedDate ? catalogPath + latestDate : null);
-  const changes = config && base && state?.status === 'conflict' ? state.differences?.slice() : undefined;
-  // DEC-1529：内核把空值视作相同，重读裁掉原本为空的字段也须提示。
-  if (changes && base && state?.latest) {
+  let changes = config && base && state?.status === 'conflict' ? state.differences?.slice() : undefined;
+  if (changes && config && state?.latest && isDeactivationTransfer(base)) {
+    changes = generatedDifferences(config, state, state.latest.values);
+  } else if (changes && base && state?.latest) {
+    // DEC-1529：内核把空值视作相同，重读裁掉原本为空的字段也须提示。
     for (const field of state.editableFields) {
       if (field in base && !(field in state.latest.values) && !changes.some((d) => d.field === field))
         changes.push({ field, before: base[field], latest: undefined, mine: state.values[field] });

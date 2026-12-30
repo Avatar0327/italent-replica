@@ -49,7 +49,7 @@ import {
   orgScopeAuthorizer,
   type ItemAuthorization,
 } from './access.js';
-import { rebaseAll, rebaseItem } from './baseline.js';
+import { readOrgBaselines, rebaseAll, rebaseItem, type OrgBaselines } from './baseline.js';
 import { capIssues, foldHiddenError, foldHiddenRowIssues, trimIssues, trimError } from './envelope.js';
 import { hiddenAmong, hiddenEnvelopeIds, hiddenItemIds, hiddenTransferIds } from './hidden-rows.js';
 import { addItemSchema, assertEntryType, itemFieldCodes, patchItemSchema, toContent } from './item-validation.js';
@@ -422,9 +422,10 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     return itemCommand(c, deps, ctx, id, input, {
       button: ROW_EDIT,
       orgIds: (rows) => storedRowOrgs(rows, itemId),
-      execute: async (tx, commandCtx) => ({
+      rebaseOrgItemId: itemId,
+      execute: async (tx, commandCtx, _orgIds, bases) => ({
         status: 200,
-        result: await rebaseItem(tx, commandCtx, id, itemId, await hiddenItemIds(tx, deps, ctx, id)),
+        result: await rebaseItem(tx, commandCtx, id, itemId, await hiddenItemIds(tx, deps, ctx, id), bases),
       }),
     });
   });
@@ -449,7 +450,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         }
         judged = await authorizeDetailRows(tx, deps, ctx, view);
       },
-      execute: async (tx, commandCtx, orgIds) => {
+      execute: async (tx, commandCtx, orgIds, bases) => {
         const view = await loadAdjustment(tx, ctx.tenantId, id, true);
         if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         // 正式事务的 before 已重新判权并替换只读快照，只有 receipt 进入台账。
@@ -465,7 +466,7 @@ function registerRebaseRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         }
         await rebaseAllTransfers(tx, commandCtx, id, gate);
         await rebasePartTimes(tx, commandCtx, view, receipt.partTime.entries);
-        return { status: 200, result: rebaseReceipt(await rebaseAll(tx, commandCtx, id), receipt, orgIds) };
+        return { status: 200, result: rebaseReceipt(await rebaseAll(tx, commandCtx, id, bases), receipt, orgIds) };
       },
     });
   });
@@ -603,6 +604,7 @@ interface ItemCommand {
   orgIds(rows: StoredRows): OrgIds;
   /** 整单刷新：有隐藏行时与申请单不存在同一 404（F-343 ①）。 */
   readonly whole?: true;
+  readonly rebaseOrgItemId?: string;
   readonly partTimeId?: string;
   /** 组织对象字段编辑权的复核（F-343 ③）：只有写组织字段的新增 / 改行入口给，在守卫里与行按钮、范围同处判。 */
   readonly authorizeFields?: (tx: Tx, rows: StoredRows) => Promise<void>;
@@ -610,7 +612,16 @@ interface ItemCommand {
   readonly authorizeTransfers?: (tx: Tx, view: AdjustmentView, rows: StoredRows) => Promise<void>;
   /** 写组织明细会生成 / 删除调动行（换负责人，§8.2）：同键重放时按当前权限复核本单现有的生成行。 */
   readonly generated?: TransferGate;
-  execute(tx: Tx, ctx: ScopeBusinessContext, orgIds: OrgIds): Promise<ItemWrite>;
+  execute(tx: Tx, ctx: ScopeBusinessContext, orgIds: OrgIds, bases: OrgBaselines): Promise<ItemWrite>;
+}
+
+/** 整单刷新的 objectContext 在命令外，快照内复核主对象写权，按钮仍由 authorizeItem 复核。 */
+async function requireSnapshotUpdate(tx: Tx, deps: TenantRouteDeps, ctx: ScopeBusinessContext) {
+  await requireObjectWrite(authorizeInTransaction(deps.authorize, tx), ctx, {
+    objectCode: OBJECT,
+    operation: 'update',
+    payload: {},
+  });
 }
 
 /**
@@ -626,23 +637,21 @@ async function itemCommand(
   command: ItemCommand,
 ) {
   let lockedOrgIds: OrgIds = [];
+  let lockedBases: OrgBaselines = new Map();
   const result = await runWholeCommand(deps.db, ctx, {
     id: c.req.header('idempotency-key'),
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body },
     guard: {
       whole: command.whole,
       before: async (tx, lock = true) => {
-        // 整单刷新的 objectContext 在命令外，按钮由下方 authorizeItem 同步复核。
-        if (!lock) {
-          await requireObjectWrite(authorizeInTransaction(deps.authorize, tx), ctx, {
-            objectCode: OBJECT,
-            operation: 'update',
-            payload: {},
-          });
-        }
+        if (!lock) await requireSnapshotUpdate(tx, deps, ctx);
         const stored = await loadAdjustment(tx, ctx.tenantId, id, lock);
         if (!stored) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         const items = await loadItems(tx, ctx.tenantId, id);
+        // DEC-1592：只用正式事务持锁后的版本，且必须早于第一次组织范围判断。
+        if (lock && (command.whole || command.rebaseOrgItemId)) {
+          lockedBases = await readOrgBaselines(tx, ctx.tenantId, stored.effectiveDate, items, command.rebaseOrgItemId);
+        }
         const hidden = await hiddenAmong(tx, deps, ctx, items);
         if (command.whole && hidden.size > 0) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         const input: ItemAuthorization = {
@@ -691,7 +700,7 @@ async function itemCommand(
     },
     execute: async (tx, commandId) => {
       try {
-        const written = await command.execute(tx, { ...ctx, commandId }, lockedOrgIds);
+        const written = await command.execute(tx, { ...ctx, commandId }, lockedOrgIds, lockedBases);
         return { status: written.status, body: written.result };
       } catch (error) {
         // 编码重复等错误带出的被占用编码随 orgItems.code 查看权（F-343 ②）
