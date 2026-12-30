@@ -542,3 +542,75 @@ it('AC-IMP-ONB DEC-1602 P2-2 职位未解析或归属不符不叠加，显式 I 
     [invalid('I')],
   ]);
 });
+
+function visibleOrgs(orgIds: string[]): ModuleScope {
+  return { ...all, all: false, terms: [{ dimension: 'organization', orgIds, personIds: [] }] };
+}
+
+it('AC-IMP-ONB DEC-1605 H 列范围外职位是否在入职日持码，整行均为同一 REF_NOT_FOUND 回执', async () => {
+  const { tenantId, userId, clock } = x.ctx;
+  const { departmentId, positionId } = x.ids;
+  const db = database().db;
+  const api = tenantApi(db, { clock });
+  const code = 'R2POS';
+  async function create(kind: 'posts' | 'positions', body: object) {
+    const response = await api.request('POST', '/api/tenant/job/' + kind, {
+      tenant: tenantId,
+      user: userId,
+      ifMatch: 0,
+      body,
+    });
+    expect(response.status, await response.clone().text()).toBe(201);
+    return ((await response.json()) as { id: string }).id;
+  }
+  const postId = await create('posts', { name: '合成职务甲乙', code: 'R2POST', startDate: before });
+  const position = (name: string, orgId: string, startDate: string, stopDate?: string) =>
+    create('positions', { name, code, orgId, postId, startDate, stopDate });
+  await withTenant(db, tenantId, async (tx) => {
+    await tx.execute(sql`INSERT INTO job_import_mappings(tenant_id,kind,source_code,position_id)
+      VALUES (${tenantId},'positions',${code},${positionId})`);
+  });
+  await position('甲部门过期职位', departmentId, before, before);
+  await position('乙部门次日职位', x.other, after);
+  const authorize = scoped({ [MODULE_OBJECTS.jobPosition.code]: visibleOrgs([departmentId]) });
+  const input = [row(2, { H: code })];
+  const withoutHolder = await x.run(input, { authorize });
+  expect(withoutHolder[0]?.errors).toEqual([issue('H')]);
+  expect(withoutHolder[0]?.ids).toEqual({ departmentId });
+
+  await position('乙部门当日职位', x.other, day, day);
+  const withHolder = await x.run(input, { authorize });
+  expect(JSON.stringify(withHolder)).toBe(JSON.stringify(withoutHolder));
+});
+
+it('AC-IMP-ONB DEC-1605 F 列范围外部门是否在入职日持码，整行均为同一 REF_NOT_FOUND 回执', async () => {
+  const { tenantId } = x.ctx;
+  const { departmentId } = x.ids;
+  const db = database().db;
+  const code = 'R2ORG';
+  async function department(name: string, start: string, stop = '9999-12-31') {
+    const id = randomUUID();
+    await withTenant(db, tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO org_objects(tenant_id,id) VALUES (${tenantId},${id})`);
+      await tx.execute(sql`INSERT INTO org_versions
+        (tenant_id,org_id,version_no,code,name,full_name,established_on,start_date,stop_date)
+        VALUES (${tenantId},${id},1,${code},${name},${name},${start},${start},${stop})`);
+    });
+    return id;
+  }
+  await withTenant(db, tenantId, async (tx) => {
+    await tx.execute(sql`INSERT INTO org_import_mappings(tenant_id,source_code,org_id)
+      VALUES (${tenantId},${code},${departmentId})`);
+  });
+  const expired = await department('可见过期部门', before, before);
+  await department('不可见次日部门', after);
+  const authorize = scoped({ [MODULE_OBJECTS.organization.code]: visibleOrgs([departmentId, expired]) });
+  const input = [row(2, { F: code })];
+  const withoutHolder = await x.run(input, { authorize });
+  expect(withoutHolder[0]?.errors).toEqual([issue('F')]);
+  expect(withoutHolder[0]?.ids).toEqual({});
+
+  await department('不可见当日部门', day, day);
+  const withHolder = await x.run(input, { authorize });
+  expect(JSON.stringify(withHolder)).toBe(JSON.stringify(withoutHolder));
+});
