@@ -17,6 +17,9 @@ import {
   sourceIds,
   type PartTimeItem,
 } from './part-time-items.js';
+import { checkPartTimePositions } from './part-time-positions.js';
+import { positionDepartmentError } from './position-department.js';
+import { loadPositions } from './position-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
 import type { TransferAuthorityDeps } from './transfer-access.js';
 
@@ -80,6 +83,11 @@ export async function authorizePartTimeRows(
     }
     for (const [index, row] of selected.entries()) {
       const prior = saved?.entries[index];
+      // DEC-1510③、1152：首次单行刷新先判原职位范围，再判行写权。重放不查后来的职位版本。
+      if (itemId && !saved && row.positionId) {
+        const emp = { ...ctx, scope, now: deps.clock(), expectedRevision: 0, commandId: '' };
+        await checkPartTimePositions(tx, deps, emp, effectiveDate, { before: row, after: row });
+      }
       const change = { before: null, after: row };
       const options = { priorDepartment: prior?.sourceOrg, submission };
       const { basis, source, buttons } = await authorizePartTime(tx, deps, ctx, view, change, options);
@@ -130,6 +138,11 @@ function receipt(ctx: TenantContext, { id, saved }: Replay, itemId?: string) {
 export async function rebasePartTimes(tx: Tx, ctx: WriteContext, view: AdjustmentView, rows: Entry[], single = false) {
   const entries = single ? rows : rows.filter(({ row }) => row.operation !== 1);
   for (const { row, revision, originals } of entries) {
+    if (single) {
+      const positions = row.positionItemId ? await loadPositions(tx, ctx.tenantId, view.id) : [];
+      const error = await positionDepartmentError(tx, view.effectiveDate, 'partTime', row, positions);
+      if (error) throw error;
+    }
     const after = { ...row, baseRecordRevision: revision, ...originals };
     await persistPartTime(tx, ctx, view, { before: row, after }, true);
   }

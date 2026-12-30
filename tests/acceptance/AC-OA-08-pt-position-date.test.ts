@@ -1,6 +1,5 @@
 /** DEC-1510③、DEC-1152：审批同批改期，直选职位新旧两侧各用自己的生效日。 */
 import { randomUUID } from 'node:crypto';
-import { jobPositionObjects, jobPositionVersions } from '@italent/db';
 import { addDays } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
@@ -8,7 +7,7 @@ import type { InstanceView } from './AC-APV-support.js';
 import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
 import { BASE, onlyPeople } from './AC-OA-head-support.js';
 import { ptCrudWorld } from './AC-OA-pt-crud-support.js';
-import { seedPositionVersion } from './AC-OA-pt-position-support.js';
+import { position } from './AC-OA-pt-position-support.js';
 
 const testDb = useTestDb();
 const approval = '/api/tenant/approval';
@@ -25,18 +24,8 @@ async function fixture(direction: '转入甲' | '转出甲') {
   const date = w.head().effectiveDate;
   const effectiveDate = addDays(date, 3);
   const endDate = addDays(effectiveDate, 4);
-  const positionId = randomUUID();
-  await w.inTenant((tx) => tx.insert(jobPositionObjects).values({ tenantId: w.tenant.id, id: positionId }));
-  const first = await seedPositionVersion(w, positionId, direction === '转入甲' ? w.b : w.a);
-  const second = {
-    ...first,
-    id: randomUUID(),
-    previousVersionId: first.id,
-    versionNo: 2,
-    startDate: addDays(date, 2),
-    orgId: direction === '转入甲' ? w.a : w.b,
-  };
-  await w.inTenant((tx) => tx.insert(jobPositionVersions).values(second));
+  const selected = await position(w, w.a);
+  const positionId = selected.id;
   const row = await w.added(id, { operation: 1, employeeId: w.employeeId, departmentId: w.a, positionId });
   const actor = await w.person('合成审批人', w.subject);
   const head = await w.person('合成负责人', w.subject);
@@ -45,6 +34,9 @@ async function fixture(direction: '转入甲' | '转出甲') {
   await w.publishedProcess({ approvalType: 'org_adjustment', conditions: OA_CONDITIONS, nodes });
   const submitted = await w.call('POST', `${BASE}/${id}/submit`, { ifMatch: (await w.state(id)).revision, body: {} });
   expect(submitted.status, await submitted.clone().text()).toBe(200);
+  // 提交后才变更职位，确保改期前后分别查到乙、甲（或甲、乙）。
+  if (direction === '转入甲') await selected.next({ orgId: w.b });
+  await selected.next({ effectiveDate: addDays(date, 2), orgId: direction === '转入甲' ? w.a : w.b });
   const list = await w.call('GET', `${approval}/instances?role=initiated&businessId=${id}`);
   const [instance] = ((await list.json()) as { items: InstanceView[] }).items;
   const detail = await w.call('GET', `${approval}/instances/${instance!.id}`, {}, actor.userId);
@@ -60,7 +52,7 @@ async function fixture(direction: '转入甲' | '转出甲') {
   const narrow = () => {
     w.access.employment = onlyPeople(w.a, w.employeeId);
   };
-  return { w, second, edit, unknown, narrow, state, effectiveDate, endDate, row };
+  return { w, selected, edit, unknown, narrow, state, effectiveDate, endDate, row };
 }
 
 for (const direction of ['转入甲', '转出甲'] as const) {
@@ -77,7 +69,7 @@ for (const direction of ['转入甲', '转出甲'] as const) {
 }
 
 it('AC-OA-08 甲乙均可见时同批改期成功，重放复核首次两侧部门，收回改前乙后拒绝', async () => {
-  const { w, second, edit, narrow, state, effectiveDate, endDate, row } = await fixture('转入甲');
+  const { w, selected, edit, narrow, state, effectiveDate, endDate, row } = await fixture('转入甲');
   const a = onlyPeople(w.a, w.employeeId);
   const b = onlyPeople(w.b, w.employeeId);
   w.access.employment = { ...a, orgIds: [w.a, w.b], terms: [...a.terms!, ...b.terms!] };
@@ -90,16 +82,7 @@ it('AC-OA-08 甲乙均可见时同批改期成功，重放复核首次两侧部�
   expect(saved.revision).toBe(before.revision + 1);
   expect(saved.rows).toEqual([{ ...row, endDate }]);
   // 再写一版，把改后日期的职位转到第三个部门。重放仍应只复核首次的乙与甲。
-  await w.inTenant((tx) =>
-    tx.insert(jobPositionVersions).values({
-      ...second,
-      id: randomUUID(),
-      previousVersionId: second.id,
-      versionNo: 3,
-      startDate: effectiveDate,
-      orgId: w.subject,
-    }),
-  );
+  await selected.next({ effectiveDate, orgId: w.subject });
   const replay = await edit();
   expect(replay.status, await replay.clone().text()).toBe(200);
   expect(await replay.json()).toEqual(reply);

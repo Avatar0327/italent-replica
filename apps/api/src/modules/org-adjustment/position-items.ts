@@ -565,6 +565,13 @@ export async function persistPosition(
   });
 }
 
+export function samePositionDepartment(
+  position: Pick<PositionRow, 'orgId' | 'orgItemId'>,
+  target: { departmentId?: string | null; departmentItemId?: string | null },
+) {
+  return position.orgId === (target.departmentId ?? null) && position.orgItemId === (target.departmentItemId ?? null);
+}
+
 export function positionReference(
   rows: readonly PositionRow[],
   draft: {
@@ -577,11 +584,7 @@ export function positionReference(
   if (!draft.positionItemId) return undefined;
   const row = rows.find((item) => item.id === draft.positionItemId);
   if (!row || !isNewPosition(row)) throw positionMissing();
-  if (
-    row.orgId !== (draft.departmentId ?? null) ||
-    row.orgItemId !== (draft.departmentItemId ?? null) ||
-    (row.postId && draft.postId && row.postId !== draft.postId)
-  )
+  if (!samePositionDepartment(row, draft) || (row.postId && draft.postId && row.postId !== draft.postId))
     throw invalid('positionItemId', '职位明细须与调动目标组织及职务一致');
   return row;
 }
