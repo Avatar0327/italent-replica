@@ -328,7 +328,8 @@ export async function syncHeadRows(
   const created: TransferItem[] = [];
   let rows = world.transfers;
   const ownChanged = after === null || headLinkageChanged(before, after);
-  if (ownChanged) {
+  // 停用转移交给 syncDeactivationRows 整组授权并检查职位引用后再删（DEC-1601①）。
+  if (ownChanged && source.adjustType !== 3) {
     const dropped = await dropGenerated(tx, ctx, world, gate, new Set([source.id]));
     removed.push(...dropped);
     rows = rows.filter((row) => !dropped.includes(row));

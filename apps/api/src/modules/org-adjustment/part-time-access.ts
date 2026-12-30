@@ -21,8 +21,10 @@ import { authorizeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
 import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
-import { judgedWrite, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
-import { readPartTimeSource, type PartTimeItem, type PartTimeSource } from './part-time-items.js';
+import { judgedWrite, rejudgeWrites, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
+import { partTimeSources, readPartTimeSource, type PartTimeItem, type PartTimeSource } from './part-time-items.js';
+import { employmentScopeFor, ROW_NOT_FOUND } from './hidden-rows.js';
+import { anchorOrg } from './position-items.js';
 import type { AdjustmentView } from './service.js';
 import { employment, type TransferAuthorityDeps } from './transfer-access.js';
 
@@ -48,6 +50,67 @@ export const completePartTimeSide = (row: Side) => Object.keys(COLUMN_FIELD).eve
 export interface PartTimeChange {
   readonly before: Side | null;
   readonly after: Side | null;
+}
+
+/** 仅存台账。删除、重放仍判建行部门、首判时的原部门和新增组织上级，不依赖已删的明细。 */
+export type GeneratedPartTime = Side & {
+  baseDepartmentId: string | null;
+  sourceOrg?: string;
+  parentOrgId?: string;
+};
+
+export async function judgeGeneratedParts(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  ctx: TenantContext,
+  view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,
+  rows: readonly GeneratedPartTime[],
+  primary?: () => Promise<void>,
+  selected?: ReadonlyMap<string, PartTimeSource>,
+) {
+  const { tenantId } = ctx;
+  const { id: adjustmentId, effectiveDate, approvalSubjectOrgId: subjectOrgId } = view;
+  const ids = rows.map((row) => row.partTimeRecordId!);
+  const sources = selected ?? (await partTimeSources(tx, tenantId, ids, effectiveDate));
+  const scope = rows.length ? await employmentScopeFor(tx, deps, ctx) : undefined;
+  const emp = { ...ctx, scope, now: deps.clock(), expectedRevision: 0, commandId: '' };
+  const entries = [];
+  try {
+    for (const row of rows) {
+      const source = sources.get(row.partTimeRecordId!);
+      if (!source?.departmentId) throw partTimeNotFound();
+      await authorizeSide(tx, emp, effectiveDate, row, false, source);
+      const orgItemId = row.departmentItemId;
+      const parent = row.parentOrgId ?? (orgItemId && (await anchorOrg(tx, { tenantId, adjustmentId, orgItemId })));
+      const orgIds = [source.departmentId, row.sourceOrg, row.baseDepartmentId, row.departmentId, parent];
+      await authorizeItem(tx, deps, ctx, { subjectOrgId, orgIds });
+      for (const prior of new Set([row.sourceOrg, row.baseDepartmentId]))
+        if (prior && prior !== source.departmentId) await requirePartTimeRecordScope(tx, emp, source, prior);
+      const saved = { ...row, sourceOrg: row.sourceOrg ?? source.departmentId, ...(parent && { parentOrgId: parent }) };
+      entries.push({ saved, source });
+    }
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'NOT_FOUND') throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
+    throw error;
+  }
+  // DEC-1607：全部兼职可达后才按原次序判主职，最后判兼职写权。无兼职时也要判主职。
+  await primary?.();
+  // 同手写转移的三组字段，仅由停用动作授权，不附加手写行按钮。匹配和复制都写 positionId。
+  const fields = Object.fromEntries(Object.values(COLUMN_FIELD).map((field) => [`partTimeItems.${field}`, true]));
+  const result = [];
+  for (const { saved, source } of entries) {
+    const position = saved.positionId ?? saved.positionItemId;
+    const created = { effectiveDate, departmentId: saved.departmentId, ...(position && { positionId: position }) };
+    const writes = [
+      judgedWrite(OBJECT, 'update', fields),
+      judgedWrite(EMPLOYMENT_OBJECT, 'create', created),
+      judgedWrite(EMPLOYMENT_OBJECT, 'update', { endDate: saved.endDate }),
+    ];
+    const basis = { objectCode: OBJECT, anchors: [source.departmentId!], writes };
+    await rejudgeWrites(tx, deps, ctx, basis);
+    result.push({ saved, source, basis, buttons: [] as string[] });
+  }
+  return result;
 }
 
 const employeeMissing = () => new AppError('NOT_FOUND', '员工不存在'); // 同 readEmploymentEmployee
