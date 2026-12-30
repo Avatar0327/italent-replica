@@ -693,9 +693,12 @@ async function mixedCommand(action: Action, emptyPlan = false) {
     expect(await w.transfers()).toMatchObject([{ employee_id: primary }]);
     expect(await w.parts()).toMatchObject([{ employeeId: w.employeeId }]);
   }
-  const method = action === '新建' ? 'POST' : action === '改目标' ? 'PATCH' : 'DELETE';
+  const { method, body } = {
+    新建: { method: 'POST', body: w.stopBody() },
+    改目标: { method: 'PATCH', body: { transferTo: { orgId: w.a } } },
+    删除: { method: 'DELETE', body: undefined },
+  }[action];
   const path = `${BASE}/${w.id}/org-items${action === '新建' ? '' : `/${await lead(w)}`}`;
-  const body = action === '新建' ? w.stopBody() : action === '改目标' ? { transferTo: { orgId: w.a } } : undefined;
   const key = randomUUID();
   const ifMatch = await w.revisionOf(w.id);
   const send = () => w.call(method, path, { body, idempotencyKey: key, ifMatch });
