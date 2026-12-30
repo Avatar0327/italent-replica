@@ -5,6 +5,12 @@ import { addDays, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as store from '../../apps/api/src/modules/employment/part-time/store.js';
+import { orgSubtreeAt } from '../../apps/api/src/modules/org/employment-linkage.js';
+import { generate } from '../../apps/api/src/modules/org-adjustment/deactivation-transfer.js';
+import { loadWorld } from '../../apps/api/src/modules/org-adjustment/item-tree.js';
+import { loadAdjustment } from '../../apps/api/src/modules/org-adjustment/service.js';
+import { transferGate } from '../../apps/api/src/modules/org-adjustment/transfer-access.js';
+import { FORM_ID } from './AC-OA-11cb-support.js';
 import {
   loadPartTimes,
   newPartTimeItem,
@@ -26,7 +32,9 @@ const blocked = 'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE';
 const generated = 'ORG_ADJUSTMENT_ITEM_GENERATED';
 const stale = 'ORG_ADJUSTMENT_BASELINE_CHANGED';
 const openPlan = () => vi.spyOn(store, 'countDepartmentPartTimes').mockResolvedValue(new Map());
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 async function ok(res: Response, status = 200) {
   expect(res.status, await res.clone().text()).toBe(status);
@@ -136,6 +144,25 @@ it('整支按记录生成，主职与兼职共用复制，借调匹配、外派�
   }
   expect((await w.checked(w.id)).errors).toEqual([]);
   await ok(await w.submit(w.id));
+});
+
+it('直调生成主体不依赖生产关口，原职位在目标部门只引用唯一匹配', async () => {
+  const w = await fixture('plan-direct');
+  const source = await w.position(w.sub, '直调匹配');
+  const target = await w.position(w.b, '直调匹配');
+  await ok(await w.addItem(w.id, stop(w.src)), 201);
+  const record = await w.record({ positionId: source.id });
+  const ctx = w.jobContext();
+  const gate = transferGate({ clock: w.clock, authorize: w.authorize }, ctx);
+  await w.inTenant(async (tx) => {
+    const view = (await loadAdjustment(tx, w.tenantId, w.id, true))!;
+    const world = await loadWorld(tx, w.tenantId, view);
+    const row = world.items.find((r) => r.targetOrgId === w.src)!;
+    const ids = await orgSubtreeAt(tx, w.tenantId, [w.src], w.date);
+    expect((await store.countDepartmentPartTimes(tx, w.tenantId, ids, w.date)).get(w.sub)).toBe(1);
+    await generate(tx, ctx, world, gate, { ...row, transferToOrgId: w.b }, ids, FORM_ID);
+  });
+  expect(await w.parts()).toMatchObject([{ partTimeRecordId: record, positionId: target.id, positionItemId: null }]);
 });
 
 it('生效日后才开始整单拒绝，无明细披露', async () => {
@@ -329,6 +356,8 @@ it.each(['patch', 'delete', 'rebase'])('生成行单独 %s，隐藏同不存在�
   expect([hidden.status, await hidden.text()]).toEqual([404, await missing.text()]);
   w.access.employment = ALL;
   await expectError(await attempt(row.id), 409, 'CONFLICT', generated);
+  w.access.deniedButtons.add(PART_TIME_BUTTONS.edit);
+  await expectError(await attempt(row.id), 409, 'CONFLICT', generated);
   expect(await w.state()).toEqual(before);
 });
 
@@ -442,6 +471,15 @@ it('审批编辑改期以改后日期核集合和目标职位，拒绝后仍按�
   openPlan();
   await ok(await w.addStop(), 201);
   await w.submitted(w.id);
+  const [part] = await w.parts();
+  const edit = (itemId: string) =>
+    w.act(w.id, w.hrbp, 'edit', {
+      fields: { 'partTimeItems.departmentId': [{ itemId, value: w.a }] },
+    });
+  const missing = await edit(randomUUID());
+  const protectedRow = await edit(part!.id);
+  expect([protectedRow.status, await protectedRow.text()]).toEqual([missing.status, await missing.text()]);
+  expect(protectedRow.status).toBeGreaterThanOrEqual(400);
   for (const effectiveDate of [next, addDays(w.date, -1)]) {
     const res = await w.act(w.id, w.hrbp, 'edit', { fields: { effectiveDate } });
     await expectError(res, 409, 'CONFLICT');
