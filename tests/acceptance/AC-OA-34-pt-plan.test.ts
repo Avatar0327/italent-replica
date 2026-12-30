@@ -699,7 +699,12 @@ async function mixedCommand(action: Action, emptyPlan = false) {
   const key = randomUUID();
   const ifMatch = await w.revisionOf(w.id);
   const send = () => w.call(method, path, { body, idempotencyKey: key, ifMatch });
-  const onlyEmployee = (employee: string) => orgScope([employee], w.a, w.b, w.src, w.sub);
+  // 主职来源同时带员工和部门，管理维度才会在部门可达时仍核对员工。
+  const onlyEmployee = (employee: string) => ({
+    ...EMPTY_SCOPE,
+    hasDataPermission: true,
+    terms: [{ dimension: 'management' as const, orgIds: [w.a, w.b, w.src, w.sub], personIds: [employee] }],
+  });
   return { w, send, key, primaryOnly: onlyEmployee(primary), partOnly: onlyEmployee(w.employeeId) };
 }
 
@@ -801,7 +806,10 @@ function switchAfterPart(change: (tx: Tx) => Promise<void>) {
 
 it('AC-OA-34 DEC-1607 删除，兼职检查后换为仅主职范围，两份互斥范围不能拼接', async () => {
   const cmd = await mixedCommand('删除');
-  cmd.w.access.employment = cmd.partOnly;
+  for (const fixed of [cmd.primaryOnly, cmd.partOnly]) {
+    cmd.w.access.employment = fixed;
+    await rejectMixed(cmd);
+  }
   const changed = switchAfterPart(async () => {
     cmd.w.access.employment = cmd.primaryOnly;
   });
