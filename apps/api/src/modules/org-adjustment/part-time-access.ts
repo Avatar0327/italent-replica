@@ -17,13 +17,13 @@ import { partTimeNotFound } from '../employment/part-time/read.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { readEmploymentEmployee } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
-import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
+import { authorizeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
 import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
 import { judgedWrite, rejudgeWrites, type JudgedBasis, type JudgedWrite } from './judged-basis.js';
 import { partTimeSources, readPartTimeSource, type PartTimeItem, type PartTimeSource } from './part-time-items.js';
-import { ROW_NOT_FOUND } from './hidden-rows.js';
+import { employmentScopeFor, ROW_NOT_FOUND } from './hidden-rows.js';
 import { anchorOrg } from './position-items.js';
 import type { AdjustmentView } from './service.js';
 import { employment, type TransferAuthorityDeps } from './transfer-access.js';
@@ -65,15 +65,14 @@ export async function judgeGeneratedParts(
   ctx: TenantContext,
   view: Pick<AdjustmentView, 'id' | 'approvalSubjectOrgId' | 'effectiveDate'>,
   rows: readonly GeneratedPartTime[],
+  primary?: () => Promise<void>,
   selected?: ReadonlyMap<string, PartTimeSource>,
 ) {
-  if (!rows.length) return [];
   const { tenantId } = ctx;
   const { id: adjustmentId, effectiveDate, approvalSubjectOrgId: subjectOrgId } = view;
   const ids = rows.map((row) => row.partTimeRecordId!);
   const sources = selected ?? (await partTimeSources(tx, tenantId, ids, effectiveDate));
-  // DEC-1601①：先只取任职范围，整批可达后才由 rejudgeWrites 判任职新增、更新及字段权。
-  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT);
+  const scope = rows.length ? await employmentScopeFor(tx, deps, ctx) : undefined;
   const emp = { ...ctx, scope, now: deps.clock(), expectedRevision: 0, commandId: '' };
   const entries = [];
   try {
@@ -94,6 +93,8 @@ export async function judgeGeneratedParts(
     if (error instanceof AppError && error.code === 'NOT_FOUND') throw new AppError('NOT_FOUND', ROW_NOT_FOUND);
     throw error;
   }
+  // DEC-1607：全部兼职可达后才按原次序判主职，最后判兼职写权。无兼职时也要判主职。
+  await primary?.();
   // 同手写转移的三组字段，仅由停用动作授权，不附加手写行按钮。匹配和复制都写 positionId。
   const fields = Object.fromEntries(Object.values(COLUMN_FIELD).map((field) => [`partTimeItems.${field}`, true]));
   const result = [];

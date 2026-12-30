@@ -229,7 +229,7 @@ async function population(
   tx: Tx,
   world: ItemWorld,
   { ids, parts }: Subtree,
-  reach: (employeeIds: readonly string[], parts: Population['parts']) => Promise<void>,
+  reach: (employeeIds: readonly string[]) => Promise<void>,
 ): Promise<Population> {
   const { tenantId, view } = world;
   const date = view.effectiveDate;
@@ -237,10 +237,7 @@ async function population(
     await tx.execute(sql`SELECT c.id FROM (${activeEmployees(tenantId, date)}) c
       WHERE c.department_id = ANY(${uuidArray(ids)}) ORDER BY c.id LIMIT 501`),
   );
-  await reach(
-    found.map((row) => row.id),
-    parts,
-  );
+  await reach(found.map((row) => row.id));
   assertTransferLimit(found.length);
   const positions = await enabledPositionsIn(tx, tenantId, ids, date);
   if (positions.length > POSITION_LIMIT) throw limitExceeded();
@@ -361,8 +358,9 @@ async function dropRows(
     (row) => row.generatedByItemId === leadId && row.generatedReason === DEACTIVATION_TRANSFER,
   );
   const parts = world.partTimes.filter((row) => row.generatedByItemId === leadId);
-  const removedPartTimes = await gate.authorizeParts(tx, world.view, parts);
-  for (const row of transfers) await gate.generated().remove(tx, world.view, row);
+  const removedPartTimes = await gate.authorizeParts(tx, world.view, parts, () =>
+    gate.generated().rejudgeRemoved(tx, world.view, transfers),
+  );
   const positions = world.positions
     .filter((row) => row.generatedByItemId === leadId)
     .map((before): PositionChange => ({ before, after: null }));
@@ -474,10 +472,13 @@ export async function generate(
   };
   // 授权先判（P2-1）：每名人员连同“转移到”目标按调动同一套目标任职范围判过，才查任何候选职位
   let createdPartTimes: GeneratedBasis['createdPartTimes'];
-  const pop = await population(tx, world, subtree, async (employees, parts) => {
-    for (const id of employees) await generated.reach(tx, id, { view, draft: base });
+  const { parts } = subtree;
+  const pop = await population(tx, world, subtree, async (employees) => {
+    const primary = async () => {
+      for (const id of employees) await generated.reach(tx, id, { view, draft: base });
+    };
     const sides = partTimeSides(parts, item, view.effectiveDate);
-    createdPartTimes = await gate.authorizeParts(tx, view, sides, parts);
+    createdPartTimes = await gate.authorizeParts(tx, view, sides, primary, parts);
     if ([...parts.values()].some((source) => !source.base)) throw notAvailable();
   });
   const positions = pop.positions;

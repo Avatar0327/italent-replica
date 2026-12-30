@@ -53,6 +53,7 @@ import {
   transferTargetContext,
 } from '../transfer/service.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
+import { employmentScopeFor } from './hidden-rows.js';
 import { judgeGeneratedParts } from './part-time-access.js';
 import { transferMismatchMessage } from './envelope.js';
 import type { ItemWorld } from './item-tree.js';
@@ -153,7 +154,7 @@ function employment(tx: Tx, { deps, base }: Env): Promise<EmploymentContext> {
       now: deps.clock(),
       expectedRevision: 0,
       commandId: '',
-      scope: await resolveModuleScopeInTransaction(deps, base, tx, EMPLOYMENT_OBJECT),
+      scope: await employmentScopeFor(tx, deps, base),
       authorize,
       objectCode: EMPLOYMENT_OBJECT,
       trustedScopeBypass: await authorize({ ...tenant, action: 'data.scope.all' }),
@@ -536,8 +537,8 @@ function generatedGate(env: Env): TransferGate {
 
 const partsGate =
   (env: Env): TransferGate['authorizeParts'] =>
-  async (tx, view, rows, sources) =>
-    (await judgeGeneratedParts(tx, env.deps, env.base, view, rows, sources)).map((entry) => entry.saved);
+  async (tx, view, rows, primary, sources) =>
+    (await judgeGeneratedParts(tx, env.deps, env.base, view, rows, primary, sources)).map((entry) => entry.saved);
 
 export function transferGate(
   deps: TransferAuthorityDeps,

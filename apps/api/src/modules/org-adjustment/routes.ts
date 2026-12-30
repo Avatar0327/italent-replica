@@ -54,6 +54,7 @@ import { capIssues, foldHiddenError, foldHiddenRowIssues, trimIssues, trimError 
 import { hiddenAmong, hiddenEnvelopeIds, hiddenItemIds, hiddenTransferIds } from './hidden-rows.js';
 import { addItemSchema, assertEntryType, itemFieldCodes, patchItemSchema, toContent } from './item-validation.js';
 import { registerReadRoutes } from './read-routes.js';
+import type { GeneratedBasis } from './items-store.js';
 import { CONTENT_KEYS, bumpRevision, loadItems, type ItemsResult, type OrgItem } from './items-store.js';
 import { addOrgItem, deleteOrgItem, patchOrgItem, type ItemWrite } from './org-items.js';
 import {
@@ -660,7 +661,12 @@ async function itemCommand(
         const receipt = command.whole ? readWhole(stored.body, ctx, id, 'rebase') : undefined;
         if (receipt) await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, receipt.rebaseOrgIds!));
         const basis = (stored.body as ItemsResult).generated;
-        if (command.generated && basis) await rejudgeGenerated(tx, ctx.tenantId, id, command.generated, basis);
+        if (command.generated && basis && Object.values(basis).some((rows) => rows?.length)) {
+          const view = await loadAdjustment(tx, ctx.tenantId, id);
+          if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+          await rejudgePeople(tx, view, command.generated, basis);
+          if (basis.positions?.length) await command.generated.authorizePositions(tx, view, basis.positions);
+        }
         if (command.whole || command.partTimeId) {
           const { partTime } = stored.body as { partTime?: PartTimeReceipt };
           await authorizePartTimeRows(tx, deps, ctx, { id, saved: partTime }, { itemId: command.partTimeId });
@@ -696,21 +702,12 @@ async function itemCommand(
   return itemResponse(c, deps, ctx, command, result);
 }
 
-async function rejudgeGenerated(
-  tx: Tx,
-  tenantId: string,
-  id: string,
-  gate: TransferGate,
-  basis: NonNullable<ItemsResult['generated']>,
-) {
+async function rejudgePeople(tx: Tx, view: AdjustmentView, gate: TransferGate, basis: GeneratedBasis) {
   const parts = [...(basis.removedPartTimes ?? []), ...(basis.createdPartTimes ?? [])];
-  if (!basis.removed.length && !basis.created.length && !basis.positions?.length && !parts.length) return;
-  const view = await loadAdjustment(tx, tenantId, id);
-  if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-  if (parts.length) await gate.authorizeParts(tx, view, parts);
-  if (basis.removed.length) await gate.rejudgeRemoved(tx, view, basis.removed);
-  if (basis.created.length) await gate.rejudge(tx, view, basis.created);
-  if (basis.positions?.length) await gate.authorizePositions(tx, view, basis.positions);
+  await gate.authorizeParts(tx, view, parts, async () => {
+    if (basis.removed.length) await gate.rejudgeRemoved(tx, view, basis.removed);
+    if (basis.created.length) await gate.rejudge(tx, view, basis.created);
+  });
 }
 
 async function itemResponse(

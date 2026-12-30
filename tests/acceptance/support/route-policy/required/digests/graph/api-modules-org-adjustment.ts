@@ -1015,6 +1015,11 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertRefsReachable': ['#ROW_NOT_FOUND'],
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertRowReachable': ['#ROW_NOT_FOUND'],
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#completeRefs': ['#matches'],
+  'apps/api/src/modules/org-adjustment/hidden-rows.ts#employmentScopeFor': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    '#scopes',
+    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
+  ],
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#envelopeViewForViewer': [
     'apps/api/src/modules/org-adjustment/disclosure.ts#orgAdjustmentDisclosure',
     'apps/api/src/modules/org-adjustment/disclosure.ts#orgSectionDisclosed',
@@ -1040,6 +1045,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenEnvelopeIds': [
     'apps/api/src/modules/org-adjustment/disclosure.ts#loadOrgCreators',
     'apps/api/src/modules/org-adjustment/disclosure.ts#orgSectionDisclosed',
+    '#employmentScopeFor',
     '#hiddenEstablishments',
     '#hiddenItemIds',
     '#hiddenPartTimes',
@@ -1434,6 +1440,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/part-time/validation.ts#requirePartTimeRecordScope',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#ROW_NOT_FOUND',
+    'apps/api/src/modules/org-adjustment/hidden-rows.ts#employmentScopeFor',
     'apps/api/src/modules/org-adjustment/judged-basis.ts#judgedWrite',
     'apps/api/src/modules/org-adjustment/judged-basis.ts#rejudgeWrites',
     '#COLUMN_FIELD',
@@ -1441,7 +1448,6 @@ export const GRAPH: Graph = {
     '#authorizeSide',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
     'apps/api/src/modules/org-adjustment/position-items.ts#anchorOrg',
-    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
   'apps/api/src/modules/org-adjustment/part-time-access.ts#partTimeMisses': [
     'apps/api/src/modules/org-adjustment/item-tree.ts#OUT_OF_RANGE',
@@ -1995,7 +2001,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
     '#OBJECT',
     '#itemResponse',
-    '#rejudgeGenerated',
+    '#rejudgePeople',
     '#rowOrgs',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     'apps/api/src/modules/org-adjustment/submission.ts#readWhole',
@@ -2012,10 +2018,6 @@ export const GRAPH: Graph = {
     '#ordered',
     '#trimItems',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
-  ],
-  'apps/api/src/modules/org-adjustment/routes.ts#rejudgeGenerated': [
-    'apps/api/src/modules/org-adjustment/access.ts#ADJUSTMENT_NOT_FOUND',
-    'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
     [
@@ -2583,9 +2585,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#employment': [
     'apps/api/src/authorization.ts#requirePermission',
     'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
+    'apps/api/src/modules/org-adjustment/hidden-rows.ts#employmentScopeFor',
     '#contexts',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
-    'apps/api/src/modules/permission/module-access.ts#resolveModuleScopeInTransaction',
   ],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#generatedGate': [
     '#GENERATED_TOUCHED',

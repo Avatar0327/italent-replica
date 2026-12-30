@@ -18,6 +18,7 @@ import {
   authorizeInTransaction,
   getModuleViewableFieldsInTransaction,
   resolveModuleScopeInTransaction,
+  type ModuleScope,
 } from '../permission/module-access.js';
 import { AppError } from '../../errors.js';
 import { EMPLOYMENT_OBJECT } from '../employment/context.js';
@@ -62,6 +63,16 @@ export function assertRefsReachable(
 
 type Deps = Pick<TenantRouteDeps, 'authorize' | 'clock'>;
 
+// DEC-1607：锁单后共享同一事务、同一请求的任职范围。此处不判任职新增权。
+const scopes = new WeakMap<Tx, { ctx: TenantContext; scope: Promise<ModuleScope> }>();
+export function employmentScopeFor(tx: Tx, deps: Deps, ctx: TenantContext) {
+  const cached = scopes.get(tx);
+  if (cached?.ctx === ctx) return cached.scope;
+  const scope = resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT);
+  scopes.set(tx, { ctx, scope });
+  return scope;
+}
+
 export async function hiddenItemIds(
   tx: Tx,
   deps: Deps,
@@ -95,11 +106,12 @@ export async function hiddenTransferIds(
   ctx: TenantContext,
   adjustmentId: string,
   hiddenOrg: ReadonlySet<string>,
+  scope?: ModuleScope,
 ): Promise<ReadonlySet<string>> {
   const bound = { ...deps, authorize: authorizeInTransaction(deps.authorize, tx) };
   const orgScope = await resolveModuleScopeInTransaction(bound, ctx, tx, MODULE_OBJECTS.organization.code);
   const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
-  const employmentScope = await resolveModuleScopeInTransaction(bound, ctx, tx, EMPLOYMENT_OBJECT);
+  const employmentScope = scope ?? (await resolveModuleScopeInTransaction(bound, ctx, tx, EMPLOYMENT_OBJECT));
   const transfers = await loadTransfers(tx, ctx.tenantId, adjustmentId);
   const orgItems = await loadItems(tx, ctx.tenantId, adjustmentId);
   const visibleOrg = new Set(orgItems.filter((item) => !hiddenOrg.has(item.id)).map((item) => item.id));
@@ -130,8 +142,10 @@ export async function hiddenTransferRows(
   ctx: TenantContext,
   adjustmentId: string,
   hiddenOrg: ReadonlySet<string>,
+  scope?: ModuleScope,
 ): Promise<ReadonlySet<string>> {
-  if (await transferSectionShown(tx, deps, ctx)) return hiddenTransferIds(tx, deps, ctx, adjustmentId, hiddenOrg);
+  if (await transferSectionShown(tx, deps, ctx))
+    return hiddenTransferIds(tx, deps, ctx, adjustmentId, hiddenOrg, scope);
   return new Set((await loadTransfers(tx, ctx.tenantId, adjustmentId)).map((row) => row.id));
 }
 
@@ -327,14 +341,15 @@ export async function hiddenEnvelopeIds(
   const view = await loadAdjustment(tx, ctx.tenantId, adjustmentId);
   const orgScope = await resolveModuleScopeInTransaction(deps, ctx, tx, MODULE_OBJECTS.organization.code);
   const orgCreators = await loadOrgCreators(tx, ctx.tenantId, orgScope);
-  const viewer = { fields, orgScope, orgCreators };
+  const employmentScope = detail ? await employmentScopeFor(tx, deps, ctx) : undefined;
+  const viewer = { fields, orgScope, orgCreators, employmentScope };
   const positions = view ? await hiddenPositions(tx, ctx, view, viewer) : null;
   const establishments = view
     ? await hiddenEstablishments(tx, deps, ctx, view, { fields, orgScope, orgCreators }, detail)
     : [];
   return new Set([
     ...orgRows,
-    ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org)),
+    ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org, employmentScope)),
     ...(positions?.hidden ?? []),
     ...establishments,
     ...(view && positions ? await hiddenPartTimes(tx, ctx, view, viewer, deps, positions) : []),

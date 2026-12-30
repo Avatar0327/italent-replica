@@ -74,6 +74,7 @@ export interface TransferGate {
     tx: Tx,
     view: AdjustmentView,
     rows: readonly GeneratedPartTime[],
+    primary: () => Promise<void>,
     sources?: ReadonlyMap<string, PartTimeSource>,
   ): Promise<GeneratedPartTime[]>;
   save(
