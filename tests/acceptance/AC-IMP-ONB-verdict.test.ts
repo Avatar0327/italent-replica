@@ -136,7 +136,18 @@ async function fixture(db: Db) {
     const response = await api.request('PATCH', path, { tenant: tenantId, user: s.user.id, ifMatch: revision, body });
     expect(response.status, await response.clone().text()).toBe(200);
   }
-  return { s, people, ctx, read, run, fileOnly, errors, patch, person };
+  /** 待入职：添加、取消、办理都走业务入口。 */
+  async function pend(id: string, effectiveDate: string, action?: 'cancel' | 'complete', kind = 'hire') {
+    const fields = { employType: 'internal', departmentId };
+    const added = await step(id, { kind, pendingEntry: true, effectiveDate, fields });
+    if (!action) return;
+    const response = await s.request('POST', `/pending-entries/${added.id}/${action}`, {
+      ifMatch: added.revision,
+      body: action === 'complete' ? { probation: false } : {},
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+  }
+  return { s, people, ctx, read, run, fileOnly, errors, patch, person, leave, pend };
 }
 
 let x: Awaited<ReturnType<typeof fixture>>;
@@ -500,4 +511,55 @@ it('AC-IMP-ONB C12 别的租户的工号和源编码不算占用，范围外人�
   });
   const rows = [row(2, { C: 'PLAIN' }), row(3, { C: 'MAPPED' }), row(4, { B: 'srcMapped' }), row(5, { C: 'LEFT' })];
   expect(await x.run(rows, { authorize })).toMatchObject([create, create, create, create]);
+});
+
+let entrants: Record<'WAIT' | 'CANCEL' | 'DONE' | 'AGAIN' | 'QUIT', string>;
+beforeAll(async () => {
+  const { person, leave, pend } = x;
+  entrants = {
+    WAIT: await person('WAIT'),
+    CANCEL: await person('CANCEL'),
+    DONE: await person('DONE'),
+    AGAIN: await person('AGAIN', '2026-09-01'),
+    QUIT: await person('QUIT', '2026-09-01'),
+  };
+  await pend(entrants.WAIT, before);
+  await pend(entrants.CANCEL, before, 'cancel');
+  await pend(entrants.DONE, day, 'complete');
+  // 以前在职、后来离职，现在又待入职或又取消入职。
+  await leave(entrants.AGAIN, '2026-09-10');
+  await pend(entrants.AGAIN, '2026-09-20', undefined, 'rehire');
+  await leave(entrants.QUIT, '2026-09-10');
+  await pend(entrants.QUIT, '2026-09-20', 'cancel', 'rehire');
+});
+
+// DEC-1611：看覆盖下属入职日的那条记录自己的状态，不看此人现在的状态。
+const entrantCases = [
+  ['待入职', 'WAIT', day, [invalid]],
+  ['已取消入职', 'CANCEL', day, [invalid]],
+  ['已办妥入职，与下属同日', 'DONE', day, []],
+  ['现在又待入职，下属入职日在以前的在职期内', 'AGAIN', '2026-09-05', []],
+  ['现在又待入职，下属入职日在待入职期内', 'AGAIN', day, [invalid]],
+  ['重聘后又取消，下属入职日在以前的在职期内', 'QUIT', '2026-09-05', []],
+  ['重聘后又取消，下属入职日在取消的那段内', 'QUIT', day, [invalid]],
+] as const;
+
+it.each(entrantCases)('AC-IMP-ONB C13 上级在库内、不在文件里：%s', async (_, AB, G, expected) => {
+  const [result] = await x.run([row(2, { AB, G })]);
+  expect(result!.errors).toEqual(expected);
+  expect(result!.ids.directManagerId).toBe(expected.length ? undefined : entrants[AB]);
+});
+
+it.each(entrantCases)('AC-IMP-ONB C14 上级在库内、也在文件里：%s', async (_, C, G, expected) => {
+  // 文件里的入职日期故意给出相反结论，证明最终按库内任职重判。
+  const wrong = expected.length ? [] : [invalid];
+  const rows = [row(2, { AB: C, G }), row(3, { C, G: expected.length ? G : today })];
+  expect(await x.fileOnly(rows)).toEqual([wrong, []]);
+  expect(await x.errors(rows)).toEqual([expected, []]);
+});
+
+it('AC-IMP-ONB C15 待入职、已取消入职的人自己被文件命中，仍不算已离职', async () => {
+  const codes = ['WAIT', 'CANCEL', 'DONE', 'AGAIN', 'QUIT'] as const;
+  const rows = codes.map((C, i) => row(i + 2, { C }));
+  expect(await x.run(rows)).toMatchObject(codes.map((code) => overwrite(entrants[code])));
 });
