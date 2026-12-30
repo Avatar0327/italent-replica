@@ -11,7 +11,13 @@ import { camel, type Row } from '../personnel/store.js';
 import { profilePatch } from './exit-import-row.js';
 import type { ImportRowInput } from './exit-import-shape.js';
 import type { ImportReader } from './import-kind.js';
-import { checkManagers, resolveReferences, servingOn, type ResolvedOnboardRow } from './onboard-resolve.js';
+import {
+  checkManagers,
+  managerServingOn,
+  resolveReferences,
+  servingOn,
+  type ResolvedOnboardRow,
+} from './onboard-resolve.js';
 import { rowsOf } from './record-store.js';
 
 /** 新增行的固定标记：预检时键不存在。不是 64 位十六进制，不会与指纹相同。 */
@@ -107,7 +113,7 @@ function hardError(row: ResolvedOnboardRow, target: OnboardTarget | undefined, o
   if (owner && owner !== byCode) return { column: 'E', reason: 'LOGIN_BOUND_OTHER' } as const;
 }
 
-/** DEC-1610：上级行是库内已有的人时，按其库内任职判下属入职日是否在职；无任职、入职更晚、已离职都算不在职。 */
+/** DEC-1610：上级行是库内已有的人时，按其库内任职判下属入职日是否在职；无任职、入职更晚、待入职、已离职都算不在职。 */
 async function managersServing(tx: Tx, tenantId: string, rows: ResolvedOnboardRow[]) {
   const codes = new Map(rows.map((row) => [row.rowNo, row.byCode]));
   const serving = new Map<number, boolean>();
@@ -116,7 +122,7 @@ async function managersServing(tx: Tx, tenantId: string, rows: ResolvedOnboardRo
       const id = data && managerRowNo && codes.get(managerRowNo);
       return id ? [{ n: rowNo, id, day: data.entryDate }] : [];
     });
-    const found = await tx.execute(sql`SELECT i.n,${servingOn(tenantId, sql`i.id`, sql`i.day`)} IS TRUE AS serving
+    const found = await tx.execute(sql`SELECT i.n,${managerServingOn(tenantId, sql`i.id`, sql`i.day`)} AS serving
       FROM jsonb_to_recordset(${JSON.stringify(input)}::jsonb) AS i(n int,id uuid,day date)`);
     for (const { n, serving: yes } of rowsOf<{ n: number; serving: boolean }>(found)) serving.set(n, yes);
   }

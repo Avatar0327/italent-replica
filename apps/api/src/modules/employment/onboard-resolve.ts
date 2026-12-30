@@ -1,5 +1,5 @@
 import { sql, type Tx } from '@italent/db';
-import { MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
+import { EMPLOYEE_STATUS, MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
 import type { SQL } from 'drizzle-orm';
 import { columnName, jobTables } from '../job/metadata.js';
 import {
@@ -186,6 +186,15 @@ export const servingOn = (tenant: string, employee: SQL, date: SQL) => sql`(
   WHERE h.tenant_id=${tenant} AND h.employee_id=${employee} AND h.valid_during @> ${date}
 )`;
 
+/** DEC-1611：能否当上级。在 servingOn 之上再排除待入职（含已取消），看覆盖当日那条记录自己的状态。 */
+export const managerServingOn = (tenant: string, employee: SQL, date: SQL) => sql`EXISTS (
+  SELECT 1 FROM employment_timeline h
+  JOIN employment_records b ON b.tenant_id=h.tenant_id AND b.id=h.record_id
+  CROSS JOIN LATERAL employment_record_status(b.tenant_id,b.id) st
+  WHERE h.tenant_id=${tenant} AND h.employee_id=${employee} AND h.valid_during @> ${date}
+    AND b.kind NOT IN ('leave','retirement') AND st.employee_status<>${EMPLOYEE_STATUS.pendingEntry}
+)`;
+
 // §6.1 的两种命中分开交给 4b；上级的两种命中按员工去重。范围按当日，任职按下属入职日。
 async function employees(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRow[], today: string) {
   const scope = await view(tx, ctx, EMPLOYEE_OBJECT);
@@ -219,7 +228,7 @@ async function employees(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRow[], 
         CROSS JOIN LATERAL (VALUES ('bySource',i.source),('manager',i.manager)) k(field,code)
         JOIN employee_import_mappings m ON m.tenant_id=${tenant} AND m.source_code=k.code
       )
-      SELECT c.*,${servingOn(tenant, sql`c.id`, sql`i.day`)} IS TRUE AS active
+      SELECT c.*,${managerServingOn(tenant, sql`c.id`, sql`i.day`)} AS active
       FROM candidates c JOIN input i USING(n)
       JOIN employment_employees e ON e.tenant_id=${tenant} AND e.id=c.id
       LEFT JOIN employment_timeline t ON t.tenant_id=e.tenant_id AND t.employee_id=e.id
