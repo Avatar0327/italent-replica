@@ -312,12 +312,14 @@ export const GRAPH: Graph = {
     '#plan',
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#assertPartTimesVisible',
   ],
+  'apps/api/src/modules/org-adjustment/baseline.ts#readOrgBaselines': [
+    'apps/api/src/modules/org/read-model.ts#loadOrgSnapshot',
+  ],
   'apps/api/src/modules/org-adjustment/baseline.ts#rebase': [
     'apps/api/src/modules/org-adjustment/items-store.ts#auditItem',
     'apps/api/src/modules/org-adjustment/items-store.ts#bumpRevision',
     'apps/api/src/modules/org-adjustment/items-store.ts#updateItem',
     'apps/api/src/modules/org-adjustment/range.ts#ORG_INACTIVE',
-    'apps/api/src/modules/org/read-model.ts#loadOrgSnapshot',
   ],
   'apps/api/src/modules/org-adjustment/baseline.ts#rebaseAll': [
     '#rebase',
@@ -1945,6 +1947,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/access.ts#asAdjustmentMissing',
     'apps/api/src/modules/org-adjustment/access.ts#authorizeItem',
     'apps/api/src/modules/org-adjustment/access.ts#orgScopeAuthorizer',
+    'apps/api/src/modules/org-adjustment/baseline.ts#readOrgBaselines',
     'apps/api/src/modules/org-adjustment/envelope.ts#trimError',
     'apps/api/src/modules/org-adjustment/hidden-rows.ts#hiddenAmong',
     'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
@@ -1952,14 +1955,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/part-time-rebase.ts#authorizePartTimeRows',
     '#OBJECT',
     '#itemResponse',
+    '#requireSnapshotUpdate',
     '#rowOrgs',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     'apps/api/src/modules/org-adjustment/submission.ts#readWhole',
     'apps/api/src/modules/org-adjustment/submission.ts#rejudgeDetails',
     'apps/api/src/modules/org-adjustment/whole-command.ts#runWholeCommand',
-    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
-    'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#itemResponse': [
     'apps/api/src/modules/org-adjustment/part-time-read.ts#projectPartTime',
@@ -1968,6 +1970,11 @@ export const GRAPH: Graph = {
     '#ordered',
     '#trimItems',
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
+  ],
+  'apps/api/src/modules/org-adjustment/routes.ts#requireSnapshotUpdate': [
+    '#OBJECT',
+    'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
+    'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId':
     [
@@ -2790,6 +2797,9 @@ export const GRAPH: Graph = {
     '#employmentAllowed',
     '#transfersOf',
   ],
+  'apps/api/src/modules/org-adjustment/transfer-rebase.ts#readTransferBaselines': [
+    'apps/api/src/modules/org/read-model.ts#rowsOf',
+  ],
   'apps/api/src/modules/org-adjustment/transfer-rebase.ts#rebaseAllTransfers': [
     'apps/api/src/modules/org-adjustment/service.ts#editable',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#loadTransfers',
@@ -2806,7 +2816,8 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#auditTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#updateTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferPosition',
-    'apps/api/src/modules/org-adjustment/transfer-items.ts#captureBaseline',
+    '#readTransferBaselines',
+    'apps/api/src/modules/org/validation.ts#invalid',
   ],
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#OBJECT': [
     'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_OBJECT_CODE',

@@ -1,22 +1,37 @@
 /**
  * 调动明细的基线刷新（R2-T08 §2.5 / §6.3 路由 8、9，BE-11c-b 第 2 轮 P2-3）：员工现行任职或 revision 在建行后被外部改动，
  * 提交 409 `ORG_ADJUSTMENT_BASELINE_CHANGED` 后，申请人显式刷新（单行或整单）把基线改成当前值再提交。
- * 刷新是“带权的确认”：先按申请人**当前**权限逐行走与保存同一条授权链（新建口径，事务内、锁住申请单之后），
- * 再重取基线；只确认版本，不豁免业务约束（范围仍由整单校验按生效日重判）。每行一条 `org-adjustment.rebase` 审计。
+ * 刷新是“带权的确认”：锁单后预读基线，按申请人当前权限逐行走与保存同一条授权链（新建口径），
+ * 通过后写入预读版本；只确认版本，不豁免业务约束（范围仍由整单校验按生效日重判）。每行一条 `org-adjustment.rebase` 审计。
  */
-import type { Tx } from '@italent/db';
+import { sql, type Tx } from '@italent/db';
 import { AppError } from '../../errors.js';
+import { rowsOf } from '../org/read-model.js';
+import { invalid } from '../org/validation.js';
 import { ROW_NOT_FOUND } from './hidden-rows.js';
 import { bumpRevision } from './items-store.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
 import {
   assertTransferPosition,
-  captureBaseline,
   type TransferGate,
   type TransferResult,
   type TransferWrite,
 } from './transfer-items.js';
 import { auditTransfer, loadTransfers, updateTransfer, type TransferItem } from './transfer-items-store.js';
+
+/** DEC-1592：同一条查询取生效日任职与员工 revision，避免拼接两次提交。无任职时留空，判权后再报错。 */
+async function readTransferBaselines(tx: Tx, tenantId: string, date: string, rows: readonly TransferItem[]) {
+  if (!rows.length) return new Map<string, { recordId: string; revision: number }>();
+  const ids = rows.map((row) => row.employeeId);
+  const bases = rowsOf<{ employeeId: string; recordId: string; revision: number }>(
+    await tx.execute(sql`SELECT e.id AS "employeeId", t.record_id AS "recordId", e.revision
+      FROM employment_employees e
+      JOIN employment_timeline t ON t.tenant_id=e.tenant_id AND t.employee_id=e.id
+      WHERE e.tenant_id=${tenantId} AND e.id=ANY(${`{${ids.join(',')}}`}::uuid[])
+        AND t.valid_during @> ${date}::date`),
+  );
+  return new Map(bases.map((base) => [base.employeeId, base]));
+}
 
 /** 把这些行的基线刷到当前值。只给手写行用：生成行的内容是按生成当时的任职算的，刷基线不会重算（DEC-1040）。 */
 export async function rebaseTransferRows(
@@ -27,12 +42,14 @@ export async function rebaseTransferRows(
   gate: TransferGate,
   mode: 'single' | 'all',
 ): Promise<TransferItem[]> {
+  const bases = await readTransferBaselines(tx, ctx.tenantId, view.effectiveDate, rows);
   await gate.rejudge(tx, view, rows);
   const scope = { adjustmentId: view.id, subjectOrgId: view.approvalSubjectOrgId };
   const refreshed: TransferItem[] = [];
   for (const row of rows) {
     if (mode === 'single') await assertTransferPosition(tx, row, view.effectiveDate);
-    const base = await captureBaseline(tx, ctx.tenantId, row.employeeId, view.effectiveDate);
+    const base = bases.get(row.employeeId);
+    if (!base) throw invalid('employeeId', '员工在生效日没有现行任职');
     const after: TransferItem = { ...row, baseRecordId: base.recordId, baseEmployeeRevision: base.revision };
     await updateTransfer(tx, after);
     await auditTransfer(tx, ctx, 'org-adjustment.rebase', scope, row, after);
