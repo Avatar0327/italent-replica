@@ -6,7 +6,7 @@ import { useApiClient } from '../foundation/Session.js';
 import { queryCommandResult } from '../foundation/forms/command-result.js';
 import { messages } from '../foundation/forms/messages.js';
 import { slotKey } from '../foundation/forms/slot.js';
-import type { Submission } from '../foundation/forms/store.js';
+import type { Latest, Submission } from '../foundation/forms/store.js';
 import { useCommandForm } from '../foundation/forms/useCommandForm.js';
 import { sameValue, type Values } from '../foundation/forms/values.js';
 import { useRemote } from '../org/page-support.js';
@@ -45,13 +45,14 @@ export interface OrgWrite {
 }
 interface PreviewRefresh {
   data: unknown;
-  refresh(items?: OrgItem[], section?: string, latest?: Detail): void;
+  refresh(items?: OrgItem[], section?: string, latest?: Detail, keepTree?: boolean): void;
   loading: boolean;
 }
 
 const cancelRead = new WeakMap<Detail, (reason: string) => void>();
 export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) {
-  const { state, clear } = useCommandForm(slotKey(detailPath(row.id) + '/org-items'), store);
+  const { state: raw, clear } = useCommandForm(slotKey(detailPath(row.id) + '/org-items'), store);
+  const state = reviewState(raw);
   const [current, confirm] = useState(row);
   useLayoutEffect(() => (editor ? clear : undefined), [editor, row.id]);
   useLayoutEffect(() => {
@@ -82,41 +83,63 @@ export function useEditorRow(row: Detail, editor: boolean, refresh: () => void) 
   return { current: instance, orgs, positions, transfers, showTransfers };
 }
 
-// DEC-1594：只为当前生成行冲突记录读回的键。null 表示已确认行消失，重读失败不能撤销这个结论。
-function useRetargetRead(state?: Submission) {
-  const [read, setRead] = useState<{ commandId: string; keys: string[] | null }>();
-  const disclosed = (row: object) => retargetFields.filter((key) => Object.hasOwn(row, key));
-  function begin(current?: Submission) {
-    if (current?.status !== 'conflict' || !isDeactivationTransfer(current.baseline) || !current.command) return;
-    const commandId = current.command.id;
-    setRead((previous) => (previous?.commandId === commandId && previous.keys === null ? previous : undefined));
-    return (item?: OrgItem) => setRead({ commandId, keys: item ? disclosed(item) : null });
-  }
-  // 等待期间表单不展示冲突状态，但字段仍以命令里已确认的基线为准。
-  function keys() {
-    if (state?.status !== 'conflict' || !isDeactivationTransfer(state.baseline)) return;
-    if (read && read.commandId === state.command?.id) return read.keys ?? [];
-    return disclosed(state.baseline);
-  }
-  return { begin, conflictKeys: keys() };
+// DEC-1599：同窗重提时内核沿用 context，清槽再打开则是新对象。仅成功读回才更新披露记录。
+const disclosed = new WeakMap<Values, string[]>();
+const unexecuted = new WeakMap<NonNullable<Submission['command']>, { status: 'not_executed' }>();
+const hiddenDraft = new WeakMap<Values, Values>();
+
+// 重提时不可写的改动不进入新命令。若随后再冲突，内核回填的未改字段不能覆盖这些输入。
+function withDraft(state?: Submission) {
+  const draft = state?.context && hiddenDraft.get(state.context);
+  if (!state || !draft) return state;
+  const editedFields = [...state.editedFields, ...Object.keys(draft)];
+  return { ...state, editedFields, values: { ...state.values, ...draft } };
 }
 
-export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
+function keepHidden(state: Submission, editable: string[]) {
+  if (!state.context) return;
+  const hidden = state.editedFields.filter((key) => !editable.includes(key));
+  if (hidden.length) hiddenDraft.set(state.context, Object.fromEntries(hidden.map((key) => [key, state.values[key]])));
+  else hiddenDraft.delete(state.context);
+}
+
+class VersionChanged extends Error {
+  constructor(readonly latest: Latest) {
+    super(messages.conflict);
+  }
+}
+
+// 未执行后，版本变化须等人工核对。保留内核的未知锁，核对后才交回已查明的结论。
+function reviewState(state?: Submission): Submission | undefined {
+  if (!state?.command || !unexecuted.has(state.command)) return state;
+  const { latest, readError } = state;
+  if (state.status === 'unknown') return { ...state, status: 'conflict', latest: readError ? undefined : latest };
+  if (state.status === 'rejected' && latest && latest.revision !== state.revision)
+    return { ...state, status: 'idle', baseline: latest.values, revision: latest.revision, error: undefined };
+  return state;
+}
+
+function useItemCommand(row: Detail, refresh: () => void, preview: PreviewRefresh) {
   const api = useApiClient();
   const path = detailPath(row.id);
   const url = path + '/org-items';
   const command = useCommandForm(slotKey(url), store);
-  const { begin, conflictKeys } = useRetargetRead(command.state);
+  const current = useMemo(() => withDraft(reviewState(command.state)), [command.state]);
+  const generated = current && isDeactivationTransfer(current.baseline);
+  const conflictKeys =
+    generated && current.context ? (disclosed.get(current.context) ?? Object.keys(current.baseline)) : undefined;
+  const checking = current?.command && unexecuted.has(current.command);
   const reread = () => {
-    const current = command.peek();
-    return command.reread(() => latestOf(api, path, current, preview, row, begin(current)));
+    const active = command.peek();
+    if (active?.command && unexecuted.has(active.command)) return queryResult();
+    return command.reread(() => latestOf(api, path, active, preview, row));
   };
   function done() {
     command.clear();
     refresh();
   }
   async function queryResult() {
-    const result = await command.recoverResult((sent, state) =>
+    const lookup = (sent: NonNullable<Submission['command']>, state: Submission) =>
       queryCommandResult(api, sent.id, async (summary) => {
         const { method, suffix, exact } = route(state.context?.entry, state.context?.section);
         const type = `${method} ${collection}/:id${suffix}`;
@@ -133,13 +156,34 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
         if (latest.id !== row.id || !Number.isSafeInteger(latest.revision) || latest.revision < summary.revision)
           throw new Error(messages.invalidReceipt);
         return latest.id;
-      }),
-    );
+      });
+    const result = await command.recoverResult(async (sent, state) => {
+      const verdict = unexecuted.get(sent) ?? (await lookup(sent, state));
+      if (verdict.status === 'not_executed' && isDeactivationTransfer(state.baseline)) {
+        unexecuted.set(sent, verdict);
+        const latest = await latestOf(api, path, state, preview, row, true);
+        if (latest.revision !== sent.revision) throw new VersionChanged(latest);
+      }
+      return verdict;
+    });
+    const error = result?.readError;
+    if (error instanceof VersionChanged) await command.reread(async () => error.latest);
     if (result?.status === 'done') done();
   }
+  return { api, path, command, current, generated, conflictKeys, checking, reread, done, queryResult };
+}
+
+export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewRefresh, dateVisible: boolean) {
+  const { api, path, command, current, generated, conflictKeys, checking, reread, done, queryResult } = useItemCommand(
+    row,
+    refresh,
+    preview,
+  );
   async function save(write: OrgWrite, values: Values, editableFields: string[]) {
     const { effectiveDate } = row;
     const { entry, itemId } = write;
+    if (generated) keepHidden(current, editableFields);
+    if (checking && current?.status === 'idle') command.clear();
     const result = await command.submit({
       businessId: row.id,
       revision: row.revision,
@@ -147,7 +191,12 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
       values,
       editableFields,
       patchOnly: entry === 'edit',
-      context: { entry, section: write.section ?? 'org', effectiveDate, ...(itemId && { itemId }) },
+      context: (generated && current.context) || {
+        entry,
+        section: write.section ?? 'org',
+        effectiveDate,
+        ...(itemId && { itemId }),
+      },
       send: async (sent) => {
         const { method, suffix } = route(entry, write.section, itemId && encodeURIComponent(itemId));
         const receipt = await api
@@ -168,17 +217,27 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     if (result.error instanceof ApiError && result.error.status === 409) throw undefined;
     throw result.error;
   }
-  const waiting = waitingForConflictRead(command.state, preview);
+  const waiting = waitingForConflictRead(current, preview);
   const view = cancelRead.has(row) ? preview : { ...preview, data: undefined };
-  const state = waiting ? undefined : conflictView(command.state, dateVisible, view);
-  const confirm = () => state && !state.readError && command.confirm();
+  const state = waiting ? undefined : conflictView(current, dateVisible, view);
+  const confirm = () => {
+    if (!state || state.readError) return;
+    const verdict = state.command && unexecuted.get(state.command);
+    if (!verdict) return command.confirm();
+    if (state.latest && command.peek() === command.state) void command.recoverResult(async () => verdict);
+  };
   const clear = () => {
     // DEC-1523：关闭调动编辑窗先作废回查，未知命令仍由内核锁定。
-    if (state?.status === 'unknown' && state.context?.section === 'transfer' && state.context.entry === 'edit')
+    const active = command.peek();
+    if (active?.status === 'unknown' && active.context?.section === 'transfer' && active.context.entry === 'edit')
       cancelRead.get(row)?.(messages.failedRead);
     command.clear();
   };
-  const form = { ...command, reload: reread, queryResult, state, confirm, clear, conflictKeys };
+  // 隐藏不等于撤销输入。提交键仍由当前可见且可编辑的字段决定。
+  const settle = generated ? () => undefined : command.settle;
+  const status = current?.status ?? command.status;
+  const recovery = { status, state, confirm, clear, conflictKeys, settle, checking };
+  const form = { ...command, ...recovery, reload: reread, queryResult };
   return { form, save, readItem: (id: string) => readItem(api, path, id), notice: itemNotice(state) };
 }
 
@@ -219,7 +278,7 @@ async function latestOf(
   current: Submission | undefined,
   preview: PreviewRefresh,
   row: Detail,
-  onConflictItem?: (item?: OrgItem) => void,
+  verify = false,
 ) {
   const context = current?.context;
   const readCommandId = current?.command?.id;
@@ -228,11 +287,21 @@ async function latestOf(
   const cancelled = new Promise<never>((_, reject) => cancelRead.set(row, reject));
   const active = <T>(read: Promise<T>) => Promise.race([read, cancelled]);
   const latest = await active(api.request<Detail>(path));
+  if (
+    verify &&
+    (latest.id !== row.id || !Number.isSafeInteger(latest.revision) || !current || latest.revision < current.revision)
+  )
+    throw new Error(messages.invalidReceipt);
   // 先提交明细加载态，再让命令槽发布可核对的版本。
   const publish = (items?: OrgItem[], item?: OrgItem) =>
     flushSync(() => {
-      onConflictItem?.(item);
-      preview.refresh(items, section, latest);
+      if (context && isDeactivationTransfer(current?.baseline)) {
+        disclosed.set(
+          context,
+          retargetFields.filter((key) => item && Object.hasOwn(item, key)),
+        );
+      }
+      preview.refresh(items, section, latest, verify && latest.revision === current?.revision);
     });
   const item =
     typeof itemId === 'string'

@@ -150,11 +150,11 @@ function useViews(row: Detail) {
     data: requested && !remote.data ? undefined : tree.data,
     loading: remote.loading || tree.loading,
     error: remote.error ?? tree.error,
-    refresh(items?: OrgItem[], section = 'org', latest?: Detail) {
+    refresh(items?: OrgItem[], section = 'org', latest?: Detail, keepTree = false) {
       if (latest?.sections) setSnapshot(latest);
       setEdited(Array.isArray(items) ? { items, section } : undefined);
       remote.refresh();
-      tree.refresh();
+      if (!keepTree) tree.refresh();
     },
   };
   return { snapshot, transfer, people, list, visible, position, switchView, preview, tree, remote };

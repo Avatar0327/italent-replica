@@ -3,7 +3,7 @@ import { Alert, Button, Form, Input, Space, Table, type TableColumnsType } from 
 import { useState } from 'react';
 import { FormOverlay, type FormField } from '../foundation/FormOverlay.js';
 import { CommandStatus } from '../foundation/forms/CommandStatus.js';
-import { changedFields, isBlank } from '../foundation/forms/values.js';
+import { changedFields, isBlank, type Values } from '../foundation/forms/values.js';
 import { ReferenceSelect } from '../job/JobEditor.js';
 import { ReferenceName } from '../job/ReferenceName.js';
 import { pageText } from '../job/messages.js';
@@ -185,6 +185,13 @@ function usePositionFields(
   return { fields, state: state && differences ? { ...state, differences } : state };
 }
 
+function hasChanges(base: Values | undefined, values: Values, editable: string[], keepDraft = false) {
+  if (!base || changedFields(values, base, editable).length) return true;
+  // DEC-1599：未执行后无可提交的改动，阻止 FormOverlay 按成功关窗。
+  if (keepDraft) throw undefined;
+  return false;
+}
+
 export function PositionEditor(props: Props & { remote: RemoteState<Items>; transfer?: TransferOptions }) {
   const { transfer } = props;
   const section = transfer ? 'transfer' : 'position';
@@ -253,7 +260,7 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items>; tran
         onSubmit={async (values) => {
           const body = create?.body ?? ((sent: typeof values) => positionBody(sent, nodes, item ? undefined : kind));
           const editable = fields.filter((f) => f.access.visible && f.access.editable).map((f) => f.name);
-          if (base && !changedFields(values, base, editable).length) return;
+          if (!hasChanges(base, values, editable, form.checking)) return;
           const entry = item ? 'edit' : section;
           await save({ section, entry, itemId: item?.id, baseline: base, body }, values, editable);
         }}
