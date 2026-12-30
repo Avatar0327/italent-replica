@@ -53,6 +53,7 @@ import {
   transferTargetContext,
 } from '../transfer/service.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
+import { judgeGeneratedParts } from './part-time-access.js';
 import { transferMismatchMessage } from './envelope.js';
 import type { ItemWorld } from './item-tree.js';
 import type { AdjustmentView } from './service.js';
@@ -512,6 +513,7 @@ async function authorizePositions(tx: Tx, env: Env, view: AdjustmentView, change
 /** 生成候选用的门禁：不要求组织行以外的按钮，写权按“新建 + 员工字段”口径判（P2-01、P2-10）；其余动作同申请人门禁。 */
 function generatedGate(env: Env): TransferGate {
   return {
+    authorizeParts: partsGate(env),
     save: (tx, view, employeeId, draft, before) => saveRow(tx, env, view, employeeId, draft, before, GENERATED_TOUCHED),
     ...(env.actor === 'current_approver'
       ? { headBatch: (tx: Tx, view: View, ids: readonly string[]) => headBatch(tx, env, view, ids) }
@@ -532,6 +534,11 @@ function generatedGate(env: Env): TransferGate {
   };
 }
 
+const partsGate =
+  (env: Env): TransferGate['authorizeParts'] =>
+  async (tx, view, rows, sources) =>
+    (await judgeGeneratedParts(tx, env.deps, env.base, view, rows, sources)).map((entry) => entry.saved);
+
 export function transferGate(
   deps: TransferAuthorityDeps,
   base: TenantContext,
@@ -542,6 +549,7 @@ export function transferGate(
   const button = actor === 'applicant' ? HEAD_BUTTONS.update : HEAD_BUTTONS.approve;
   const env: Env = { deps, base, actor, button, positionSides, record };
   return {
+    authorizeParts: partsGate(env),
     save: (tx, view, employeeId, draft, before) =>
       saveRow(tx, env, view, employeeId, draft, before, undefined, positionSides),
     remove: (tx, view, row) => removeRow(tx, env, view, row),

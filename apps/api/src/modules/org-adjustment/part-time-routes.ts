@@ -26,6 +26,7 @@ import type { JudgedBasis } from './judged-basis.js';
 import { authorizePartTime } from './part-time-access.js';
 import {
   applyPartTimeItem,
+  generatedPartTime,
   loadPartTimes,
   mergePartTime,
   type PartTimePatch,
@@ -132,6 +133,10 @@ async function partTimeCommand(c: Context<TenantEnv>, deps: TenantRouteDeps, ope
     if (!itemId) return;
     const row = (await loadPartTimes(tx, ctx.tenantId, id)).find((item) => item.id === itemId);
     if (!row) throw missing();
+    if (first && row.generatedByItemId) {
+      if ((await hiddenEnvelopeIds(tx, deps, ctx, id)).has(row.id)) throw missing();
+      throw generatedPartTime();
+    }
     // 旧行的兼职按钮也可能先报 403，首次须先判合并后的直选职位。占键只查原行。
     const after = first && operation === 'patch' ? mergePartTime(row, input as PartTimePatch) : null;
     const positions = await checkPartTimePositions(tx, deps, ctx, view.effectiveDate, { before: row, after });

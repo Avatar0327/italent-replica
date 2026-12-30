@@ -6,6 +6,7 @@ import { sql, type Tx } from '@italent/db';
 import { recordAudit } from '../../audit/record.js';
 import { rowsOf } from '../org/read-model.js';
 import type { JudgedBasis } from './judged-basis.js';
+import type { GeneratedPartTime } from './part-time-access.js';
 import type { PositionChange } from './position-items.js';
 import type { WriteContext } from './service.js';
 import type { TransferItem } from './transfer-items-store.js';
@@ -195,6 +196,8 @@ export interface GeneratedBasis {
   readonly created: readonly TransferItem[];
   /** 停用转移（§8.4）本条命令新建 / 删除的职位停用行，随台账供重放复核职位写权。 */
   readonly positions?: readonly PositionChange[];
+  readonly createdPartTimes?: readonly GeneratedPartTime[];
+  readonly removedPartTimes?: readonly GeneratedPartTime[];
 }
 
 export interface ItemsResult {

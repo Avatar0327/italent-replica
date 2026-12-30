@@ -11,6 +11,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
+import { addDays } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { activeEmployees } from '../employment/org-people.js';
 import { countDepartmentPartTimes } from '../employment/part-time/store.js';
@@ -25,6 +26,14 @@ import { readTransferCatalog } from '../transfer/configuration.js';
 import { BASELINE_CHANGED, type ItemIssue } from './item-check.js';
 import type { ItemWorld } from './item-tree.js';
 import type { GeneratedBasis, OrgItem } from './items-store.js';
+import { assertPartTimeInRange, type GeneratedPartTime } from './part-time-access.js';
+import {
+  assertSingleEnd,
+  newPartTimeItem,
+  partTimeSources,
+  persistPartTime,
+  type PartTimeItem,
+} from './part-time-items.js';
 import { assertNoMovedReference } from './position-moves.js';
 import { loadPositions, persistPosition, type PositionChange, type PositionRow } from './position-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
@@ -196,8 +205,17 @@ interface PlannedPerson extends Person {
 
 interface Population {
   readonly people: readonly Person[];
+  readonly parts: Awaited<ReturnType<typeof partTimeSources>>;
   /** 整支启用中的职位（待停用）。 */
   readonly positions: readonly PositionInfo[];
+}
+
+/** 片 5 前保留生产关口。生成和复核都用这一次求出的生效日子树。 */
+async function checkedSubtree(tx: Tx, { tenantId, view }: ItemWorld, item: OrgItem) {
+  const date = view.effectiveDate;
+  const ids = await orgSubtreeAt(tx, tenantId, [item.targetOrgId!], date);
+  if ([...(await countDepartmentPartTimes(tx, tenantId, ids, date)).values()].some((n) => n > 0)) throw notAvailable();
+  return ids;
 }
 
 /**
@@ -207,18 +225,21 @@ interface Population {
 async function population(
   tx: Tx,
   world: ItemWorld,
-  item: OrgItem,
-  reach: (employeeIds: readonly string[]) => Promise<void>,
+  ids: readonly string[],
+  reach: (employeeIds: readonly string[], parts: Population['parts']) => Promise<void>,
 ): Promise<Population> {
   const { tenantId, view } = world;
   const date = view.effectiveDate;
-  const ids = await orgSubtreeAt(tx, tenantId, [item.targetOrgId!], date);
-  if ([...(await countDepartmentPartTimes(tx, tenantId, ids, date)).values()].some((n) => n > 0)) throw notAvailable();
   const found = rowsOf<{ id: string }>(
     await tx.execute(sql`SELECT c.id FROM (${activeEmployees(tenantId, date)}) c
       WHERE c.department_id = ANY(${uuidArray(ids)}) ORDER BY c.id LIMIT 501`),
   );
-  await reach(found.map((row) => row.id));
+  const parts = await partTimeSources(tx, tenantId, { orgIds: ids }, date);
+  await reach(
+    found.map((row) => row.id),
+    parts,
+  );
+  if ([...parts.values()].some((source) => !source.base)) throw notAvailable();
   assertTransferLimit(found.length);
   const positions = await enabledPositionsIn(tx, tenantId, ids, date);
   if (positions.length > POSITION_LIMIT) throw limitExceeded();
@@ -229,7 +250,7 @@ async function population(
       throw invalid('employeeId', '员工在生效日没有现行任职或所属部门，不能生成调动明细');
     people.push({ employeeId: id, fields: record.fields });
   }
-  return { people, positions };
+  return { people, positions, parts };
 }
 
 /**
@@ -257,12 +278,13 @@ async function placements(tx: Tx, tenantId: string, date: string, orgId: string 
     const positionId = placement?.kind === 'match' ? placement.positionId : null;
     people.push({ ...person, positionId, copy: placement?.kind === 'copy' ? keyOf(placement.source) : null });
   }
+  for (const part of pop.parts.values()) if (part.positionId) await resolve(part.positionId);
   const copies = new Map<string, Source>();
   for (const placement of placed.values()) {
     if (placement.kind === 'copy' && !copies.has(keyOf(placement.source)))
       copies.set(keyOf(placement.source), placement.source);
   }
-  return { people, copies };
+  return { people, copies, placed };
 }
 
 async function transferType(tx: Tx, tenantId: string, date: string) {
@@ -332,7 +354,7 @@ async function dropRows(
   world: ItemWorld,
   gate: TransferGate,
   leadId: string,
-): Promise<{ transfers: TransferItem[]; positions: PositionChange[] }> {
+): Promise<{ transfers: TransferItem[]; positions: PositionChange[]; removedPartTimes: GeneratedPartTime[] }> {
   const scope = { adjustmentId: world.view.id, subjectOrgId: world.view.approvalSubjectOrgId };
   const transfers = world.transfers.filter(
     (row) => row.generatedByItemId === leadId && row.generatedReason === DEACTIVATION_TRANSFER,
@@ -342,12 +364,15 @@ async function dropRows(
     await deleteTransfer(tx, row);
     await auditTransfer(tx, ctx, 'org-adjustment.transfer-item.delete', scope, row, null);
   }
+  const parts = world.partTimes.filter((row) => row.generatedByItemId === leadId);
+  const removedPartTimes = await gate.authorizeParts(tx, world.view, parts);
+  for (const before of parts) await persistPartTime(tx, ctx, world.view, { before, after: null });
   const positions = world.positions
     .filter((row) => row.generatedByItemId === leadId)
     .map((before): PositionChange => ({ before, after: null }));
   await gate.authorizePositions(tx, world.view, positions);
   for (const change of positions) await persistPosition(tx, ctx, world.view, change);
-  return { transfers, positions };
+  return { transfers, positions, removedPartTimes };
 }
 
 const duplicatePosition = () =>
@@ -375,31 +400,78 @@ async function assertPositionRows(
   await assertNoMovedReference(tx, world.tenantId, world.view, referenced, rest);
 }
 
-async function generate(
+/** 先按原职位是否为空判字段写权，此时尚未查询候选职位。 */
+function partTimeSides(parts: Population['parts'], item: OrgItem, date: string) {
+  return [...parts.values()].map((source) => ({
+    employeeId: source.employeeId,
+    operation: 3,
+    partTimeRecordId: source.id,
+    baseDepartmentId: source.departmentId,
+    departmentId: item.transferToOrgId,
+    departmentItemId: item.transferToItemId,
+    positionId: source.positionId,
+    positionItemId: null,
+    endDate: addDays(date, -1),
+  }));
+}
+
+function planPartTimes(
+  world: ItemWorld,
+  item: OrgItem,
+  parts: Population['parts'],
+  placed: ReadonlyMap<string, Placement>,
+  copyRows: ReadonlyMap<string, PositionRow>,
+) {
+  const rows = [...world.partTimes];
+  for (const source of parts.values()) {
+    const placement = source.positionId ? placed.get(source.positionId) : null;
+    const input = {
+      operation: 3 as const,
+      employeeId: source.employeeId,
+      partTimeRecordId: source.id,
+      departmentId: item.transferToOrgId ?? undefined,
+      departmentItemId: item.transferToItemId ?? undefined,
+      positionId: placement?.kind === 'match' ? placement.positionId : null,
+      positionItemId: placement?.kind === 'copy' ? copyRows.get(keyOf(placement.source))!.id : null,
+    };
+    const row = newPartTimeItem(world.tenantId, world.view, rows, input, { ...source.base!, source });
+    row.generatedByItemId = item.id;
+    assertSingleEnd(rows, row);
+    assertPartTimeInRange(world, row, source.departmentId);
+    rows.push(row);
+  }
+  return rows.slice(world.partTimes.length);
+}
+
+export async function generate(
   tx: Tx,
   ctx: WriteContext,
   world: ItemWorld,
   gate: TransferGate,
   item: OrgItem,
-  kept: readonly TransferItem[],
+  ids: readonly string[],
+  formId: string,
 ): Promise<GeneratedBasis> {
   const generated = gate.generated();
   const view = world.view;
-  const type = await transferType(tx, ctx.tenantId, view.effectiveDate);
+  const kept = world.transfers;
   const target = { orgId: item.transferToOrgId, orgItemId: item.transferToItemId };
   const base: TransferContent = {
     ...EMPTY,
     departmentId: target.orgId,
     departmentItemId: target.orgItemId,
     transferTypeCode: TRANSFER_TYPE,
-    formId: type.formId,
+    formId,
   };
   // 授权先判（P2-1）：每名人员连同“转移到”目标按调动同一套目标任职范围判过，才查任何候选职位
-  const pop = await population(tx, world, item, async (ids) => {
-    for (const id of ids) await generated.reach(tx, id, { view, draft: base });
+  let createdPartTimes: GeneratedBasis['createdPartTimes'];
+  const pop = await population(tx, world, ids, async (employees, parts) => {
+    for (const id of employees) await generated.reach(tx, id, { view, draft: base });
+    const sides = partTimeSides(parts, item, view.effectiveDate);
+    createdPartTimes = await gate.authorizeParts(tx, view, sides, parts);
   });
   const positions = pop.positions;
-  const { people, copies } = await placements(tx, ctx.tenantId, view.effectiveDate, target.orgId, pop);
+  const { people, copies, placed } = await placements(tx, ctx.tenantId, view.effectiveDate, target.orgId, pop);
   assertTransferLimit(kept.length + people.length);
   const taken = new Set(kept.map((row) => row.employeeId));
   const clash = people.find((person) => taken.has(person.employeeId));
@@ -411,6 +483,7 @@ async function generate(
   const copyRows = new Map(
     [...copies].map(([key, source], index) => [key, copyPosition(ctx, view, item, source, target, last + index + 1)]),
   );
+  const partTimes = planPartTimes(world, item, pop.parts, placed, copyRows);
   const changes = [
     ...copyRows.values(),
     ...positions.map((info, index) => stopPosition(ctx, view, item, info, last + copies.size + index + 1)),
@@ -443,7 +516,8 @@ async function generate(
     await auditTransfer(tx, ctx, 'org-adjustment.transfer-item.create', scope, null, row);
     created.push(row);
   }
-  return { removed: [], created, positions: changes };
+  for (const after of partTimes) await persistPartTime(tx, ctx, view, { before: null, after });
+  return { removed: [], created, positions: changes, createdPartTimes };
 }
 
 /**
@@ -470,11 +544,18 @@ export async function syncDeactivationRows(
   const dropped = await dropRows(tx, ctx, live, gate, lead.id);
   const removed = [...done.removed, ...dropped.transfers];
   const positions = [...(done.positions ?? []), ...dropped.positions];
-  if (!after || !generatesTransfers(after)) return { ...done, removed, positions };
+  const { removedPartTimes } = dropped;
+  if (!after || !generatesTransfers(after)) return { ...done, removed, positions, removedPartTimes };
   const kept = live.transfers.filter((row) => !dropped.transfers.includes(row));
   const rest = world.positions.filter((row) => row.generatedByItemId !== after.id);
-  const made = await generate(tx, ctx, { ...live, transfers: kept, positions: rest }, gate, after, kept);
+  const partTimes = world.partTimes.filter((row) => row.generatedByItemId !== after.id);
+  const type = await transferType(tx, ctx.tenantId, world.view.effectiveDate);
+  const ids = await checkedSubtree(tx, world, after);
+  const remaining = { ...live, transfers: kept, positions: rest, partTimes };
+  const made = await generate(tx, ctx, remaining, gate, after, ids, type.formId);
   return {
+    removedPartTimes,
+    createdPartTimes: made.createdPartTimes,
     removed,
     created: [...done.created, ...made.created],
     positions: [...positions, ...(made.positions ?? [])],
@@ -496,12 +577,14 @@ export async function placementHolds(
   tx: Tx,
   tenantId: string,
   date: string,
-  row: StoredRow,
+  row: StoredRow | PartTimeItem,
   copies: readonly PositionRow[],
   orgId: string | null = row.departmentId,
 ): Promise<boolean> {
-  const record = await findCurrentRecord(tx, tenantId, row.employeeId, date);
-  const current = record?.fields.positionId ?? null;
+  const current =
+    'partTimeRecordId' in row
+      ? row.basePositionId
+      : (await findCurrentRecord(tx, tenantId, row.employeeId, date))?.fields.positionId;
   if (!current) return !row.positionId && !row.positionItemId;
   let placement: Placement;
   try {
@@ -568,10 +651,11 @@ async function basisHolds(
   item: OrgItem,
   rows: readonly TransferItem[],
   stored: readonly PositionRow[],
+  ids: readonly string[],
 ) {
   const { tenantId } = world;
   const date = world.view.effectiveDate;
-  const pop = await population(tx, world, item, async () => undefined);
+  const pop = await population(tx, world, ids, async () => undefined);
   const people = new Set(rows.map((row) => row.employeeId));
   const disabled = new Set(stored.filter((row) => row.adjustType === 3).map((row) => row.targetPositionId));
   if (
@@ -582,6 +666,19 @@ async function basisHolds(
   )
     return false;
   const copies = stored.filter((row) => row.adjustType === 4);
+  // 审批同批改期，整支、基线与职位均按候选（改后）日期重判；原段截止也必须随之成立。
+  const parts = world.partTimes.filter((row) => row.generatedByItemId === item.id);
+  if (parts.length !== pop.parts.size) return false;
+  for (const row of parts) {
+    const source = pop.parts.get(row.partTimeRecordId!);
+    if (!source || source.employeeId !== row.employeeId || source.base?.revision !== row.baseRecordRevision)
+      return false;
+    if (row.operation !== 3 || row.endDate !== addDays(date, -1)) return false;
+    if (row.departmentId !== item.transferToOrgId || row.departmentItemId !== item.transferToItemId) return false;
+    if (row.basePositionId !== source.positionId || row.baseDepartmentId !== source.departmentId) return false;
+    if (!(await placementHolds(tx, tenantId, date, row, copies))) return false;
+    pop.parts.delete(source.id);
+  }
   for (const info of pop.positions) if (!(await idleHolds(tx, tenantId, date, info, copies, item))) return false;
   for (const copy of copies) if (!(await copyHolds(tx, tenantId, date, copy))) return false;
   for (const row of rows) if (!(await placementHolds(tx, tenantId, date, row, copies))) return false;
@@ -606,6 +703,7 @@ export async function deactivationBasisIssues(tx: Tx, world: ItemWorld, item: Or
       item,
       rows,
       world.positions.filter((row) => row.generatedByItemId === item.id),
+      await checkedSubtree(tx, world, item),
     );
   } catch (error) {
     if (!(error instanceof AppError) || isReason(error, NOT_AVAILABLE)) throw error;
@@ -692,6 +790,7 @@ async function pruneCopies(
   positions: readonly PositionRow[],
 ): Promise<PositionChange[]> {
   const used = new Set(transfers.map((row) => row.positionItemId));
+  for (const row of world.partTimes) if (row.generatedByItemId === leadId) used.add(row.positionItemId);
   const lead = world.items.find((item) => item.id === leadId)!;
   const orphans: PositionChange[] = [];
   for (const row of positions) {

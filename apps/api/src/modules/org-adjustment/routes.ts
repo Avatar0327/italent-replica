@@ -660,13 +660,7 @@ async function itemCommand(
         const receipt = command.whole ? readWhole(stored.body, ctx, id, 'rebase') : undefined;
         if (receipt) await asAdjustmentMissing(() => orgScopeAuthorizer(deps, ctx)(tx, receipt.rebaseOrgIds!));
         const basis = (stored.body as ItemsResult).generated;
-        if (command.generated && (basis?.removed.length || basis?.created.length || basis?.positions?.length)) {
-          const view = await loadAdjustment(tx, ctx.tenantId, id);
-          if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
-          if (basis.removed.length) await command.generated.rejudgeRemoved(tx, view, basis.removed);
-          if (basis.created.length) await command.generated.rejudge(tx, view, basis.created);
-          if (basis.positions?.length) await command.generated.authorizePositions(tx, view, basis.positions);
-        }
+        if (command.generated && basis) await rejudgeGenerated(tx, ctx.tenantId, id, command.generated, basis);
         if (command.whole || command.partTimeId) {
           const { partTime } = stored.body as { partTime?: PartTimeReceipt };
           await authorizePartTimeRows(tx, deps, ctx, { id, saved: partTime }, { itemId: command.partTimeId });
@@ -700,6 +694,23 @@ async function itemCommand(
     },
   });
   return itemResponse(c, deps, ctx, command, result);
+}
+
+async function rejudgeGenerated(
+  tx: Tx,
+  tenantId: string,
+  id: string,
+  gate: TransferGate,
+  basis: NonNullable<ItemsResult['generated']>,
+) {
+  const parts = [...(basis.removedPartTimes ?? []), ...(basis.createdPartTimes ?? [])];
+  if (!basis.removed.length && !basis.created.length && !basis.positions?.length && !parts.length) return;
+  const view = await loadAdjustment(tx, tenantId, id);
+  if (!view) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
+  if (parts.length) await gate.authorizeParts(tx, view, parts);
+  if (basis.removed.length) await gate.rejudgeRemoved(tx, view, basis.removed);
+  if (basis.created.length) await gate.rejudge(tx, view, basis.created);
+  if (basis.positions?.length) await gate.authorizePositions(tx, view, basis.positions);
 }
 
 async function itemResponse(

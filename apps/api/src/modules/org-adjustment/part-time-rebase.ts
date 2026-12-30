@@ -8,8 +8,9 @@ import { partTimeNotFound } from '../employment/part-time/read.js';
 import { ADJUSTMENT_NOT_FOUND, authorizeItem } from './access.js';
 import { assertPartTimesVisible, completeRefs, ROW_NOT_FOUND, type PartTimeRefs } from './hidden-rows.js';
 import type { JudgedBasis } from './judged-basis.js';
-import { authorizePartTime, authorizeSide, completePartTimeSide } from './part-time-access.js';
+import { authorizePartTime, authorizeSide, completePartTimeSide, judgeGeneratedParts } from './part-time-access.js';
 import {
+  generatedPartTime,
   loadPartTimes,
   partTimeOriginals,
   partTimeSources,
@@ -66,6 +67,7 @@ export async function authorizePartTimeRows(
     savedRefs,
   );
   const entries: Entry[] = [];
+  if (itemId && selected[0]?.generatedByItemId) throw generatedPartTime();
   try {
     // DEC-1487：整单先判完各行任职范围，不执行 authorizeSide 返回的字段和按钮检查。
     if (!itemId && scope) {
@@ -90,7 +92,9 @@ export async function authorizePartTimeRows(
       }
       const change = { before: null, after: row };
       const options = { priorDepartment: prior?.sourceOrg, submission };
-      const { basis, source, buttons } = await authorizePartTime(tx, deps, ctx, view, change, options);
+      const { basis, source, buttons } = row.generatedByItemId
+        ? (await judgeGeneratedParts(tx, deps, ctx, view, [{ ...row, sourceOrg: prior?.sourceOrg ?? undefined }]))[0]!
+        : await authorizePartTime(tx, deps, ctx, view, change, options);
       const sourceOrg = source?.departmentId ?? null;
       if (row.operation !== 1 && !sourceOrg) throw partTimeNotFound();
       // 原兼职可并发换部门，按授权读取的版本再判组织范围，重放兼判首次部门。
@@ -136,7 +140,7 @@ function receipt(ctx: TenantContext, { id, saved }: Replay, itemId?: string) {
 }
 
 export async function rebasePartTimes(tx: Tx, ctx: WriteContext, view: AdjustmentView, rows: Entry[], single = false) {
-  const entries = single ? rows : rows.filter(({ row }) => row.operation !== 1);
+  const entries = single ? rows : rows.filter(({ row }) => row.operation !== 1 && !row.generatedByItemId);
   for (const { row, revision, originals } of entries) {
     if (single) {
       const positions = row.positionItemId ? await loadPositions(tx, ctx.tenantId, view.id) : [];
