@@ -14,7 +14,6 @@ import { sql, type Tx } from '@italent/db';
 import { addDays } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import { activeEmployees } from '../employment/org-people.js';
-import { countDepartmentPartTimes } from '../employment/part-time/store.js';
 import { hasPositionIncumbents } from '../employment/personnel-reader.js';
 import { findCurrentRecord } from '../employment/read-model.js';
 import { rowsOf } from '../employment/record-store.js';
@@ -29,6 +28,7 @@ import type { GeneratedBasis, OrgItem } from './items-store.js';
 import { assertPartTimeInRange, type GeneratedPartTime } from './part-time-access.js';
 import {
   assertSingleEnd,
+  blocksDeactivation,
   newPartTimeItem,
   partTimeSources,
   persistPartTime,
@@ -210,12 +210,15 @@ interface Population {
   readonly positions: readonly PositionInfo[];
 }
 
-/** 片 5 前保留生产关口。生成和复核都用这一次求出的生效日子树。 */
+type Subtree = { ids: readonly string[]; parts: Population['parts'] };
+
+/** 同次读取的结果传给生成或复核，避免在关口放行后读到新记录。 */
 async function checkedSubtree(tx: Tx, { tenantId, view }: ItemWorld, item: OrgItem) {
   const date = view.effectiveDate;
   const ids = await orgSubtreeAt(tx, tenantId, [item.targetOrgId!], date);
-  if ([...(await countDepartmentPartTimes(tx, tenantId, ids, date)).values()].some((n) => n > 0)) throw notAvailable();
-  return ids;
+  const parts = await partTimeSources(tx, tenantId, { orgIds: ids }, date);
+  if (blocksDeactivation(parts)) throw notAvailable();
+  return { ids, parts };
 }
 
 /**
@@ -225,7 +228,7 @@ async function checkedSubtree(tx: Tx, { tenantId, view }: ItemWorld, item: OrgIt
 async function population(
   tx: Tx,
   world: ItemWorld,
-  ids: readonly string[],
+  { ids, parts }: Subtree,
   reach: (employeeIds: readonly string[], parts: Population['parts']) => Promise<void>,
 ): Promise<Population> {
   const { tenantId, view } = world;
@@ -234,12 +237,10 @@ async function population(
     await tx.execute(sql`SELECT c.id FROM (${activeEmployees(tenantId, date)}) c
       WHERE c.department_id = ANY(${uuidArray(ids)}) ORDER BY c.id LIMIT 501`),
   );
-  const parts = await partTimeSources(tx, tenantId, { orgIds: ids }, date);
   await reach(
     found.map((row) => row.id),
     parts,
   );
-  if ([...parts.values()].some((source) => !source.base)) throw notAvailable();
   assertTransferLimit(found.length);
   const positions = await enabledPositionsIn(tx, tenantId, ids, date);
   if (positions.length > POSITION_LIMIT) throw limitExceeded();
@@ -359,18 +360,26 @@ async function dropRows(
   const transfers = world.transfers.filter(
     (row) => row.generatedByItemId === leadId && row.generatedReason === DEACTIVATION_TRANSFER,
   );
-  for (const row of transfers) {
-    await gate.generated().remove(tx, world.view, row);
-    await deleteTransfer(tx, row);
-    await auditTransfer(tx, ctx, 'org-adjustment.transfer-item.delete', scope, row, null);
-  }
   const parts = world.partTimes.filter((row) => row.generatedByItemId === leadId);
   const removedPartTimes = await gate.authorizeParts(tx, world.view, parts);
-  for (const before of parts) await persistPartTime(tx, ctx, world.view, { before, after: null });
+  for (const row of transfers) await gate.generated().remove(tx, world.view, row);
   const positions = world.positions
     .filter((row) => row.generatedByItemId === leadId)
     .map((before): PositionChange => ({ before, after: null }));
   await gate.authorizePositions(tx, world.view, positions);
+
+  // DEC-1601①：整组删除授权后再查手写引用，回执不披露引用行。
+  const deleting = new Set(positions.map(({ before }) => before!.id));
+  const referenced = [...world.transfers, ...world.partTimes].some(
+    (row) => !row.generatedByItemId && row.positionItemId && deleting.has(row.positionItemId),
+  );
+  if (referenced) throw new AppError('CONFLICT', '职位明细已被引用', { reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED' });
+
+  for (const row of transfers) {
+    await deleteTransfer(tx, row);
+    await auditTransfer(tx, ctx, 'org-adjustment.transfer-item.delete', scope, row, null);
+  }
+  for (const before of parts) await persistPartTime(tx, ctx, world.view, { before, after: null });
   for (const change of positions) await persistPosition(tx, ctx, world.view, change);
   return { transfers, positions, removedPartTimes };
 }
@@ -449,7 +458,7 @@ export async function generate(
   world: ItemWorld,
   gate: TransferGate,
   item: OrgItem,
-  ids: readonly string[],
+  subtree: Subtree,
   formId: string,
 ): Promise<GeneratedBasis> {
   const generated = gate.generated();
@@ -465,10 +474,11 @@ export async function generate(
   };
   // 授权先判（P2-1）：每名人员连同“转移到”目标按调动同一套目标任职范围判过，才查任何候选职位
   let createdPartTimes: GeneratedBasis['createdPartTimes'];
-  const pop = await population(tx, world, ids, async (employees, parts) => {
+  const pop = await population(tx, world, subtree, async (employees, parts) => {
     for (const id of employees) await generated.reach(tx, id, { view, draft: base });
     const sides = partTimeSides(parts, item, view.effectiveDate);
     createdPartTimes = await gate.authorizeParts(tx, view, sides, parts);
+    if ([...parts.values()].some((source) => !source.base)) throw notAvailable();
   });
   const positions = pop.positions;
   const { people, copies, placed } = await placements(tx, ctx.tenantId, view.effectiveDate, target.orgId, pop);
@@ -522,7 +532,7 @@ export async function generate(
 
 /**
  * 停用行写入 / 删除后同步生成行：`world.items` 须是改后的明细；`done` 是 `syncHeadRows` 已删 / 已建的调动行
- * （它按来源行外键先删过一遍），这里在其基础上再删本停用行的职位行，并按当前选项重新生成。
+ * （不含停用转移），这里统一检查本停用行生成的调动、兼职和职位行，再按当前选项重新生成。
  * 删除时 `after` 为 null，职位行必须在删组织行前删掉（外键）。
  */
 export async function syncDeactivationRows(
@@ -550,9 +560,9 @@ export async function syncDeactivationRows(
   const rest = world.positions.filter((row) => row.generatedByItemId !== after.id);
   const partTimes = world.partTimes.filter((row) => row.generatedByItemId !== after.id);
   const type = await transferType(tx, ctx.tenantId, world.view.effectiveDate);
-  const ids = await checkedSubtree(tx, world, after);
+  const subtree = await checkedSubtree(tx, world, after);
   const remaining = { ...live, transfers: kept, positions: rest, partTimes };
-  const made = await generate(tx, ctx, remaining, gate, after, ids, type.formId);
+  const made = await generate(tx, ctx, remaining, gate, after, subtree, type.formId);
   return {
     removedPartTimes,
     createdPartTimes: made.createdPartTimes,
@@ -651,11 +661,11 @@ async function basisHolds(
   item: OrgItem,
   rows: readonly TransferItem[],
   stored: readonly PositionRow[],
-  ids: readonly string[],
+  subtree: Subtree,
 ) {
   const { tenantId } = world;
   const date = world.view.effectiveDate;
-  const pop = await population(tx, world, ids, async () => undefined);
+  const pop = await population(tx, world, subtree, async () => undefined);
   const people = new Set(rows.map((row) => row.employeeId));
   const disabled = new Set(stored.filter((row) => row.adjustType === 3).map((row) => row.targetPositionId));
   if (
@@ -790,7 +800,7 @@ async function pruneCopies(
   positions: readonly PositionRow[],
 ): Promise<PositionChange[]> {
   const used = new Set(transfers.map((row) => row.positionItemId));
-  for (const row of world.partTimes) if (row.generatedByItemId === leadId) used.add(row.positionItemId);
+  for (const row of world.partTimes) used.add(row.positionItemId);
   const lead = world.items.find((item) => item.id === leadId)!;
   const orphans: PositionChange[] = [];
   for (const row of positions) {

@@ -197,6 +197,11 @@ export async function readPartTimeSource(
   return source;
 }
 
+/** DEC-1601①：片 5 开放前，按本次生成或复核实际取到的整支记录判关口。 */
+export function blocksDeactivation(parts: ReadonlyMap<string, PartTimeSource>) {
+  return parts.size > 0;
+}
+
 export const sourceIds = (rows: readonly PartTimeItem[]) => rows.flatMap((row) => row.partTimeRecordId ?? []);
 
 /** 同批取当前部门和基线，供可见性、改头与整单校验复用。 */

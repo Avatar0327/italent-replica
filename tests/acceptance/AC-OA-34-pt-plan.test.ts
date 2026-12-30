@@ -1,10 +1,11 @@
-/** BE-11e2 片 4，DEC-1597。仅在集成用例替换生产关口的计数，取数、判权、落点、台账都走产品代码。 */
+/** BE-11e2 片 4，DEC-1597。仅在集成用例替换生产关口，取数、判权、落点、台账都走产品代码。 */
 import { randomUUID } from 'node:crypto';
 import { orgAdjustmentPartTimeItems, sql } from '@italent/db';
 import { addDays, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { EMPLOYMENT_OBJECT } from '../../apps/api/src/modules/employment/context.js';
+import * as partTimeItems from '../../apps/api/src/modules/org-adjustment/part-time-items.js';
 import * as store from '../../apps/api/src/modules/employment/part-time/store.js';
 import { orgSubtreeAt } from '../../apps/api/src/modules/org/employment-linkage.js';
 import { generate } from '../../apps/api/src/modules/org-adjustment/deactivation-transfer.js';
@@ -32,7 +33,7 @@ const db = useTestDb();
 const blocked = 'ORG_ADJUSTMENT_TRANSFER_NOT_AVAILABLE';
 const generated = 'ORG_ADJUSTMENT_ITEM_GENERATED';
 const stale = 'ORG_ADJUSTMENT_BASELINE_CHANGED';
-const openPlan = () => vi.spyOn(store, 'countDepartmentPartTimes').mockResolvedValue(new Map());
+const openPlan = () => vi.spyOn(partTimeItems, 'blocksDeactivation').mockReturnValue(false);
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -161,7 +162,8 @@ it('AC-OA-34 直调生成主体不依赖生产关口，原职位在目标部门�
     const row = world.items.find((r) => r.targetOrgId === w.src)!;
     const ids = await orgSubtreeAt(tx, w.tenantId, [w.src], w.date);
     expect((await store.countDepartmentPartTimes(tx, w.tenantId, ids, w.date)).get(w.sub)).toBe(1);
-    await generate(tx, ctx, world, gate, { ...row, transferToOrgId: w.b }, ids, FORM_ID);
+    const parts = await partTimeItems.partTimeSources(tx, w.tenantId, { orgIds: ids }, w.date);
+    await generate(tx, ctx, world, gate, { ...row, transferToOrgId: w.b }, { ids, parts }, FORM_ID);
   });
   expect(await w.parts()).toMatchObject([{ partTimeRecordId: record, positionId: target.id, positionItemId: null }]);
 });

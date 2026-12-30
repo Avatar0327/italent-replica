@@ -17,7 +17,7 @@ import { partTimeNotFound } from '../employment/part-time/read.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { readEmploymentEmployee } from '../employment/record-store.js';
 import type { EmploymentContext } from '../employment/types.js';
-import { authorizeInTransaction } from '../permission/module-access.js';
+import { authorizeInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import { authorizeItem, HEAD_BUTTONS } from './access.js';
 import { itemRef, orgRef, OUT_OF_RANGE, rangeNodes, type ItemWorld } from './item-tree.js';
@@ -72,7 +72,9 @@ export async function judgeGeneratedParts(
   const { id: adjustmentId, effectiveDate, approvalSubjectOrgId: subjectOrgId } = view;
   const ids = rows.map((row) => row.partTimeRecordId!);
   const sources = selected ?? (await partTimeSources(tx, tenantId, ids, effectiveDate));
-  const emp = await employment(tx, { deps, base: ctx, actor: 'applicant' });
+  // DEC-1601①：先只取任职范围，整批可达后才由 rejudgeWrites 判任职新增、更新及字段权。
+  const scope = await resolveModuleScopeInTransaction(deps, ctx, tx, EMPLOYMENT_OBJECT);
+  const emp = { ...ctx, scope, now: deps.clock(), expectedRevision: 0, commandId: '' };
   const entries = [];
   try {
     for (const row of rows) {

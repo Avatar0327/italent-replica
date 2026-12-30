@@ -1691,7 +1691,7 @@ export const DIGESTS: Digests = {
     dropGenerated: 'f8da168b067e',
     dropRows: '29df173f8afa',
     generate: '7ab62e1826e9',
-    syncHeadRows: '74ff9d71dd12',
+    syncHeadRows: '38e55a5bd3b6',
   },
   'apps/api/src/modules/org-adjustment/judged-basis.ts': {
     rejudgeScope: '1abdd318c08f',
