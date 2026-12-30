@@ -86,7 +86,7 @@ export function linkageFields(access: Access, active: boolean, current: Values, 
     };
   });
   // 本来就无权编辑的人不需要解释。
-  const notes = blocked && merged.some((name) => access(name).editable) ? [text.linkageLocked] : [];
+  const notes: string[] = blocked && merged.some((name) => access(name).editable) ? [text.linkageLocked] : [];
   if (withheld.length) notes.push(note);
   const hint: FormField = {
     name: 'linkageHint',
