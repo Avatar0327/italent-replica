@@ -1,7 +1,6 @@
 /** BE-11e2-1d，R2-T08 §6.3、§9.3 路由 22～24。仅由测试应用装配。 */
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { orgAdjustmentPositionItems } from '@italent/db';
 import { addDays } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
@@ -10,6 +9,7 @@ import { ORG_ADJUSTMENT_PART_TIME_POLICIES } from '../../apps/api/src/modules/or
 import { ALL, BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
 import { newOrg } from './AC-OA-items-support.js';
 import { ptCrudWorld } from './AC-OA-pt-crud-support.js';
+import { positionItem } from './AC-OA-pt-position-support.js';
 import { tenantApi, type RequestOptions } from './support/tenant-api.js';
 
 const testDb = useTestDb();
@@ -258,15 +258,8 @@ it('AC-OA-08 R1-2 缺省结束日归一化后，重放仍复核首判字段，�
 it.each(['组织', '职位'])('AC-OA-08 R1-3 重放新增，原%s明细已删除与仍在但隐藏同一 404', async (kind) => {
   const w = await fixture(`pt-r1-ref-${kind === '组织' ? 'org' : 'position'}`);
   const org = kind === '组织';
-  const ref = org
-    ? (await w.item(w.id, newOrg(w.b))).items[0]!.id
-    : await w.inTenant(async (tx) => {
-        const [position] = await tx
-          .insert(orgAdjustmentPositionItems)
-          .values({ tenantId: w.tenant.id, adjustmentId: w.id, seq: 1, adjustType: 1, orgId: w.b, name: '合成职位' })
-          .returning({ id: orgAdjustmentPositionItems.id });
-        return position!.id;
-      });
+  const position = org ? null : await positionItem(w, w.id, { orgId: w.a });
+  const ref = position?.id ?? (await w.item(w.id, newOrg(w.b))).items[0]!.id;
   const target = org ? { departmentItemId: ref } : { departmentId: w.a, positionItemId: ref };
   const body = { operation: 1, employeeId: w.employeeId, ...target };
   const ifMatch = (await w.state()).revision;
@@ -276,13 +269,14 @@ it.each(['组织', '职位'])('AC-OA-08 R1-3 重放新增，原%s明细已删除
   expect(row).toMatchObject({ [org ? 'departmentId' : 'positionId']: { itemRef: ref } });
   const patch = org ? { departmentId: w.a } : { positionItemId: null };
   await success(await w.send('PATCH', row.id, { ifMatch: ifMatch + 1, body: patch }), 200, w.id, ifMatch + 2);
+  await position?.move(w.b);
   w.access.org = only(w.a);
   const hidden = await add();
   await expectError(hidden, 404, 'NOT_FOUND');
   w.access.org = ALL;
   const removed = org
     ? await w.deleteItem(w.id, ref)
-    : await w.call('DELETE', `${BASE}/${w.id}/position-items/${ref}`, { ifMatch: ifMatch + 2 });
+    : await w.call('DELETE', `${BASE}/${w.id}/position-items/${ref}`, { ifMatch: (await w.state()).revision });
   expect(removed.status, await removed.clone().text()).toBe(200);
   w.access.org = only(w.a);
   const before = await w.state();

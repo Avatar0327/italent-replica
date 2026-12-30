@@ -18,6 +18,7 @@ import { OA_CONDITIONS, oaNodes } from './AC-OA-approval-support.js';
 import { ALL, BASE, expectError, only, onlyPeople } from './AC-OA-head-support.js';
 import { newOrg, rename, stop } from './AC-OA-items-support.js';
 import { ptCrudWorld, type PtCrudWorld } from './AC-OA-pt-crud-support.js';
+import { position as formalPosition, seedPositionVersion } from './AC-OA-pt-position-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 
 const testDb = useTestDb();
@@ -65,6 +66,7 @@ async function setup(mode: 'edit' | 'approve' | 'limited' | 'private' = 'edit') 
   await w.inTenant((tx) =>
     tx.execute(sql`INSERT INTO job_position_objects(id,tenant_id) VALUES (${position},${w.tenant.id})`),
   );
+  await seedPositionVersion(w, position, w.a);
   const add = await w.added(id, { employeeId, operation: 1, departmentId: w.b });
   const move = await w.added(id, {
     employeeId,
@@ -249,7 +251,8 @@ it('AC-OA-08 V7 新生效日决定转移和结束的边界，缩范围整次回�
 });
 
 type Reference = 'unrelated' | 'org' | 'position' | 'positionViaOrg' | 'stop';
-async function mixed(extraFields: string[] = [], reference?: Reference) {
+async function mixed(extraFields: string[] = [], reference?: Reference | 'attachBoth') {
+  const attachBoth = reference === 'attachBoth';
   const editableFields = [
     ...extraFields,
     ...columns,
@@ -260,12 +263,12 @@ async function mixed(extraFields: string[] = [], reference?: Reference) {
   ];
   const w = await estWorld(testDb().db, 'pt-five', {}, { nodes: oaNodes([{ editableFields }]) });
   const { id, effectiveDate } = w.view;
-  const org = (await w.item(id, newOrg(w.a))).items[0]!.id;
+  const org = (await w.item(id, newOrg(attachBoth ? w.src : w.a))).items[0]!.id;
   const existing = (await w.item(id, rename(w.b))).items[0]!.id;
   const otherInput = () =>
     reference === 'stop' ? stop(w.sub, { transferTo: { itemId: org }, batchTransfer: true }) : newOrg(w.sub);
-  const other = reference && (await w.item(id, otherInput())).items[0]!.id;
-  const owner = reference === 'positionViaOrg' ? { orgItemId: org } : { orgId: w.src };
+  const other = reference && !attachBoth ? (await w.item(id, otherInput())).items[0]!.id : undefined;
+  const owner = attachBoth || reference === 'positionViaOrg' ? { orgItemId: org } : { orgId: w.src };
   const res = await w.call('POST', `${BASE}/${id}/position-items`, {
     ifMatch: await w.revisionOf(id),
     body: { adjustType: 1, name: '合成职位', postId: w.post.id, ...owner },
@@ -284,6 +287,7 @@ async function mixed(extraFields: string[] = [], reference?: Reference) {
     expectedRevision: await w.revisionOf(id),
     commandId: randomUUID(),
   };
+  const departmentId = reference === 'position' ? w.src : w.a;
   const applied = await w.inTenant((tx) =>
     applyPartTimeItem(tx, { authorize: w.authorize, clock: w.clock }, ctx, {
       id,
@@ -292,7 +296,7 @@ async function mixed(extraFields: string[] = [], reference?: Reference) {
       input: {
         operation: 1,
         employeeId,
-        ...(reference === 'org' ? { departmentItemId: org } : { departmentId: w.a }),
+        ...(reference === 'org' || reference === 'positionViaOrg' ? { departmentItemId: org } : { departmentId }),
         ...((reference === 'position' || reference === 'positionViaOrg') && { positionItemId: position }),
       },
     }),
@@ -305,7 +309,7 @@ async function mixed(extraFields: string[] = [], reference?: Reference) {
 }
 
 it('AC-OA-08 V2 引用本单新增组织与职位，拒绝失效、隐藏和非新增引用', async () => {
-  const { w, org, existing, position, pt, edit, snapshot } = await mixed();
+  const { w, org, existing, position, pt, edit, snapshot } = await mixed([], 'attachBoth');
   const ref = (id: string) => [cell(pt, { itemRef: id })];
   await unreachable(await edit({ [dept]: ref(randomUUID()) }));
   await expectError(await edit({ [dept]: ref(existing) }), 400, 'VALIDATION_FAILED');
@@ -658,8 +662,9 @@ it('DEC-1510 P2-2 兼职新侧引用隐藏职位并同批改挂进范围，与�
 });
 
 it('DEC-1510 P2-5 原兼职过期，同批缩范围和改目标，授权失败优先、授权后报基线', async () => {
-  const { w, move, add, state, send } = await setup();
-  const previous = await send({ [dept]: [cell(move.id, w.b)] });
+  const { w, move, add, state, send, position } = await setup();
+  const other = await formalPosition(w, w.b);
+  const previous = await send({ [dept]: [cell(move.id, w.b)], [pos]: [cell(move.id, other.id)] });
   await status(previous);
   const { revision } = (await previous.json()) as InstanceView;
   await w.inTenant((tx) =>
@@ -667,7 +672,11 @@ it('DEC-1510 P2-5 原兼职过期，同批缩范围和改目标，授权失败�
   );
   const before = await state();
   const edit = () =>
-    send({ adjustmentRange: [w.a], [dept]: [cell(move.id, w.a), cell(add.id, w.a)] }, randomUUID(), revision);
+    send(
+      { adjustmentRange: [w.a], [dept]: [cell(move.id, w.a), cell(add.id, w.a)], [pos]: [cell(move.id, position)] },
+      randomUUID(),
+      revision,
+    );
   w.access.deniedButtons.add(PART_TIME_BUTTONS.direct);
   await status(await edit(), 403);
   w.access.deniedButtons.clear();
@@ -794,10 +803,15 @@ it('DEC-1520 无关职位指向可见的非新增组织行，解析失败不抢�
 });
 
 it('DEC-1520 组织上级和职位所属组织都可改为可见的本单新增行', async () => {
-  const { w, org, position, x, change, edit, snapshot } = await previewBatch('position');
+  const { w, org, position, pt, x, change, edit, snapshot } = await previewBatch('position');
   w.access.org = only(w.a, w.b, w.src, w.sub, w.view.approvalSubjectOrgId);
   const parent = cell(org, { itemRef: x });
-  const fields = { ...change, [parentColumn]: [parent], [positionOrg]: [cell(position, { itemRef: x })] };
+  const fields = {
+    ...change,
+    [parentColumn]: [parent],
+    [positionOrg]: [cell(position, { itemRef: x })],
+    [dept]: [cell(pt, { itemRef: x })],
+  };
   await status(await edit(fields));
   expect((await snapshot()).values).toMatchObject({ ...fields, [parentColumn]: expect.arrayContaining([parent]) });
 });

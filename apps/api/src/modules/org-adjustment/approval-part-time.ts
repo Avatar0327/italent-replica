@@ -1,10 +1,12 @@
 /** R2-T08 §4.4、§6.3：审批中编辑兼职，新旧两侧先整批判可达，再逐行判写权。 */
 import { isDeepStrictEqual } from 'node:util';
-import { and, eq, inArray, jobPositionObjects, type Tx } from '@italent/db';
+import type { Tx } from '@italent/db';
 import { z } from 'zod';
 import { addDays, ORG_ADJUSTMENT_OBJECT_CODE as OBJECT } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
+import type { EmploymentContext } from '../employment/types.js';
+import type { TransferAuthorityDeps } from './transfer-access.js';
 import { partTimeNotFound } from '../employment/part-time/read.js';
 import { requirePartTimeRecordScope } from '../employment/part-time/validation.js';
 import { invalid } from '../org/validation.js';
@@ -24,6 +26,7 @@ import {
   type PartTimeItem,
   type PartTimePatch,
 } from './part-time-items.js';
+import { checkPartTimePositions, type PositionScopes } from './part-time-positions.js';
 import { anchorOrg } from './position-items.js';
 import { orgSectionDisclosed } from './disclosure.js';
 import { getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
@@ -33,6 +36,7 @@ export const PART_TIME_PREFIX = 'partTimeItems.';
 const itemRef = z.strictObject({ itemRef: z.string() });
 type Patches = Map<string, PartTimePatch>;
 export interface EditRefs {
+  previewPositions: PositionScopes;
   beforeRefs: PartTimeRefs;
   afterRefs: PartTimeRefs;
   previewRefs: PartTimeRefs | null;
@@ -40,6 +44,7 @@ export interface EditRefs {
 
 export interface PartTimeEdit extends EditRefs {
   section: 'partTime';
+  positions: PositionScopes;
   before: PartTimeItem;
   after: PartTimeItem;
   basis: JudgedBasis;
@@ -48,6 +53,7 @@ export interface PartTimeEdit extends EditRefs {
   effectiveDate: string;
   approvalSubjectOrgId: string;
   priorSubject: string;
+  priorEffectiveDate?: string;
   beforeParent: string | null;
   afterParent: string | null;
 }
@@ -136,6 +142,9 @@ async function plan(tx: Tx, ctx: ApprovalContext, world: ItemWorld, patches: Pat
   if (saved) {
     if (saved.some((r) => r.effectiveDate !== effectiveDate || r.approvalSubjectOrgId !== approvalSubjectOrgId))
       throw partTimeNotFound();
+    const priorDate = saved[0]!.priorEffectiveDate;
+    if (!z.iso.date().optional().safeParse(priorDate).success || saved.some((r) => r.priorEffectiveDate !== priorDate))
+      throw partTimeNotFound();
     await authorizeItem(tx, deps, ctx, { subjectOrgId: saved[0]!.priorSubject, orgIds: [] });
     if (saved.some((r) => r.beforeParent || r.afterParent)) {
       const fields = await getModuleViewableFieldsInTransaction(deps, ctx, OBJECT, tx);
@@ -143,18 +152,6 @@ async function plan(tx: Tx, ctx: ApprovalContext, world: ItemWorld, patches: Pat
     }
   }
   return { changes, deps, effectiveDate, approvalSubjectOrgId };
-}
-
-/** 直接引用也在写入前整批判存在，不能由外键报错或区分陌生部门与不可见部门。 */
-async function assertTargets(tx: Tx, world: ItemWorld, targets: PartTimeItem[]) {
-  if (targets.some((row) => row.departmentId && !world.orgs.has(row.departmentId))) throw partTimeNotFound();
-  const ids = new Set(targets.flatMap((row) => row.positionId ?? []));
-  if (!ids.size) return;
-  const positions = await tx
-    .select({ id: jobPositionObjects.id })
-    .from(jobPositionObjects)
-    .where(and(eq(jobPositionObjects.tenantId, world.tenantId), inArray(jobPositionObjects.id, [...ids])));
-  if (positions.length !== ids.size) throw partTimeNotFound();
 }
 
 // 预检只解析这一侧兼职引用的职位，避免无关职位的无效锚点中断整批判权。
@@ -165,6 +162,29 @@ function forPreview(world: ItemWorld, rows: PartTimeItem[], preview: boolean) {
 }
 
 type Stage = { preview: boolean; captured: Map<string, EditRefs> } | { saved: readonly PartTimeEdit[] };
+
+/** DEC-1510③ 同批改期按改前、改后顺序留存。即使职位相同，两天的部门也可能不同。 */
+async function checkEditPositions(
+  tx: Tx,
+  deps: TransferAuthorityDeps,
+  emp: EmploymentContext,
+  beforeDate: string,
+  effectiveDate: string,
+  change: Pick<PartTimeEdit, 'before' | 'after'>,
+  anchors?: PositionScopes,
+): Promise<PositionScopes> {
+  const { before, after } = change;
+  if (!before.positionId || beforeDate === effectiveDate)
+    return checkPartTimePositions(tx, deps, emp, effectiveDate, change, anchors);
+
+  if (anchors !== undefined && !Array.isArray(anchors)) throw partTimeNotFound();
+  const oldSide = { before, after: null };
+  const original = await checkPartTimePositions(tx, deps, emp, beforeDate, oldSide, anchors?.slice(0, 1));
+  // 改后仍是原职位时只复核范围。换成新职位时才校验有效性，不再按改后日期查旧职位。
+  const candidate = { before: after.positionId === before.positionId ? before : null, after };
+  const current = await checkPartTimePositions(tx, deps, emp, effectiveDate, candidate, anchors?.slice(1));
+  return [...original, ...current];
+}
 
 async function visibleEdits(
   tx: Tx,
@@ -218,18 +238,30 @@ async function visibleEdits(
     forPreview(world, targets, preview),
     saved?.map((r) => r.afterRefs),
   );
+  if (!saved && targets.some((row) => row.departmentId && !world.orgs.has(row.departmentId))) throw partTimeNotFound();
+  if (!scope) throw partTimeNotFound();
+  const positions = new Map<string, PositionScopes>();
+  const emp = { ...ctx, scope };
+  const beforeDate = saved ? (saved[0]!.priorEffectiveDate ?? effectiveDate) : beforeWorld.view.effectiveDate;
+  for (const change of changes) {
+    const { before, prior } = change;
+    const checkPositions = (anchors?: PositionScopes) =>
+      checkEditPositions(tx, deps, emp, beforeDate, effectiveDate, change, anchors);
+    // 预检和正式判权之间职位可能换部门。重放要用现权复核两次实际依据。
+    if (prior) await checkPositions(prior.previewPositions ?? []);
+    positions.set(before.id, await checkPositions(prior ? (prior.positions ?? []) : undefined));
+  }
   if (preview) {
     for (const { id } of rows) {
       stage.captured.set(id, {
+        previewPositions: positions.get(id)!,
         beforeRefs: beforeRefs.get(id)!,
         afterRefs: afterRefs.get(id)!,
         previewRefs: original?.get(id) ?? null,
       });
     }
   }
-  if (!saved) await assertTargets(tx, world, targets);
-  if (!scope) throw partTimeNotFound();
-  return { deps, changes, rows, view, scope, beforeRefs, afterRefs };
+  return { deps, changes, rows, view, scope, beforeRefs, afterRefs, positions };
 }
 
 export async function judgePartTimeEdits(
@@ -239,7 +271,7 @@ export async function judgePartTimeEdits(
   world: ItemWorld,
   patches: Patches,
   stage: Stage,
-) {
+): Promise<PartTimeEdit[]> {
   const edits: PartTimeEdit[] = [];
   if (!patches.size) return edits;
   try {
@@ -275,6 +307,8 @@ export async function judgePartTimeEdits(
       if (source) sources.set(source.id, source);
       edits.push({
         section: 'partTime',
+        previewPositions: checked.previewPositions,
+        positions: visible.positions.get(before.id)!,
         beforeRefs: includePreview(beforeRefs.get(before.id)!, checked.beforeRefs),
         afterRefs: includePreview(afterRefs.get(before.id)!, checked.afterRefs),
         previewRefs: checked.previewRefs,
@@ -286,6 +320,7 @@ export async function judgePartTimeEdits(
         effectiveDate,
         approvalSubjectOrgId,
         priorSubject: beforeWorld.view.approvalSubjectOrgId,
+        ...(beforeWorld.view.effectiveDate !== effectiveDate && { priorEffectiveDate: beforeWorld.view.effectiveDate }),
         beforeParent: await parentOf(tx, beforeWorld, before),
         afterParent: await parentOf(tx, world, after),
       });
