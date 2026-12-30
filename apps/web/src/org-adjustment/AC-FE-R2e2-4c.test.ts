@@ -3150,3 +3150,49 @@ it('R4 对照 裁剪后关窗，换行再开原行只认当前行，不串用命
   expect(writes).toEqual([generatedPatch({ directManagerId: b })]);
   checkGeneratedPage();
 });
+
+it('R4 P2-4 第二次保存冲突，等待读回仍隐藏经理，恢复后按原草稿重提', async () => {
+  const { source, write } = await unknownDraft();
+  await originalWithoutManagers();
+  await click('查询结果', modal());
+  assertClipped(false, '未执行后仍被收权');
+  const release = defer((url) => url === list);
+  status = 412;
+  await click('保存');
+  expect(source.codes).toEqual([409]);
+  expect.soft(writes).toEqual([write, generatedPatch(moved)]);
+  assertClipped(false, '第二次保存冲突等待中');
+  source.items(ordinary);
+  pending = undefined;
+  await release({});
+  await click(confirmEdit, modal());
+  expect.soft(selected('直属经理')).toBe('合成员工乙');
+  status = 200;
+  await click('保存');
+  expect(writes).toEqual([write, generatedPatch(moved), generatedPatch(changedBoth, 2)]);
+  checkGeneratedPage();
+});
+
+it('R4 P2-4 未执行重读在途关窗，列表重读成功后迟到的旧响应不能覆盖', async () => {
+  const { source, write } = await unknownDraft();
+  await originalWithoutManagers();
+  const release = defer((url) => url === list);
+  const delayed = pending;
+  pending = (url) => notExecuted(url) ?? delayed?.(url);
+  await click('查询结果', modal());
+  expect.soft(rowReads()).toBe(3);
+  await click('取消', modal());
+  pending = undefined;
+  source.items({ ...ordinary, departmentName: '本次部门' });
+  await click(reloadLabel);
+  expect(row('generated').textContent).toContain('本次部门');
+  source.items({ ...ordinary, departmentName: '迟到部门' });
+  await release({});
+  expect(document.body.textContent).not.toContain('迟到部门');
+  expect(row('generated').textContent).toContain('本次部门');
+  await editGenerated();
+  expect(visibleTargets()).toEqual(targetLabels);
+  expect(selected('直属经理')).toBe('合成经理');
+  expect(writes).toEqual([write]);
+  checkGeneratedPage();
+});
