@@ -4,6 +4,7 @@ import { orgAdjustmentPartTimeItems, sql } from '@italent/db';
 import { addDays, PART_TIME_BUTTONS } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
+import { EMPLOYMENT_OBJECT } from '../../apps/api/src/modules/employment/context.js';
 import * as store from '../../apps/api/src/modules/employment/part-time/store.js';
 import { orgSubtreeAt } from '../../apps/api/src/modules/org/employment-linkage.js';
 import { generate } from '../../apps/api/src/modules/org-adjustment/deactivation-transfer.js';
@@ -79,10 +80,10 @@ async function fixture(label: string) {
 }
 
 type World = Awaited<ReturnType<typeof fixture>>;
-const orgScope = (...orgIds: string[]) => ({
+const orgScope = (personIds: string[], ...orgIds: string[]) => ({
   ...EMPTY_SCOPE,
   hasDataPermission: true,
-  terms: [{ dimension: 'organization' as const, orgIds, personIds: [] }],
+  terms: [{ dimension: 'organization' as const, orgIds, personIds }],
 });
 const lead = async (w: DeactivationWorld) => (await w.rows(w.view.id)).find((r) => r.target_org_id === w.src)!.id;
 
@@ -177,7 +178,7 @@ it('AC-OA-34 生效日后才开始整单拒绝，无明细披露', async () => {
   expect(await w.planState()).toEqual(before);
 });
 
-it('AC-OA-34 员工、原部门或目标部门越权同不存在，字段写权先于同名歧义', async () => {
+it.each(['员工', '原部门', '目标部门'] as const)('AC-OA-34 %s越权同不存在，字段写权先于同名歧义', async (denied) => {
   const w = await fixture('plan-scope');
   await allowDuplicateNames(w);
   const p = await w.position(w.sub, '同名');
@@ -191,11 +192,15 @@ it('AC-OA-34 员工、原部门或目标部门越权同不存在，字段写权�
   const bytes = await missing.text();
   const before = await w.planState();
   openPlan();
-  for (const scope of [orgScope(w.b, w.src, w.sub), orgScope(w.a, w.b, w.src), orgScope(w.a, w.src, w.sub)]) {
-    w.access.employment = scope;
-    const res = await w.addStop();
-    expect([res.status, await res.text()]).toEqual([404, bytes]);
-  }
+  const both = [w.employeeId, other];
+  const scopes = {
+    员工: orgScope([other], w.a, w.b, w.src, w.sub),
+    原部门: orgScope(both, w.a, w.b, w.src),
+    目标部门: orgScope(both, w.a, w.src, w.sub),
+  };
+  w.access.employment = scopes[denied];
+  const res = await w.addStop();
+  expect([res.status, await res.text()]).toEqual([404, bytes]);
   w.access.employment = ALL;
   for (const field of ['partTimeItems.employeeId', 'endDate', 'positionId']) {
     w.access.deniedFields.add(field);
@@ -503,4 +508,168 @@ it('AC-OA-34 生产关口保留，整支含兼职时新建、修改、提交均 
   await saved.record();
   await expectError(await saved.submit(saved.id), 409, 'CONFLICT', blocked);
   expect(await saved.parts()).toEqual([]);
+});
+
+// DEC-1601① 生产关口只以生成所用的记录集合为准。
+it('AC-OA-34 P2-1 计数为零但整支有当日兼职，生产关口仍拒绝且不落行', async () => {
+  const w = await fixture('gate-snapshot');
+  await w.record({ startDate: w.date });
+  const before = await snapshot(w);
+  vi.spyOn(store, 'countDepartmentPartTimes').mockResolvedValue(new Map());
+  const res = await w.addStop();
+  await expectError(res, 409, 'CONFLICT', blocked);
+  expect((await bodyOf(res)).error?.message).toBe('整支含编制或兼职记录的停用转移暂不开放');
+  expect(await snapshot(w)).toEqual(before);
+});
+
+it('AC-OA-34 P2-1 生产路径遇未来兼职先于任职授权拒绝，提交仍走关口', async () => {
+  const w = await fixture('gate-future');
+  await w.record({ startDate: addDays(w.date, 1) });
+  w.access.employment = EMPTY_SCOPE;
+  await expectError(await w.addStop(), 409, 'CONFLICT', blocked);
+  const saved = await fixture('gate-submit');
+  await ok(await saved.addStop(), 201);
+  await saved.record({ startDate: addDays(saved.date, 1) });
+  await expectError(await saved.submit(saved.id), 409, 'CONFLICT', blocked);
+});
+
+async function snapshot(w: World) {
+  return {
+    ...(await w.planState()),
+    head: await w.stored(w.id),
+    orgs: await w.rows(w.id),
+    positions: await w.positionRows(),
+    transfers: await w.transfers(),
+  };
+}
+
+it.each(['新建', '改目标', '删除'])('AC-OA-34 P2-2 %s，逐条可达性先于任职新增权', async (action) => {
+  const w = await fixture('plan-access');
+  const first = await w.record();
+  const other = await w.hireIn(w.b);
+  const second = await w.record({ departmentId: w.src }, other);
+  openPlan();
+  if (action !== '新建') await ok(await w.addStop(), 201);
+  const attempt = async () => {
+    if (action === '新建') return w.addStop();
+    const owner = await lead(w);
+    if (action === '删除') return w.deleteItem(w.id, owner);
+    return w.patchItem(w.id, owner, { transferTo: { orgId: w.a } });
+  };
+  const before = await snapshot(w);
+  const missing = await w.part('DELETE', randomUUID());
+  await expectError(missing, 404, 'NOT_FOUND');
+  const bytes = await missing.text();
+  w.access.deniedOps = new Set([`object.create@${EMPLOYMENT_OBJECT}`]);
+  await expectError(await attempt(), 403, 'FORBIDDEN');
+  // 源记录按 id 排序，先让第一条可达、第二条不可达，再撤掉所有员工。
+  for (const people of [[first < second ? w.employeeId : other], []]) {
+    w.access.employment = orgScope(people, w.a, w.b, w.src, w.sub);
+    const hidden = await attempt();
+    expect([hidden.status, await hidden.text()]).toEqual([404, bytes]);
+  }
+  expect(await snapshot(w)).toEqual(before);
+});
+
+it.each(['PATCH', 'DELETE', '刷新'])('AC-OA-34 P2-4 占键 %s，隐藏的生成行同陌生行', async (method) => {
+  const { w, row } = await seeded();
+  const key = randomUUID();
+  const ifMatch = await w.revisionOf(w.id);
+  await ok(await w.call('POST', `${BASE}/${w.id}/org-items`, { idempotencyKey: key, ifMatch, body: newOrg(w.b) }), 201);
+  const api = tenantApi(w.db, {
+    clock: w.clock,
+    authorize: w.authorize,
+    routePolicies: [ORG_ADJUSTMENT_PART_TIME_POLICIES],
+    tenantRoutes: [registerPartTimeRoutes],
+  });
+  const options = { idempotencyKey: key, ifMatch: await w.revisionOf(w.id) };
+  const send = (id: string) =>
+    method === '刷新'
+      ? w.call('POST', `${BASE}/${w.id}/items/partTime/${id}/rebase`, { ...options, body: {} })
+      : api.request(method, `${BASE}/${w.id}/part-time-items/${id}`, {
+          ...options,
+          tenant: w.tenantId,
+          user: w.hr.id,
+          body: method === 'PATCH' ? { departmentId: w.a } : undefined,
+        });
+  const before = await snapshot(w);
+  await expectError(await send(row.id), 409, 'IDEMPOTENCY_CONFLICT');
+  w.access.org = only(w.a, w.b, w.src);
+  w.access.employment = ALL;
+  const missing = await send(randomUUID());
+  const actual = await send(row.id);
+  if (method !== '刷新') await expectError(missing, 404, 'NOT_FOUND');
+  expect([actual.status, await actual.text()]).toEqual([missing.status, await missing.text()]);
+  expect(await snapshot(w)).toEqual(before);
+});
+
+async function referenced(kind: string) {
+  const w = await fixture('plan-referenced');
+  const source = await w.position(w.src, '手写引用');
+  const incumbent = await w.hireIn(w.src, source.id);
+  await ok(await w.addStop(), 201);
+  const copy = (await w.positionRows()).find((row) => row.adjust_type === 4)!.id;
+  const employeeId = w.employeeId;
+  if (kind === '兼职') {
+    await ok(await w.part('POST', '', { operation: 1, employeeId, departmentId: w.b, positionItemId: copy }), 201);
+  } else {
+    const body = w.transferBody(employeeId, { orgId: w.b }, { positionItemId: copy });
+    await ok(await w.addTransfer(w.id, body), 201);
+  }
+  const row = (await w.transfers()).find((item) => item.employee_id === incumbent)!;
+  expect(row.position_item_id).toBe(copy);
+  return { w, copy, row };
+}
+
+for (const kind of ['兼职', '调动']) {
+  it.each(['改目标', '取消', '删除'])(`AC-OA-34 P2-6 手写${kind}引用复制职位时%s，解引用后成功`, async (action) => {
+    const { w, copy } = await referenced(kind);
+    const owner = await lead(w);
+    const attempt = () => {
+      if (action === '删除') return w.deleteItem(w.id, owner);
+      const target = action === '取消' ? { transferTo: null, batchTransfer: false } : { transferTo: { orgId: w.a } };
+      return w.patchItem(w.id, owner, target);
+    };
+    const before = await snapshot(w);
+    const res = await attempt();
+    await expectError(res, 409, 'CONFLICT', 'ORG_ADJUSTMENT_ITEM_REFERENCED');
+    expect((await bodyOf(res)).error).toEqual({
+      code: 'CONFLICT',
+      message: '职位明细已被引用',
+      details: { reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED' },
+    });
+    expect(await snapshot(w)).toEqual(before);
+    if (kind === '兼职') {
+      await ok(await w.part('DELETE', before.rows[0]!.id));
+    } else {
+      const manual = before.transfers.find((item) => !item.generated_by_item_id)!;
+      await ok(await w.deleteTransfer(w.id, manual.id));
+    }
+    await ok(await attempt());
+    expect((await w.positionRows()).some((p) => p.id === copy)).toBe(false);
+  });
+}
+
+it('AC-OA-34 P2-6 分批改目标保留手写兼职仍在使用的复制职位', async () => {
+  const { w, copy, row } = await referenced('兼职');
+  const before = await w.parts();
+  await ok(await w.patchTransfer(w.id, row.id, { department: { orgId: w.a } }));
+  expect((await w.transfers())[0]).toMatchObject({ department_id: w.a, id: row.id });
+  expect((await w.positionRows()).find((p) => p.id === copy)).toMatchObject({ org_id: w.b });
+  expect(await w.parts()).toEqual(before);
+});
+
+it('AC-OA-34 P2-7 生成后新增未来兼职，替换关口后按依据已变拒绝提交', async () => {
+  const w = await fixture('plan-added-future');
+  await w.record();
+  openPlan();
+  await ok(await w.addStop(), 201);
+  expect((await w.checked(w.id)).errors).toEqual([]);
+  await w.record({ startDate: addDays(w.date, 1) });
+  const before = await snapshot(w);
+  await expectError(await w.submit(w.id), 409, 'CONFLICT', stale);
+  expect((await w.checked(w.id)).errors).toContainEqual(
+    expect.objectContaining({ reason: stale, message: expect.stringContaining('重新生成') }),
+  );
+  expect(await snapshot(w)).toEqual(before);
 });
