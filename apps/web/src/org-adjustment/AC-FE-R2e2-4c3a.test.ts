@@ -585,6 +585,24 @@ it('L5 重读时职责转交收权，试岗不再发送，其他改动照发', a
   await click('保存');
   expect(writes[1]).toEqual(patch({ directManagerId: b }, 2));
 });
+it('L5 收权后再次重读恢复，旧试岗草稿不复活，重填后带回恢复的职责转交', async () => {
+  const { dutyTransfer: _duty, ...clippedRow } = theirs;
+  await conflict(base, clippedRow);
+  await click(confirm, modal());
+  expect(locked('设置试岗')).toBe(true);
+  await pick('直属经理', '合成员工乙');
+  next = [theirs];
+  await click('保存');
+  expect(writes[1]).toEqual(patch({ directManagerId: b }, 2));
+  await click(confirm, modal());
+  expect(modal().textContent).not.toContain(hint);
+  expect(draft()).toEqual(['', '']);
+  await type('Months', '7');
+  status = 200;
+  await click('保存');
+  const sent = { dutyTransfer: otherDuty, onTrial: { months: 7 }, adjustSalary: true, contract };
+  expect(writes[2]).toEqual(patch({ directManagerId: b, linkage: sent }, 3));
+});
 
 it('L6 主动清空试岗、取消调薪和带编，核对区显示为空或否，不显示无权', async () => {
   await edit();
