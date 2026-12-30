@@ -4,7 +4,7 @@ import type { FormField } from '../foundation/FormOverlay.js';
 import { useFormLock } from '../foundation/forms/FormLock.js';
 import { messages } from '../foundation/forms/messages.js';
 import type { Submission } from '../foundation/forms/store.js';
-import type { Values } from '../foundation/forms/values.js';
+import { changedFields, type Values } from '../foundation/forms/values.js';
 import { ReferenceSelect } from '../job/JobEditor.js';
 import { pageText } from '../job/messages.js';
 import { referencePath, type JobRow } from '../job/page-model.js';
@@ -255,6 +255,21 @@ function restricted(options: TransferOptions, keys: readonly string[]): Transfer
   };
 }
 
+// DEC-1603：上笔请求可能没带当时被裁剪的草稿。按确认后的提交基线核对所有可写草稿。
+function generatedDifferences(config: TransferOptions, state: Submission, latest: Values) {
+  const drafts = retargetFields.filter((field) => {
+    const access = config.access(field);
+    return access.visible && access.editable && state.editedFields.includes(field);
+  });
+  const changes = (state.differences ?? []).filter(
+    ({ field }) => !retargetFields.includes(field) || (config.access(field).visible && !drafts.includes(field)),
+  );
+  for (const field of changedFields(state.values, latest, drafts)) {
+    changes.push({ field, before: state.baseline[field], latest: latest[field], mine: state.values[field] });
+  }
+  return changes;
+}
+
 // 只投影只读值和核对区；名称按原始引用单查，不依赖搜索中的候选。
 function useTransferView(source: Sources, config?: TransferOptions, base?: Values, state?: Submission) {
   const { date, nodes, jobs, catalog } = source;
@@ -262,9 +277,11 @@ function useTransferView(source: Sources, config?: TransferOptions, base?: Value
   const latestDate = base && date && typeof current?.effectiveDate === 'string' ? current.effectiveDate : date;
   const changedDate = config && base && latestDate && latestDate !== date;
   const latestCatalog = useRemote<TransferCatalog>(changedDate ? catalogPath + latestDate : null);
-  const changes = config && base && state?.status === 'conflict' ? state.differences?.slice() : undefined;
-  // DEC-1529：内核把空值视作相同，重读裁掉原本为空的字段也须提示。
-  if (changes && base && state?.latest) {
+  let changes = config && base && state?.status === 'conflict' ? state.differences?.slice() : undefined;
+  if (changes && config && state?.latest && isDeactivationTransfer(base)) {
+    changes = generatedDifferences(config, state, state.latest.values);
+  } else if (changes && base && state?.latest) {
+    // DEC-1529：内核把空值视作相同，重读裁掉原本为空的字段也须提示。
     for (const field of state.editableFields) {
       if (field in base && !(field in state.latest.values) && !changes.some((d) => d.field === field))
         changes.push({ field, before: base[field], latest: undefined, mine: state.values[field] });
