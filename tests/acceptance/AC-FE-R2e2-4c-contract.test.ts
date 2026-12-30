@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { Window } from 'happy-dom';
 import { afterAll, expect, it, vi } from 'vitest';
@@ -181,4 +182,121 @@ it('A7 前端新增体经真实调动接口提交、读回与删除，拒绝重�
   ]);
   await send('DELETE', {}, 200, first.itemId);
   expect((await w.transferRows(id)).map((row) => row.employee_id)).not.toContain(first.employeeId);
+});
+
+it.each([true, false])('S4 停用生成行分批转移=%s，换部门由服务端重算职位或拒绝且原行不变', async (batchTransfer) => {
+  const w = await deactivationWorld(db().db, batchTransfer ? 'fe4c2bon' : 'fe4c2boff');
+  const { id } = w.view;
+  const source = await w.position(w.src, '合成转移职位');
+  const target = await w.position(w.b, '合成转移职位');
+  const employeeId = await w.hireIn(w.src, source.id);
+  const stop = await w.addStop({ batchTransfer });
+  expect(stop.status, await stop.clone().text()).toBe(201);
+  const read = reader(w);
+  async function readBack() {
+    const res = await read.itemsRes(id, 'transfer');
+    expect(res.status, await res.clone().text()).toBe(200);
+    const { items } = (await res.json()) as { items: OrgItem[] };
+    expect(items).toHaveLength(1);
+    return items[0]!;
+  }
+  const first = await readBack();
+  expect(first).toMatchObject({
+    employeeId,
+    generatedReason: 'deactivation_transfer',
+    departmentId: w.b,
+    positionId: target.id,
+  });
+  const nodes = flatten((await read.preview(id)).roots);
+  const base = itemValues(first, 'transfer');
+  const body = transferBody({ departmentId: w.a }, nodes, { types: [], reasons: [] }, base);
+  const { method, suffix } = route('edit', 'transfer', first.id);
+  expect([method, suffix]).toEqual(['PATCH', '/transfer-items/' + first.id]);
+  const ifMatch = await w.revisionOf(id);
+  const res = await w.call(method, detailPath(id) + suffix, { body, ifMatch });
+  expect.soft(body).toEqual({ department: { orgId: w.a } });
+  if (!batchTransfer) {
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      error: { code: 'CONFLICT', details: { reason: 'ORG_ADJUSTMENT_ITEM_GENERATED' } },
+    });
+    expect(await readBack()).toEqual(first);
+    expect(await w.revisionOf(id)).toBe(ifMatch);
+    return;
+  }
+  expect(res.status, await res.clone().text()).toBe(200);
+  expect(orgReceipt(await res.json(), id, ifMatch, first.id, 'edit')).toEqual({ id });
+  const after = await readBack();
+  expect(after).toMatchObject({
+    id: first.id,
+    departmentId: w.a,
+    positionId: null,
+    positionItemId: expect.any(String),
+  });
+  expect(await w.positionRows()).toContainEqual(
+    expect.objectContaining({
+      id: after.positionItemId,
+      adjust_type: 4,
+      org_id: w.a,
+      source_position_id: source.id,
+    }),
+  );
+  expect(await w.revisionOf(id)).toBe(ifMatch + 1);
+});
+
+it('S4 手工行单行刷新从真实按钮发空体，读回任职最新基线和原单版本', async () => {
+  const w = await deactivationWorld(db().db, 'fe4c2brebase');
+  const { id } = w.view;
+  const employeeId = await w.staff(w.a);
+  const saved = await w.transfer(id, w.transferBody(employeeId, { orgId: w.b }));
+  const itemId = saved.items[0]!.id;
+  const read = reader(w);
+  const row = await read.detail(id);
+  const readBack = async () => {
+    const res = await read.itemsRes(id, 'transfer');
+    expect(res.status, await res.clone().text()).toBe(200);
+    const { items } = (await res.json()) as { items: (OrgItem & { baseEmployeeRevision: number })[] };
+    expect(items).toMatchObject([{ id: itemId, generatedByItemId: null, baseRecordId: expect.any(String) }]);
+    return items[0]!;
+  };
+  const item = await readBack();
+  await w.inTenant((tx) =>
+    tx.execute(sql`UPDATE employment_employees SET revision=revision+1
+    WHERE tenant_id=${w.tenant.id} AND id=${employeeId}`),
+  );
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const session = { tenantId: w.tenant.id, identityKey: w.hr.id };
+  const preview = { editRead: { current: 0 }, refresh: vi.fn(), loading: false };
+  const props = { row, preview, roots: [], refresh: vi.fn(), section: 'transfer', item, canRemove: true };
+  const writes: unknown[][] = [];
+  let sent: Promise<Response> | undefined;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'GET') return Response.json({ name: '合成员工' });
+    const headers = new Headers(init.headers);
+    const body = JSON.parse(String(init.body));
+    const ifMatch = Number(headers.get('if-match'));
+    writes.push([url, init.method, body, ifMatch]);
+    sent = w.call(init.method!, url, { body, ifMatch, idempotencyKey: headers.get('idempotency-key') });
+    return (await sent).clone();
+  });
+  try {
+    await act(async () => root.render(h(SessionProvider, { session }, h(EditorActions, props))));
+    const button = Array.from(host.querySelectorAll('button')).find((el) => el.textContent === '单行刷新基线');
+    expect(button?.disabled).toBe(false);
+    await act(async () => {
+      button!.click();
+      await sent;
+    });
+    expect(writes).toEqual([[detailPath(id) + '/items/transfer/' + itemId + '/rebase', 'POST', {}, saved.revision]]);
+    const res = await sent!;
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(orgReceipt(await res.json(), id, saved.revision, itemId, 'rebase')).toEqual({ id });
+    expect(await readBack()).toEqual({ ...item, baseEmployeeRevision: item.baseEmployeeRevision + 1 });
+    expect(await w.revisionOf(id)).toBe(saved.revision + 1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
 });
