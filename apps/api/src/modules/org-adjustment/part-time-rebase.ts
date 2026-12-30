@@ -17,6 +17,7 @@ import {
   sourceIds,
   type PartTimeItem,
 } from './part-time-items.js';
+import { checkPartTimePositions } from './part-time-positions.js';
 import { positionDepartmentError } from './position-department.js';
 import { loadPositions } from './position-items.js';
 import type { AdjustmentView, WriteContext } from './service.js';
@@ -82,6 +83,11 @@ export async function authorizePartTimeRows(
     }
     for (const [index, row] of selected.entries()) {
       const prior = saved?.entries[index];
+      // DEC-1510③、1152：首次单行刷新先判原职位范围，再判行写权。重放不查后来的职位版本。
+      if (itemId && !saved && row.positionId) {
+        const emp = { ...ctx, scope, now: deps.clock(), expectedRevision: 0, commandId: '' };
+        await checkPartTimePositions(tx, deps, emp, effectiveDate, { before: row, after: row });
+      }
       const change = { before: null, after: row };
       const options = { priorDepartment: prior?.sourceOrg, submission };
       const { basis, source, buttons } = await authorizePartTime(tx, deps, ctx, view, change, options);

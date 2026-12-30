@@ -1500,6 +1500,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeOriginals',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
+    'apps/api/src/modules/org-adjustment/part-time-positions.ts#checkPartTimePositions',
     '#missing',
     '#receipt',
   ],
