@@ -63,7 +63,7 @@ async function fixture(section: Section, whole: boolean) {
   }
   // 经真实写服务追加两版。任职的两次调动都不晚于夹具时钟，当前部门与调整生效日部门一致。
   const advance = async (tx: Tx, prior: Version, outside: boolean): Promise<Version> => {
-    const first = prior === initial;
+    const first = prior.revision === initial.revision;
     const effectiveDate = addDays(APV_TODAY, first ? -1 : 0);
     const ctx = {
       tenantId: w.tenant.id,
@@ -74,11 +74,12 @@ async function fixture(section: Section, whole: boolean) {
       expectedRevision: prior.revision,
     };
     if (employee) {
+      const inside = first ? unit : w.a;
       const saved = await createEmploymentBusiness(tx, ctx, employee.id, {
         kind: 'transfer',
         mode: 'direct',
         effectiveDate,
-        fields: { departmentId: outside ? w.subject : first ? unit : w.a },
+        fields: { departmentId: outside ? w.subject : inside },
       });
       return { base: saved.id, revision: saved.employeeRevision };
     }
