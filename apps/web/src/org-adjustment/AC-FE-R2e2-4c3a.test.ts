@@ -295,6 +295,10 @@ const patch = (body: object, version = 1) => [endpoint + '/manual', 'PATCH', Str
 const confirm = '已核对差异，继续编辑';
 const hint = '部分补齐项无权查看或编辑，试岗和调薪只能查看';
 const unseen = '（不在可见范围）';
+/** DEC-1612：没改过的项不列旧值，写明这一笔怎么处理；改过但现在不能写的项保留草稿并写明原因。 */
+const keepLatest = '未修改，按最新值提交';
+const keepEmpty = '未修改，按空提交';
+const held = '（有未提交的改动，现在不能改）';
 /** 任何位置不出现内部 ID、原始原因码、请求键或未转换的对象。 */
 function clean() {
   expect(document.body.textContent).not.toMatch(uuid);
@@ -515,9 +519,9 @@ async function conflict(first = base, latest = theirs, code = 409) {
 it('L5 本人只改试岗，他人改调薪和职责转交，四项都列出，确认后带最新值加本人试岗', async () => {
   await conflict();
   expect(difference('设置试岗')).toEqual(['--', '--', '5 个月']);
-  expect(difference('调薪标志')).toEqual(['否', '是', '否']);
-  expect(difference('职责转交')).toEqual(['有', '有（内容已变）', '有']);
-  expect(difference('变更合同')).toEqual(['有', '有', '有']);
+  expect(difference('调薪标志')).toEqual(['否', '是', keepLatest]);
+  expect(difference('职责转交')).toEqual(['有', '有（内容已变）', keepLatest]);
+  expect(difference('变更合同')).toEqual(['有', '有', keepLatest]);
   expect(difference('带编调动')).toBeUndefined();
   clean();
   await click(confirm, modal());
@@ -534,7 +538,7 @@ it('L5 HTTP 412 同样重读核对，四项按读回的最新值合成', async (
   await conflict(base, theirs, 412);
   expect(modal().textContent).toContain(refusal[412]![1]);
   expect(difference('设置试岗')).toEqual(['--', '--', '5 个月']);
-  expect(difference('调薪标志')).toEqual(['否', '是', '否']);
+  expect(difference('调薪标志')).toEqual(['否', '是', keepLatest]);
   await click(confirm, modal());
   status = 200;
   await click('保存');
@@ -547,9 +551,9 @@ it('L5 再次 409，核对表改列第二次读回的内容，提交合成再取
   next = [{ ...theirs, dutyTransfer: null, trial: { months: 9, startDate: null }, withEstablishment: false }];
   await click('保存');
   expect(difference('设置试岗')).toEqual(['--', '9 个月', '5 个月']);
-  expect(difference('调薪标志')).toEqual(['是', '是', '是']);
-  expect(difference('职责转交')).toEqual(['有', '无', '有']);
-  expect(difference('带编调动')).toEqual(['是', '否', '是']);
+  expect(difference('调薪标志')).toEqual(['是', '是', keepLatest]);
+  expect(difference('职责转交')).toEqual(['有', '无', keepEmpty]);
+  expect(difference('带编调动')).toEqual(['是', '否', keepLatest]);
   await click(confirm, modal());
   status = 200;
   await click('保存');
@@ -585,7 +589,7 @@ it('L5 重读时职责转交收权，试岗不再发送，其他改动照发', a
   await click('保存');
   expect(writes[1]).toEqual(patch({ directManagerId: b }, 2));
 });
-it('L5 收权后再次重读恢复，旧试岗草稿不复活，重填后带回恢复的职责转交', async () => {
+it('L5 收权后再次重读恢复，试岗草稿重新可用，核对后带回恢复的职责转交', async () => {
   const { dutyTransfer: _duty, ...clippedRow } = theirs;
   await conflict(base, clippedRow);
   await click(confirm, modal());
@@ -596,12 +600,193 @@ it('L5 收权后再次重读恢复，旧试岗草稿不复活，重填后带回�
   expect(writes[1]).toEqual(patch({ directManagerId: b }, 2));
   await click(confirm, modal());
   expect(modal().textContent).not.toContain(hint);
-  expect(draft()).toEqual(['', '']);
-  await type('Months', '7');
+  expect(draft()).toEqual(['5', '']);
   status = 200;
   await click('保存');
-  const sent = { dutyTransfer: otherDuty, onTrial: { months: 7 }, adjustSalary: true, contract };
+  const sent = { dutyTransfer: otherDuty, onTrial: mine, adjustSalary: true, contract };
   expect(writes[2]).toEqual(patch({ directManagerId: b, linkage: sent }, 3));
+});
+
+const { dutyTransfer: _otherDuty, ...withoutDuty } = theirs;
+const nine = { months: 9, startDate: null };
+it('P2-1 重读不再返回带编，确认后不带带编，其余改动照发，草稿和原因都看得到', async () => {
+  const { withEstablishment: _with, ...latest } = base;
+  await edit(base);
+  await pick('带编调动', '否');
+  await pick('直属经理', '合成员工乙');
+  status = 409;
+  next = [latest];
+  await click('保存');
+  expect(writes).toEqual([patch({ withEstablishment: false, directManagerId: b })]);
+  expect(difference('带编调动')).toEqual(['是', unseen, '否']);
+  const skipped = difference('补齐项');
+  await click(confirm, modal());
+  const kept = shown('带编调动');
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual(patch({ directManagerId: b }, 2));
+  expect(skipped?.[2]).toBe('本次不提交：带编调动');
+  expect(kept).toBe('否' + held);
+});
+it('P2-1 只改了带编且重读不再返回，保存不发请求也不关窗', async () => {
+  const { withEstablishment: _with, ...latest } = base;
+  await edit(base);
+  await pick('带编调动', '否');
+  status = 409;
+  next = [latest];
+  await click('保存');
+  await click(confirm, modal());
+  status = 200;
+  await click('保存');
+  expect(writes).toEqual([patch({ withEstablishment: false })]);
+  expect(modal()).toBeTruthy();
+  expect(shown('带编调动')).toBe('否' + held);
+});
+it('P2-2 重读后试岗和调薪变只读，草稿不被最新值盖掉；再撞一次冲突仍保留且不提交', async () => {
+  await edit(base);
+  await type('Months', '5');
+  await type('StartDate', fixture.trialStart);
+  await pick('调薪标志', '是');
+  await pick('直属经理', '合成员工乙');
+  status = 409;
+  const latest = { ...withoutDuty, trial: nine, adjustSalary: false };
+  for (const version of [2, 3]) {
+    next = [{ ...latest, baseEmployeeRevision: version }];
+    await click('保存');
+    expect(shown('设置试岗')).toBe('5 个月，2032-06-01 开始' + held);
+    expect(shown('调薪标志')).toBe('是' + held);
+    expect(difference('设置试岗')?.slice(1)).toEqual(['9 个月', '5 个月，2032-06-01 开始']);
+    expect(difference('职责转交')?.slice(1)).toEqual([unseen, '未修改，本次不提交']);
+    expect(difference('补齐项')?.[2]).toBe('本次不提交：设置试岗、调薪标志');
+    clean();
+    await click(confirm, modal());
+    expect(shown('设置试岗')).toBe('5 个月，2032-06-01 开始' + held);
+    expect(shown('调薪标志')).toBe('是' + held);
+  }
+  status = 200;
+  await click('保存');
+  expect(writes.slice(1)).toEqual([patch({ directManagerId: b }, 2), patch({ directManagerId: b }, 3)]);
+});
+it('P2-2 没有别的可提交字段，保存不发请求也不关窗，草稿和原因都看得到', async () => {
+  await conflict(base, { ...withoutDuty, trial: nine });
+  await click(confirm, modal());
+  status = 200;
+  const before = reads.length;
+  await click('保存');
+  expect(writes).toHaveLength(1);
+  expect(reads).toHaveLength(before);
+  expect(modal()).toBeTruthy();
+  expect(locked('设置试岗')).toBe(true);
+  expect(shown('设置试岗')).toBe('5 个月' + held);
+  expect(modal().textContent).toContain('本次不提交：设置试岗');
+  expect(button('保存', modal()).disabled).toBe(false);
+});
+it('P2-2 只有试岗变只读，同时改了调薪的只发调薪那一组，核对表写明试岗不提交', async () => {
+  await edit(base);
+  await type('Months', '3');
+  await pick('调薪标志', '是');
+  status = 409;
+  next = [{ ...base, dutyTransfer: otherDuty }];
+  readonly.add('transferItems.trial');
+  await click('保存');
+  const first = { dutyTransfer: duty, onTrial: { months: 3 }, adjustSalary: true, contract };
+  expect(writes).toEqual([patch({ linkage: first })]);
+  const [mineOnly, skipped] = [difference('设置试岗'), difference('补齐项')];
+  await click(confirm, modal());
+  const kept = shown('设置试岗');
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual(patch({ linkage: { dutyTransfer: otherDuty, adjustSalary: true, contract } }, 2));
+  expect(kept).toBe('3 个月' + held);
+  expect(mineOnly).toEqual(['--', '--', '3 个月']);
+  expect(skipped?.[2]).toBe('本次不提交：设置试岗');
+});
+it('P2-2 重新读取后恢复可编辑，草稿重新可用，按当时最新值核对后提交', async () => {
+  const { withEstablishment: _with, ...latest } = withoutDuty;
+  await edit(base);
+  await type('Months', '5');
+  await pick('带编调动', '否');
+  status = 409;
+  next = [latest];
+  await click('保存');
+  const fixed = ['设置试岗', '带编调动'].map(locked);
+  rows = [{ ...theirs, trial: nine }];
+  revision++;
+  await click('重读最新版本', modal());
+  expect(difference('设置试岗')).toEqual(['--', '9 个月', '5 个月']);
+  expect(difference('带编调动')).toEqual(['是', '是', '否']);
+  expect(difference('补齐项')).toBeUndefined();
+  expect(fixed).toEqual([true, true]);
+  await click(confirm, modal());
+  expect(draft()).toEqual(['5', '']);
+  expect(shown('带编调动')).toBe('否');
+  expect(modal().textContent).not.toContain(held);
+  status = 200;
+  await click('保存');
+  const sent = { dutyTransfer: otherDuty, onTrial: mine, adjustSalary: true, contract };
+  expect(writes[1]).toEqual(patch({ withEstablishment: false, linkage: sent }, 3));
+});
+it('P2-4 没改过的项写明按最新值或按空提交，请求体与核对表一致', async () => {
+  await conflict(base, { ...theirs, dutyTransfer: null, contractChange: null });
+  const listed = ['调薪标志', '职责转交', '变更合同'].map(difference);
+  await click(confirm, modal());
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual(patch({ linkage: { onTrial: mine, adjustSalary: true } }, 2));
+  expect(listed).toEqual([
+    ['否', '是', keepLatest],
+    ['有', '无', keepEmpty],
+    ['有', '无或不可见', keepEmpty],
+  ]);
+});
+it('P2-4 主动清空的试岗仍显示为空，不当成没改过', async () => {
+  await edit();
+  await type('Months', '');
+  await type('StartDate', '');
+  status = 409;
+  next = [{ ...full, trial: nine }];
+  await click('保存');
+  const listed = ['设置试岗', '调薪标志'].map(difference);
+  await click(confirm, modal());
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual(patch({ linkage: { dutyTransfer: duty, adjustSalary: true, contract } }, 2));
+  expect(listed).toEqual([
+    ['3 个月，2032-06-01 开始', '9 个月', '--'],
+    ['是', '是', keepLatest],
+  ]);
+});
+it('P2-4 只取消调薪，他人清空了试岗，试岗写按空提交，请求不带试岗', async () => {
+  await edit();
+  await pick('调薪标志', '否');
+  status = 409;
+  next = [{ ...full, trial: null }];
+  await click('保存');
+  const listed = ['设置试岗', '调薪标志'].map(difference);
+  await click(confirm, modal());
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual(patch({ linkage: { dutyTransfer: duty, contract } }, 2));
+  expect(listed).toEqual([
+    ['3 个月，2032-06-01 开始', '--', keepEmpty],
+    ['是', '是', '否'],
+  ]);
+});
+it('P2-4 只改经理时，他人改过的带编和试岗写按最新值，请求只带经理', async () => {
+  await edit(base);
+  await pick('直属经理', '合成员工乙');
+  status = 409;
+  next = [{ ...base, withEstablishment: false, trial: nine }];
+  await click('保存');
+  const listed = ['带编调动', '设置试岗'].map(difference);
+  await click(confirm, modal());
+  status = 200;
+  await click('保存');
+  expect(writes[1]).toEqual(patch({ directManagerId: b }, 2));
+  expect(listed).toEqual([
+    ['是', '否', keepLatest],
+    ['--', '9 个月', keepLatest],
+  ]);
 });
 
 it('L6 主动清空试岗、取消调薪和带编，核对区显示为空或否，不显示无权', async () => {
@@ -745,7 +930,7 @@ it('L9 手工行结果未知，回查列出新值，草稿保留；未执行后�
   expect(writes).toEqual([patch({ linkage: sent }), patch({ linkage: sent })]);
   expect(rows).toBe(again);
   expect(difference('设置试岗')).toEqual(['--', '9 个月', '5 个月']);
-  expect(difference('职责转交')).toEqual(['有', '无', '有']);
+  expect(difference('职责转交')).toEqual(['有', '无', keepEmpty]);
   await click(confirm, modal());
   status = 200;
   await click('保存');

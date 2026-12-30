@@ -45,8 +45,9 @@ function discloseCustomField(w: World, code: string) {
   });
 }
 
+const filled = { signingDate: '2026-10-02' as string | null, flag: true };
 /** 原行四项都有：两个不同接收人、一个虚线下属、组织角色；合同含普通字段和自定义字段。 */
-async function fullLinkage(w: World, mover: string) {
+async function fullLinkage(w: World, mover: string, { signingDate, flag }: typeof filled) {
   const direct = await w.employee('ZZ_直接下属');
   await w.hire(direct.id, { departmentId: w.a, directManagerId: mover });
   const dotted = await w.employee('ZZ_虚线下属');
@@ -72,7 +73,7 @@ async function fullLinkage(w: World, mover: string) {
   const linkage = {
     contract: {
       targetId: await w.contractOf(mover),
-      fields: { signingDate: '2026-10-02', endDate: '2029-10-09', customFields: { [customId]: true } },
+      fields: { signingDate, endDate: '2029-10-09', customFields: { [customId]: flag } },
     },
     onTrial: { months: 3 },
     adjustSalary: true,
@@ -87,11 +88,11 @@ async function fullLinkage(w: World, mover: string) {
   return { linkage, custom: `custom:${customId}`, outsider: first };
 }
 
-async function setup(label: string) {
+async function setup(label: string, contract = filled) {
   const w = await transferWorld(db().db, label);
   const mover = await w.staff(w.a);
   const view = await w.created(w.headBody({ adjustmentRange: [w.a, w.b] }));
-  const { linkage, custom, outsider } = await fullLinkage(w, mover);
+  const { linkage, custom, outsider } = await fullLinkage(w, mover, contract);
   discloseCustomField(w, custom);
   const saved = await w.transfer(view.id, w.transferBody(mover, { orgId: w.b }, { linkage }));
   const itemId = saved.items[0]!.id;
@@ -164,6 +165,21 @@ it('AC-FE-R2e2-4c-3a L4 对照 有全部权限时只改试岗成功，合同与�
   const { dutyTransfer, contractChange, adjustSalary } = baseline;
   expect(contractChange).toMatchObject({ endDate: '2029-10-09', [ctx.custom]: true });
   expect(await ctx.read()).toMatchObject({ dutyTransfer, contractChange, adjustSalary, trial });
+});
+
+it('AC-FE-R2e2-4c-3a L4 合同字段为 null、false，试岗不填开始日期，请求与落库都原样保留', async () => {
+  const ctx = await setup('fe4c3a4', { signingDate: null, flag: false });
+  const before = await ctx.stored();
+  const { state, write, baseline } = await saveTrial(ctx, { months: 5, startDate: null });
+  expect(state.status, write.message).toBe('done');
+  expect(write.body).toEqual({ linkage: { ...ctx.linkage, onTrial: { months: 5 } } });
+  const stored = await ctx.stored();
+  expect(stored).toEqual({ ...before, onTrial: { months: 5, startDate: null } });
+  expect(stored).toMatchObject({ contract: ctx.linkage.contract });
+  const { dutyTransfer, contractChange, adjustSalary } = baseline;
+  expect(contractChange).toMatchObject({ signingDate: null, [ctx.custom]: false });
+  const after = await ctx.read();
+  expect(after).toMatchObject({ dutyTransfer, contractChange, adjustSalary, trial: { months: 5, startDate: null } });
 });
 
 const refusals: Record<number, string> = { 403: '无权执行该操作', 404: '合同数据不存在' };
