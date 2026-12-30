@@ -8,7 +8,10 @@ import { createEmploymentBusiness } from '../../apps/api/src/modules/employment/
 import { updateOrganization } from '../../apps/api/src/modules/org/write-service.js';
 import * as baseline from '../../apps/api/src/modules/org-adjustment/baseline.js';
 import * as hidden from '../../apps/api/src/modules/org-adjustment/hidden-rows.js';
+import { loadAdjustment } from '../../apps/api/src/modules/org-adjustment/service.js';
 import * as access from '../../apps/api/src/modules/org-adjustment/transfer-access.js';
+import { loadTransfers } from '../../apps/api/src/modules/org-adjustment/transfer-items-store.js';
+import { rebaseTransferRows } from '../../apps/api/src/modules/org-adjustment/transfer-rebase.js';
 import { APV_TODAY } from './AC-APV-support.js';
 import { transferWorld } from './AC-OA-11cb-support.js';
 import { BASE, bodyOf, expectError, only } from './AC-OA-head-support.js';
@@ -268,13 +271,21 @@ for (const section of ['org', 'transfer'] as const) {
       });
 
       it('请求前已移出范围，拒绝刷新且基线不变', async () => {
-        const { w, id, added, refresh, stored, advance, initial, itemId } = await fixture(section, whole);
+        const { w, id, added, refresh, stored, advance, initial, itemId, key } = await fixture(section, whole);
         const moved = await w.inTenant((tx) => advance(tx, initial, true));
         const res = await refresh();
         await expectError(res, 404, 'NOT_FOUND');
         const text = await res.text();
         expect(text).not.toContain(itemId);
         expect(text).not.toContain(moved.base);
+        const failures = await w.inTenant(async (tx) =>
+          resultRows(await tx.execute(sql`SELECT * FROM audit_command_failures WHERE command_id=${key}`)),
+        );
+        expect(failures).toMatchObject([{ http_status: 404, error_code: 'NOT_FOUND' }]);
+        expect(JSON.stringify(failures)).not.toContain(moved.base);
+        const summary = await w.call('GET', '/api/tenant/commands/' + key + '/result');
+        expect(summary.status).toBe(200);
+        expect(await summary.text()).not.toContain(moved.base);
         expect(await stored()).toEqual(initial);
         expect(await w.revisionOf(id)).toBe(added.revision);
       });
@@ -285,11 +296,34 @@ for (const section of ['org', 'transfer'] as const) {
           tx.execute(sql`UPDATE org_adjustments
           SET effective_date=${addDays(start, -1)}::date WHERE id=${id}`),
         );
+        const allowed = w.access.org;
         if (section === 'org') w.access.org = only(w.a, w.b);
         else w.access.deniedFields.add('transferItems.departmentId');
         const res = await refresh();
         if (section === 'org') await expectError(res, 404, 'NOT_FOUND');
         else await expectError(res, 403, 'FORBIDDEN');
+        if (section === 'org') {
+          w.access.org = allowed;
+          const authorized = whole ? await w.rebaseAll(id) : await w.rebaseItem(id, (await w.rows(id))[0]!.id);
+          await expectError(authorized, 400, 'VALIDATION_FAILED', 'ORG_ADJUSTMENT_ORG_INACTIVE');
+        } else {
+          // HTTP 守卫已可拒绝。再直达执行阶段，防止预读缺失抢在第二次 rejudge 之前抛 400。
+          const ctx = {
+            tenantId: w.tenant.id,
+            timezone: w.tenant.timezone,
+            userId: w.hr.id,
+            expectedRevision: await w.revisionOf(id),
+            now: w.clock(),
+            commandId: randomUUID(),
+          };
+          const run = w.inTenant(async (tx) => {
+            const view = await loadAdjustment(tx, ctx.tenantId, id, true);
+            const rows = await loadTransfers(tx, ctx.tenantId, id);
+            const gate = access.transferGate(w, ctx);
+            return rebaseTransferRows(tx, ctx, view!, rows, gate, whole ? 'all' : 'single');
+          });
+          await expect(run).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        }
         expect(await stored()).toEqual(initial);
       });
     });
