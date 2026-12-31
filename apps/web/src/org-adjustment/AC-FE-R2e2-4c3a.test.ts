@@ -299,6 +299,8 @@ const unseen = '（不在可见范围）';
 const keepLatest = '未修改，按最新值提交';
 const keepEmpty = '未修改，按空提交';
 const held = '（有未提交的改动，现在不能改）';
+/** DEC-1615：没提交的草稿在其他字段保存后不保留，发送前就要写明。 */
+const dropped = (fields: string) => `本次不提交：${fields}；保存后这些内容不保留，需要时请重新填写`;
 /** 任何位置不出现内部 ID、原始原因码、请求键或未转换的对象。 */
 function clean() {
   expect(document.body.textContent).not.toMatch(uuid);
@@ -625,7 +627,7 @@ it('P2-1 重读不再返回带编，确认后不带带编，其余改动照发�
   status = 200;
   await click('保存');
   expect(writes[1]).toEqual(patch({ directManagerId: b }, 2));
-  expect(skipped?.[2]).toBe('本次不提交：带编调动');
+  expect(skipped?.[2]).toBe(dropped('带编调动'));
   expect(kept).toBe('否' + held);
 });
 it('P2-1 只改了带编且重读不再返回，保存不发请求也不关窗', async () => {
@@ -659,7 +661,7 @@ it('P2-2 重读后试岗和调薪变只读，草稿不被最新值盖掉；再�
     // 第一次确认后基线里已没有职责转交，第二次重读对它没有新变化，不再列出。
     const lost = version === 2 ? [unseen, '未修改，本次不提交'] : undefined;
     expect(difference('职责转交')?.slice(1)).toEqual(lost);
-    expect(difference('补齐项')?.[2]).toBe('本次不提交：设置试岗、调薪标志');
+    expect(difference('补齐项')?.[2]).toBe(dropped('设置试岗、调薪标志'));
     clean();
     await click(confirm, modal());
     expect(shown('设置试岗')).toBe('5 个月，2032-06-01 开始' + held);
@@ -713,6 +715,33 @@ it.each([
   expect(modal().textContent).toContain('本次不提交：' + label);
   expect(button('保存', modal()).disabled).toBe(false);
 });
+it('第 2 轮 P2-1 四项都改、三项不能提交，发送前写明不保留；只发经理，成功后关窗，重开显示库里的值', async () => {
+  const { withEstablishment: _with, dutyTransfer: _duty, ...latest } = { ...base, trial: nine };
+  await edit(base);
+  await pick('带编调动', '否');
+  await type('Months', '5');
+  await pick('调薪标志', '是');
+  await pick('直属经理', '合成员工乙');
+  status = 409;
+  next = [latest];
+  await click('保存');
+  const first = { dutyTransfer: duty, onTrial: mine, adjustSalary: true, contract };
+  expect(writes).toEqual([patch({ withEstablishment: false, directManagerId: b, linkage: first })]);
+  expect(difference('补齐项')?.[2]).toBe(dropped('带编调动、设置试岗、调薪标志'));
+  await click(confirm, modal());
+  expect(shown('补齐项')).toContain(dropped('带编调动、设置试岗、调薪标志'));
+  expect(['带编调动', '设置试岗', '调薪标志'].map(shown)).toEqual(['否', '5 个月', '是'].map((text) => text + held));
+  status = 200;
+  next = [{ ...base, trial: nine, directManagerId: b }];
+  await click('保存');
+  expect(writes.slice(1)).toEqual([patch({ directManagerId: b }, 2)]);
+  expect(modal(), '成功后关窗').toBeNull();
+  await click('编辑明细', row('manual'));
+  expect(['带编调动', '调薪标志', '直属经理'].map(shown)).toEqual(['是', '否', '合成员工乙']);
+  expect(draft()).toEqual(['9', '']);
+  expect(modal().textContent).not.toMatch(/未提交的改动|本次不提交/);
+  clean();
+});
 it('P2-2 只有试岗变只读，同时改了调薪的只发调薪那一组，核对表写明试岗不提交', async () => {
   await edit(base);
   await type('Months', '3');
@@ -731,7 +760,7 @@ it('P2-2 只有试岗变只读，同时改了调薪的只发调薪那一组，�
   expect(writes[1]).toEqual(patch({ linkage: { dutyTransfer: otherDuty, adjustSalary: true, contract } }, 2));
   expect(kept).toBe('3 个月' + held);
   expect(mineOnly).toEqual(['--', '--', '3 个月']);
-  expect(skipped?.[2]).toBe('本次不提交：设置试岗');
+  expect(skipped?.[2]).toBe(dropped('设置试岗'));
 });
 it('P2-2 重新读取后恢复可编辑，草稿重新可用，按当时最新值核对后提交', async () => {
   const { withEstablishment: _with, ...latest } = withoutDuty;
