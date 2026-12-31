@@ -34,6 +34,8 @@ export const PLAN_MESSAGES: Record<OrgPlanReason, string> = {
 
 export interface ItemWorld {
   readonly tenantId: string;
+  /** 租户时区：只有做整单校验的入口才带，职责转交按租户当日判（F-804）。 */
+  readonly timezone?: string | undefined;
   readonly view: AdjustmentView;
   readonly items: OrgItem[];
   /** 生效日快照（含停用组织）。 */
@@ -60,7 +62,7 @@ export function liveTransfers(world: Pick<ItemWorld, 'items' | 'transfers'>): Tr
 }
 
 /** `view` 可以是改后的头（审批中编辑的候选状态）；组织快照按它的生效日取。 */
-export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView): Promise<ItemWorld> {
+export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView, timezone?: string): Promise<ItemWorld> {
   const items = await loadItems(tx, tenantId, view.id);
   const snapshot = await loadOrgSnapshot(tx, tenantId, view.effectiveDate);
   const transfers = await loadTransfers(tx, tenantId, view.id);
@@ -69,6 +71,7 @@ export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView):
   const establishments = await loadEstablishments(tx, tenantId, view.id);
   return {
     tenantId,
+    timezone,
     view,
     items,
     positions,

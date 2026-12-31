@@ -19,6 +19,7 @@ import type { OrgItem } from './items-store.js';
 export interface ItemIssue {
   readonly section: 'org' | 'transfer';
   readonly itemId: string;
+  readonly seq?: number;
   readonly reason: string;
   readonly message: string;
   readonly orgId?: string;

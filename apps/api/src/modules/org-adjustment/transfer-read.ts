@@ -191,7 +191,7 @@ function visibleContract(row: TransferItem, codes: ReadonlySet<string>) {
 export async function visibleContractCodes(
   tx: Tx,
   tenantId: string,
-  disclosure: Disclosure,
+  disclosure: Pick<Disclosure, 'fields' | 'foreign'>,
   rows: readonly TransferItem[],
 ): Promise<Set<string>> {
   const visible = new Set<string>();

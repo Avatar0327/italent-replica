@@ -44,7 +44,7 @@ const BUSINESS = { businessType: 'org_adjustment' } as const;
 
 /** 提交关口（提交 / 重提共用）：整单关口按库里的头与明细（whole-check）。暂存行不判基线、除被引用外不报问题。 */
 async function assertSubmittable(tx: Tx, ctx: WriteContext, view: AdjustmentView, readable?: ReadableObjects) {
-  await assertWhole(tx, await loadWorld(tx, ctx.tenantId, view), ctx.now, readable);
+  await assertWhole(tx, await loadWorld(tx, ctx.tenantId, view, ctx.timezone), ctx.now, readable);
 }
 
 /**

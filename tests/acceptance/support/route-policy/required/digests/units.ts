@@ -1735,7 +1735,7 @@ export const DIGESTS: Digests = {
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id': '7b91e0bea590',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '659d36774669',
     'route:POST /api/tenant/org-adjustment/adjustments': '234982b51da9',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/check': 'c1845cbb06c3',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/check': 'b6683e343447',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': '3ea7fd61a0e8',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': '8dc64a57bb38',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'dcacff2e26d3',

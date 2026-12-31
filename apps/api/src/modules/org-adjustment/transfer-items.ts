@@ -25,6 +25,7 @@ import type { PartTimeSource } from './part-time-items.js';
 import { positionDepartmentError, positionDepartmentIssues } from './position-department.js';
 import type { PositionChange } from './position-items.js';
 import { editable, type AdjustmentView, type WriteContext } from './service.js';
+import { assertTransferContent } from './transfer-content.js';
 import {
   auditTransfer,
   deleteTransfer,
@@ -228,6 +229,7 @@ export async function addTransferItem(
   assertTransferInRange(world, row, base.departmentId);
   await assertTransferPosition(tx, row, view.effectiveDate);
   await insertTransfer(tx, row);
+  await assertTransferContent(tx, ctx, view.effectiveDate, null, row);
   return { status: 201, result: await finish(tx, ctx, world, 'org-adjustment.transfer-item.create', [[null, row]]) };
 }
 
@@ -302,6 +304,7 @@ export async function patchTransferItem(
   assertTransferInRange(world, after, world.transferSources.get(before.id) ?? null);
   await assertTransferPosition(tx, after, view.effectiveDate);
   await updateTransfer(tx, after);
+  await assertTransferContent(tx, ctx, view.effectiveDate, before, after);
   const positions = before.generatedByItemId ? await settle(tx, ctx, world, gate, after, placed?.change ?? null) : [];
   const result = await finish(tx, ctx, world, 'org-adjustment.transfer-item.update', [[before, after]]);
   return { status: 200, result: positions.length ? { ...result, positions } : result };

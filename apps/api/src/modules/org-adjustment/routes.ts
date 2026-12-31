@@ -192,7 +192,7 @@ function registerCheckRoute(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       const stored = await authorizeStored(tx, ctx, id, (subjectOrgId, rangeOrgIds) =>
         authorizeHeadAction(tx, deps, ctx, { actor: 'applicant', operation: 'update', subjectOrgId, rangeOrgIds }),
       );
-      const checked = await checkAdjustment(tx, ctx.tenantId, stored, deps.clock());
+      const checked = await checkAdjustment(tx, ctx.tenantId, stored, deps.clock(), ctx.timezone);
       return { result: checked, hidden: await hiddenEnvelopeIds(tx, deps, ctx, id) };
     });
     return c.json(await trimCheck(deps, ctx, result, hidden), 200);

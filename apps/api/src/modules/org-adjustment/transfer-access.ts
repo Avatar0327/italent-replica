@@ -167,7 +167,7 @@ function employment(tx: Tx, { deps, base }: Env): Promise<EmploymentContext> {
 /** 联动目标范围（合同）：新旧任一侧有合同才解析，事务内。 */
 async function linkageAccess(
   tx: Tx,
-  { deps }: Env,
+  { deps, record }: Env,
   ctx: EmploymentContext,
   ...sides: (LinkageOptions | null | undefined)[]
 ) {
@@ -179,7 +179,8 @@ async function linkageAccess(
     CONTRACT_OBJECT,
     `${CONTRACT_OBJECT}.list`,
   );
-  return { contractScope } satisfies LinkageAccess;
+  // 只有提交、重提的逐行判权带 record
+  return { contractScope, deletedContract: Boolean(record) } satisfies LinkageAccess;
 }
 
 /** 旧值一侧：职责转交改写的下属经理 / 组织角色字段，旧选项里出现过的也要有当前编辑权（authorizeLinkageWrite 只看新值）。 */

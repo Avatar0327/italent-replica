@@ -21,6 +21,7 @@ import {
   type ModuleScope,
 } from '../permission/module-access.js';
 import { AppError } from '../../errors.js';
+import { foreignVisibility } from '../approval/foreign-fields.js';
 import { EMPLOYMENT_OBJECT } from '../employment/context.js';
 import {
   loadOrgCreators,
@@ -30,10 +31,12 @@ import {
   visibleItems,
   type Disclosure,
 } from './disclosure.js';
+import { hiddenContractKey } from './envelope.js';
 import { loadItems, type OrgItem } from './items-store.js';
 import { establishmentReadable } from './later-versions.js';
-import { transferSectionDisclosed, visibleTransfers } from './transfer-read.js';
-import { loadTransfers } from './transfer-items-store.js';
+import { transferSectionDisclosed, visibleContractCodes, visibleTransfers } from './transfer-read.js';
+import { loadTransfers, type TransferItem } from './transfer-items-store.js';
+import { contractEntries } from './transfer-snapshot.js';
 
 export const ROW_NOT_FOUND = '组织调整明细不存在';
 
@@ -325,6 +328,20 @@ export async function assertPartTimesVisible(
   return { scope: employmentScope, refs: captureRefs(rows, positions) };
 }
 
+/** 目标合同对读者不可见的行（与读接口同一判定，一个合同字段都看不到）：合同内容问题只给通用提示（DEC-1631①）。 */
+async function hiddenContracts(
+  tx: Tx,
+  tenantId: string,
+  viewer: Pick<Disclosure, 'fields' | 'foreign'>,
+  rows: readonly TransferItem[],
+) {
+  const linked = rows.filter((row) => row.linkage?.contract);
+  const visible = await visibleContractCodes(tx, tenantId, viewer, linked);
+  return linked
+    .filter((row) => !contractEntries(row).some((entry) => visible.has(entry.code)))
+    .map((row) => hiddenContractKey(row.id));
+}
+
 /** `detail`：编制行只按申请单明细可见性判，不叠加编制读授权（删组织行的级联例外用，见 hiddenEstablishments）。 */
 export async function hiddenEnvelopeIds(
   tx: Tx,
@@ -350,6 +367,12 @@ export async function hiddenEnvelopeIds(
   return new Set([
     ...orgRows,
     ...(await hiddenTransferRows(tx, deps, ctx, adjustmentId, org, employmentScope)),
+    ...(await hiddenContracts(
+      tx,
+      ctx.tenantId,
+      { fields, foreign: foreignVisibility(deps, ctx, tx) },
+      await loadTransfers(tx, ctx.tenantId, adjustmentId),
+    )),
     ...(positions?.hidden ?? []),
     ...establishments,
     ...(view && positions ? await hiddenPartTimes(tx, ctx, view, viewer, deps, positions) : []),
@@ -414,8 +437,10 @@ export async function envelopeViewForViewer(
   const positions = await hiddenPositions(tx, ctx, disclosure.view, disclosure);
   const establishments = await hiddenEstablishments(tx, deps, ctx, disclosure.view, disclosure, false);
   const partTimes = await hiddenPartTimes(tx, ctx, disclosure.view, disclosure, deps, positions);
+  const contracts = await hiddenContracts(tx, ctx.tenantId, disclosure, transfers);
+  const rows = [...hidden.map((row) => row.id), ...positions.hidden, ...establishments, ...partTimes];
   return {
-    hidden: new Set([...hidden.map((row) => row.id), ...positions.hidden, ...establishments, ...partTimes]),
+    hidden: new Set([...rows, ...contracts]),
     fields: disclosure.fields,
   };
 }

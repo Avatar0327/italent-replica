@@ -596,16 +596,19 @@ export const GRAPH: Graph = {
     '#notVacant',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
+  'apps/api/src/modules/transfer/linkage/validation.ts#validateDutyTransfer': [
+    '#notEligible',
+    '#requireEligiblePeople',
+    '#requireReportingSubordinate',
+    '#requireRoleHolder',
+  ],
   'apps/api/src/modules/transfer/linkage/validation.ts#validateLinkage': [
     'apps/api/src/modules/esign/transfer-input.ts#validateSignTemplates',
     'apps/api/src/modules/transfer/linkage/contract.ts#validateContractChange',
     'apps/api/src/modules/transfer/linkage/insurance-archive.ts#insuranceAdjustOf',
     'apps/api/src/modules/transfer/linkage/insurance-archive.ts#validateInsuranceAdjust',
     'apps/api/src/modules/transfer/linkage/part-time.ts#transferPartTimePort',
-    '#notEligible',
-    '#requireEligiblePeople',
-    '#requireReportingSubordinate',
-    '#requireRoleHolder',
+    '#validateDutyTransfer',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/transfer/linkage/view.ts#contractVisible': [

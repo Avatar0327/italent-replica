@@ -48,6 +48,17 @@ export async function validateLinkage(
     if (!(await transferPartTimePort().exists(tx, ctx, { employeeId, recordId })))
       throw new AppError('VALIDATION_FAILED', '兼职记录不存在', { reason: 'PART_TIME_RECORD_NOT_FOUND' });
   }
+  await validateDutyTransfer(tx, ctx, employeeId, options, dutyAsOf);
+}
+
+/** 职责转交内容；交接人与接收人合并判在职。组织调整的保存和整单校验只判职责转交，不带交接人（F-804）。 */
+export async function validateDutyTransfer(
+  tx: Tx,
+  ctx: EmploymentContext,
+  employeeId: string,
+  options: Pick<LinkageOptions, 'dutyTransfer'> & Partial<Pick<LinkageOptions, 'handover'>>,
+  dutyAsOf: string,
+): Promise<void> {
   const people = [
     ...(options.handover?.handoverPersonId ? [options.handover.handoverPersonId] : []),
     ...(options.dutyTransfer?.subordinates.flatMap((item) => [item.employeeId, item.receiverId]) ?? []),

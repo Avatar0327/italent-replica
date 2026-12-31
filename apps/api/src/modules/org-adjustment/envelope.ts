@@ -7,8 +7,8 @@
  * 整单校验（路由 7）、提交 / 重提（路由 10）的 400 / 409、审批人编辑、明细与头写入的错误共用；
  * `viewable` 为 undefined 表示不受限。
  */
-import type { Tx } from '@italent/db';
-import { ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
+import type { CommandFailure, Tx } from '@italent/db';
+import { ORG_ADJUSTMENT_CONTRACT_CONTAINER, ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
 import { POSITION_STILL_REFERENCED } from './position-moves.js';
@@ -34,6 +34,24 @@ const positionFields = {
   transfer: `transferItems.positionId,${TRANSFER_DEPARTMENT_FIELD}`,
   partTime: 'partTimeItems.positionId,partTimeItems.departmentId',
 };
+
+/** 联动内容问题的字段来源（内部标记，F-804）。 */
+export const linkageFields = {
+  contract: ORG_ADJUSTMENT_CONTRACT_CONTAINER,
+  dutyTransfer: 'transferItems.dutyTransfer',
+} as const;
+const isLinkage = ({ field }: Issue) => field === linkageFields.contract || field === linkageFields.dutyTransfer;
+/** 隐藏集合里的合同键：该行目标合同对读者不可见（hidden-rows.ts），行本身仍可能可见。 */
+export const hiddenContractKey = (itemId: string) => `contract:${itemId}`;
+
+/** 看不到的问题只留行身份和通用提示。 */
+export const hiddenIssue = <R extends { section?: unknown; itemId?: unknown; seq?: unknown }>(row: R) => ({
+  section: row.section as R['section'],
+  itemId: row.itemId as R['itemId'],
+  seq: row.seq as R['seq'],
+  reason: 'VALIDATION_FAILED',
+  message: HIDDEN_VALIDATION_MESSAGE,
+});
 
 // DEC-1591：回执标出实际引用列，查看权与 projectPartTime 一致，两种职位共用同一表单字段。
 export function positionMismatch(section: keyof typeof positionFields, key: 'positionId' | 'positionItemId') {
@@ -61,10 +79,10 @@ const sourceFields = (issue: Issue, initiator = false): string[] => {
   return widened ? [...fields, TARGET_ORG_FIELD] : fields;
 };
 
-/** DEC-1576：用内部字段来源标记两列的披露条件，失败审计和公开回执只保留通用原因码。 */
+/** DEC-1576：用内部字段来源标记披露条件，失败审计和公开回执只保留通用原因码；联动内容问题同口径（F-804）。 */
 function hidePositionMismatch(issue: Issue, viewable: Viewable) {
   const mismatch = issue.field === positionFields.transfer || issue.field === positionFields.partTime;
-  return mismatch && !sees(viewable, ...sourceFields(issue));
+  return (mismatch || isLinkage(issue)) && !sees(viewable, ...sourceFields(issue));
 }
 
 export const ORG_CODE_DUPLICATE = 'ORG_CODE_DUPLICATE';
@@ -88,10 +106,7 @@ export function trimIssues<T extends object>(issues: readonly T[], viewable: Vie
   return issues.map((issue) => {
     if ('section' in issue) {
       const row = issue as Issue;
-      if (hidePositionMismatch(row, viewable)) {
-        const { section, itemId, seq } = row;
-        return { section, itemId, seq, reason: 'VALIDATION_FAILED', message: HIDDEN_VALIDATION_MESSAGE } as T;
-      }
+      if (hidePositionMismatch(row, viewable)) return hiddenIssue(row) as T;
       const shown = sees(viewable, ...sourceFields(row, initiator)) ? row : without(row, 'orgId');
       return hideUsedCode(without(shown, FIELD_KEY), viewable) as T;
     }
@@ -114,6 +129,8 @@ export function foldHiddenRowIssues<T extends object>(issues: readonly T[], hidd
     const relatedHidden = Array.isArray(related) && related.every((id) => hiddenItemIds.has(id));
     if (hiddenItemIds.has(row.itemId as string) || relatedHidden) {
       hasHidden = true;
+    } else if (row.field === linkageFields.contract && hiddenItemIds.has(hiddenContractKey(row.itemId as string))) {
+      visible.push(hiddenIssue(row) as T);
     } else {
       visible.push(Array.isArray(related) ? (without(row, 'relatedTransferIds') as T) : issue);
     }
@@ -211,7 +228,7 @@ export function trimError(error: unknown, viewable: Viewable, initiator = false)
     details = { ...details, items: errors, ...(truncated && { truncated }) };
   }
   if (top && hidePositionMismatch(top, viewable)) {
-    const safe = details.items ? details : { reason: 'VALIDATION_FAILED' };
+    const safe = { ...(details.items ? details : {}), reason: 'VALIDATION_FAILED' };
     return new AppError(error.code, HIDDEN_VALIDATION_MESSAGE, safe);
   }
   // 顶层组织 ID 随命中的字段（缺省目标组织）；带 field 的 `orgIds` 同样按该字段判，不带 field 的是头问题。
@@ -221,7 +238,16 @@ export function trimError(error: unknown, viewable: Viewable, initiator = false)
   if (!sees(viewable, ...headIds)) details = without(details, 'orgIds');
   // 撞车等错误带出的员工 ID 随 transferItems.employeeId 查看权，手写行与生成行同一出口（P2-02）
   if (!sees(viewable, EMPLOYEE_FIELD)) details = without(details, 'employeeId');
-  return new AppError(error.code, message, without(details, FIELD_KEY));
+  const shown = new AppError(error.code, message, without(details, FIELD_KEY));
+  if (!top || !isLinkage(top)) return shown;
+  // 有权的人看得到具体原因；失败审计的读者不一定有权，只记通用原因码（DEC-1576，F-804）。
+  const failure: CommandFailure = {
+    outcome: 'business_failed',
+    errorCode: shown.code,
+    reason: 'VALIDATION_FAILED',
+    httpStatus: shown.status,
+  };
+  return Object.assign(shown, { failure });
 }
 
 /**
