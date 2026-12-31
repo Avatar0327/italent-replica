@@ -263,6 +263,8 @@ interface Grants {
   allow?(request: AuthorizationRequest, version: number): boolean;
   scope?(version: number): ModuleScope;
   before?(tx: Tx, request: AuthorizationRequest): Promise<void>;
+  /** 路由层在命令之外判过之后。 */
+  outside?(request: AuthorizationRequest): Promise<void>;
 }
 
 /** 授权版本取真实租户表的 revision，每次都从产品传入的事务读；换权由另一条连接提交后才放行。 */
@@ -276,7 +278,9 @@ function permissions(w: Scene['w'], grants: Grants) {
   registerScopeProvider(w.authorize, {
     authorize: async (req, tx) => {
       if (tx) await grants.before?.(tx, req);
-      return grants.allow?.(req, tx ? await version(tx) : await w.inTenant(version)) ?? true;
+      const allowed = grants.allow?.(req, tx ? await version(tx) : await w.inTenant(version)) ?? true;
+      if (!tx) await grants.outside?.(req);
+      return allowed;
     },
     scope: async (q, tx) =>
       q.objectCode === EMPLOYMENT_OBJECT
@@ -290,10 +294,10 @@ function permissions(w: Scene['w'], grants: Grants) {
       ),
   });
   let commits = 0;
-  const change = async (reader: Tx, mutate?: (tx: Tx) => Promise<unknown>) => {
-    const original = await pid(reader);
+  const change = async (reader?: Tx, mutate?: (tx: Tx) => Promise<unknown>) => {
+    const original = reader && (await pid(reader));
     await w.inTenant(async (tx) => {
-      expect(await pid(tx)).not.toBe(original);
+      if (reader) expect(await pid(tx)).not.toBe(original);
       await mutate?.(tx);
       await tx.execute(sql`INSERT INTO permission_user_app_scopes (tenant_id,user_id,app_code)
         VALUES (${w.tenant.id},${w.hr.id},'F800')
@@ -343,6 +347,32 @@ function swapRight(call: Scene, from: Right, to: Right) {
 const swapPart = (call: Scene) => swapRight(call, field(TRANSFER), field(PART));
 const swapPosition = (call: Scene) => swapRight(call, field(TRANSFER), position);
 const swapButton = (call: Scene) => swapRight(call, button, field(TRANSFER));
+
+describe('停用行自己的字段写权（orgItems.*）也在快照里判', () => {
+  const swapOwnField = (call: Scene) => {
+    const own = field('orgItems.transferToOrgId');
+    const gate = permissions(call.w, {
+      allow: (req, v) => (v ? !own(req) : !field(TRANSFER)(req)),
+      outside: async (req) => {
+        if (own(req) && !gate.commits()) await gate.change();
+      },
+    });
+    return gate;
+  };
+
+  it.each([
+    ['新建', false],
+    ['新建', true],
+    ['改目标', false],
+    ['改目标', true],
+  ] as const)('%s（重放=%s）：路由判过后收回，并授调动字段写权，不得成功', async (action, replay) => {
+    const call = await scene(action, false);
+    if (replay) await success(await call.send());
+    const gate = swapOwnField(call);
+    await refused(call, 403);
+    expect(gate.commits()).toBe(1);
+  });
+});
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('DEC-1608 PG 双连接换权', () => {
   const rejected = async (call: Scene, swap: (call: Scene) => ReturnType<typeof permissions>) => {
