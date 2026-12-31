@@ -683,6 +683,36 @@ it('P2-2 没有别的可提交字段，保存不发请求也不关窗，草稿�
   expect(modal().textContent).toContain('本次不提交：设置试岗');
   expect(button('保存', modal()).disabled).toBe(false);
 });
+it.each([
+  [
+    '设置试岗',
+    '5 个月',
+    () => type('Months', '5'),
+    { ...withoutDuty, adjustSalary: false, trial: { ...nine, ...mine } },
+  ],
+  ['调薪标志', '是', () => pick('调薪标志', '是'), withoutDuty],
+  ['带编调动', '否', () => pick('带编调动', '否'), { ...base, withEstablishment: false }],
+])('第 2 轮 P2-2 只改%s，重读值碰巧相同但已不能写，保存不发请求也不关窗', async (label, value, change, latest) => {
+  await edit(base);
+  await change();
+  status = 409;
+  next = [latest];
+  // 带编单独判权，与最新值相同又不能写只会来自收回编辑权。
+  if (label === '带编调动') readonly.add('transferItems.withEstablishment');
+  await click('保存');
+  expect(difference(label)?.slice(1)).toEqual([value, value]);
+  await click(confirm, modal());
+  expect(locked(label)).toBe(true);
+  status = 200;
+  const before = reads.length;
+  await click('保存');
+  expect(writes).toHaveLength(1);
+  expect(reads).toHaveLength(before);
+  expect(modal(), '窗口还开着').toBeTruthy();
+  expect(shown(label)).toBe(value + held);
+  expect(modal().textContent).toContain('本次不提交：' + label);
+  expect(button('保存', modal()).disabled).toBe(false);
+});
 it('P2-2 只有试岗变只读，同时改了调薪的只发调薪那一组，核对表写明试岗不提交', async () => {
   await edit(base);
   await type('Months', '3');
