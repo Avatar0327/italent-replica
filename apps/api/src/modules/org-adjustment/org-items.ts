@@ -98,7 +98,7 @@ export async function addOrgItem(
     });
   }
   assertPlan(world, world.items, [...world.items, ...written]);
-  for (const row of written) await insertItem(tx, ctx.tenantId, id, row);
+  if (!ctx.judgeOnly) for (const row of written) await insertItem(tx, ctx.tenantId, id, row);
   const generated = await syncHeadRows(
     tx,
     ctx,
@@ -219,6 +219,7 @@ export async function deleteOrgItem(
   const rest = items.filter((item) => !ids.has(item.id));
   const generated = await syncHeadRows(tx, ctx, { ...world, items: rest }, gate, lead, null, items);
   const withStop = await syncDeactivationRows(tx, ctx, { ...world, items: rest }, gate, lead, null, generated);
+  if (ctx.judgeOnly) return { adjustmentId: id, revision: view.revision, items: removed };
   for (const row of establishmentRefs) await persistEstablishment(tx, ctx, view, { before: row, after: null });
   for (const row of positionRefs) await persistPosition(tx, ctx, view, { before: row, after: null });
   await deleteItems(tx, ctx.tenantId, id, removed);
@@ -312,7 +313,7 @@ async function rewrite(
   const items = world.items.map((item) => (item.id === after.id ? after : item));
   await assertItemRules(tx, ctx.now, world, items, after, submitted);
   assertPlan(world, world.items, items);
-  await updateItem(tx, ctx.tenantId, world.view.id, after);
+  if (!ctx.judgeOnly) await updateItem(tx, ctx.tenantId, world.view.id, after);
   const generated = await syncHeadRows(tx, ctx, { ...world, items }, gate, before, after, world.items);
   const withStop = await syncDeactivationRows(tx, ctx, { ...world, items }, gate, before, after, generated);
   const revision = await finish(tx, ctx, world.view, 'org-adjustment.item.update', [[before, after]]);
@@ -408,6 +409,7 @@ async function finish(
   action: string,
   changes: readonly (readonly [OrgItem | null, OrgItem | null])[],
 ): Promise<number> {
+  if (ctx.judgeOnly) return view.revision;
   const revision = await bumpRevision(tx, ctx, view.id);
   const scope = { adjustmentId: view.id, subjectOrgId: view.approvalSubjectOrgId };
   for (const [before, after] of changes) await auditItem(tx, ctx, action, scope, before, after);

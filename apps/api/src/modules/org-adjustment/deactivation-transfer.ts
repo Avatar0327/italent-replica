@@ -32,6 +32,7 @@ import {
   newPartTimeItem,
   partTimeSources,
   persistPartTime,
+  sourceIds,
   type PartTimeItem,
 } from './part-time-items.js';
 import { assertNoMovedReference } from './position-moves.js';
@@ -212,13 +213,26 @@ interface Population {
 
 type Subtree = { ids: readonly string[]; parts: Population['parts'] };
 
-/** 同次读取的结果传给生成或复核，避免在关口放行后读到新记录。 */
-async function checkedSubtree(tx: Tx, { tenantId, view }: ItemWorld, item: OrgItem) {
+async function readSubtree(tx: Tx, { tenantId, view }: ItemWorld, item: OrgItem): Promise<Subtree> {
   const date = view.effectiveDate;
   const ids = await orgSubtreeAt(tx, tenantId, [item.targetOrgId!], date);
-  const parts = await partTimeSources(tx, tenantId, { orgIds: ids }, date);
-  if (blocksDeactivation(parts)) throw notAvailable();
-  return { ids, parts };
+  return { ids, parts: await partTimeSources(tx, tenantId, { orgIds: ids }, date) };
+}
+
+/** 同次读取的结果传给生成或复核，避免在关口放行后读到新记录。 */
+async function checkedSubtree(tx: Tx, world: ItemWorld, item: OrgItem) {
+  const subtree = await readSubtree(tx, world, item);
+  if (blocksDeactivation(subtree.parts)) throw notAvailable();
+  return subtree;
+}
+
+/** 整支在生效日在职的主职人员。 */
+async function peopleIn(tx: Tx, { tenantId, view }: ItemWorld, ids: readonly string[]) {
+  const found = rowsOf<{ id: string }>(
+    await tx.execute(sql`SELECT c.id FROM (${activeEmployees(tenantId, view.effectiveDate)}) c
+      WHERE c.department_id = ANY(${uuidArray(ids)}) ORDER BY c.id LIMIT 501`),
+  );
+  return found.map((row) => row.id);
 }
 
 /**
@@ -233,16 +247,13 @@ async function population(
 ): Promise<Population> {
   const { tenantId, view } = world;
   const date = view.effectiveDate;
-  const found = rowsOf<{ id: string }>(
-    await tx.execute(sql`SELECT c.id FROM (${activeEmployees(tenantId, date)}) c
-      WHERE c.department_id = ANY(${uuidArray(ids)}) ORDER BY c.id LIMIT 501`),
-  );
-  await reach(found.map((row) => row.id));
+  const found = await peopleIn(tx, world, ids);
+  await reach(found);
   assertTransferLimit(found.length);
   const positions = await enabledPositionsIn(tx, tenantId, ids, date);
   if (positions.length > POSITION_LIMIT) throw limitExceeded();
   const people: Person[] = [];
-  for (const { id } of found) {
+  for (const id of found) {
     const record = await findCurrentRecord(tx, tenantId, id, date);
     if (!record?.fields.departmentId)
       throw invalid('employeeId', '员工在生效日没有现行任职或所属部门，不能生成调动明细');
@@ -345,6 +356,9 @@ const copyPosition = (
     ...target,
   });
 
+/** 旧侧兼职的判权：默认单独判，改目标时与新侧合并判（DEC-1607）。 */
+type JudgeParts = (old: readonly PartTimeItem[], primary: () => Promise<void>) => Promise<GeneratedPartTime[]>;
+
 /** 删掉一个停用行生成的人员调动行（可选）与职位行（停用 + 复制）；返回被删的行。 */
 async function dropRows(
   tx: Tx,
@@ -352,15 +366,14 @@ async function dropRows(
   world: ItemWorld,
   gate: TransferGate,
   leadId: string,
+  judge: JudgeParts = (old, primary) => gate.authorizeParts(tx, world.view, old, primary),
 ): Promise<{ transfers: TransferItem[]; positions: PositionChange[]; removedPartTimes: GeneratedPartTime[] }> {
   const scope = { adjustmentId: world.view.id, subjectOrgId: world.view.approvalSubjectOrgId };
   const transfers = world.transfers.filter(
     (row) => row.generatedByItemId === leadId && row.generatedReason === DEACTIVATION_TRANSFER,
   );
   const parts = world.partTimes.filter((row) => row.generatedByItemId === leadId);
-  const removedPartTimes = await gate.authorizeParts(tx, world.view, parts, () =>
-    gate.generated().rejudgeRemoved(tx, world.view, transfers),
-  );
+  const removedPartTimes = await judge(parts, () => gate.generated().rejudgeRemoved(tx, world.view, transfers));
   const positions = world.positions
     .filter((row) => row.generatedByItemId === leadId)
     .map((before): PositionChange => ({ before, after: null }));
@@ -372,6 +385,7 @@ async function dropRows(
     (row) => !row.generatedByItemId && row.positionItemId && deleting.has(row.positionItemId),
   );
   if (referenced) throw new AppError('CONFLICT', '职位明细已被引用', { reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED' });
+  if (ctx.judgeOnly) return { transfers, positions, removedPartTimes };
 
   for (const row of transfers) {
     await deleteTransfer(tx, row);
@@ -450,6 +464,28 @@ function planPartTimes(
   return rows.slice(world.partTimes.length);
 }
 
+/** 职位行落库后给出保存人员用的门禁；快照里不落库，改从内存里取复制行（F-800）。 */
+async function savingGate(
+  tx: Tx,
+  ctx: WriteContext,
+  { view, positions }: ItemWorld,
+  gate: TransferGate,
+  changes: readonly PositionChange[],
+) {
+  if (ctx.judgeOnly) return gate.generated({ positions: [...positions, ...changes.map(({ after }) => after!)] });
+  for (const change of changes) await persistPosition(tx, ctx, view, change);
+  return gate.generated();
+}
+
+/** 生成的调动行共用的内容；职位、职务、职级、经理按人另填。 */
+const draftFor = (item: OrgItem, formId: string): TransferContent => ({
+  ...EMPTY,
+  departmentId: item.transferToOrgId,
+  departmentItemId: item.transferToItemId,
+  transferTypeCode: TRANSFER_TYPE,
+  formId,
+});
+
 export async function generate(
   tx: Tx,
   ctx: WriteContext,
@@ -463,13 +499,7 @@ export async function generate(
   const view = world.view;
   const kept = world.transfers;
   const target = { orgId: item.transferToOrgId, orgItemId: item.transferToItemId };
-  const base: TransferContent = {
-    ...EMPTY,
-    departmentId: target.orgId,
-    departmentItemId: target.orgItemId,
-    transferTypeCode: TRANSFER_TYPE,
-    formId,
-  };
+  const base = draftFor(item, formId);
   // 授权先判（P2-1）：每名人员连同“转移到”目标按调动同一套目标任职范围判过，才查任何候选职位
   let createdPartTimes: GeneratedBasis['createdPartTimes'];
   const { parts } = subtree;
@@ -500,7 +530,7 @@ export async function generate(
     ...positions.map((info, index) => stopPosition(ctx, view, item, info, last + copies.size + index + 1)),
   ].map((after): PositionChange => ({ before: null, after }));
   await gate.authorizePositions(tx, view, changes);
-  for (const change of changes) await persistPosition(tx, ctx, view, change);
+  const saving = await savingGate(tx, ctx, world, gate, changes);
   const prepared = [];
   for (const person of people) {
     const draft: TransferContent = {
@@ -511,10 +541,11 @@ export async function generate(
       levelId: person.fields.levelId ?? null,
       directManagerId: person.fields.directManagerId ?? null,
     };
-    prepared.push({ person, draft, input: await generated.save(tx, view, person.employeeId, draft, null) });
+    prepared.push({ person, draft, input: await saving.save(tx, view, person.employeeId, draft, null) });
   }
-  const scope = { adjustmentId: view.id, subjectOrgId: view.approvalSubjectOrgId };
   const created: TransferItem[] = [];
+  if (ctx.judgeOnly) return { removed: [], created, positions: changes, createdPartTimes };
+  const scope = { adjustmentId: view.id, subjectOrgId: view.approvalSubjectOrgId };
   for (const { person, draft, input } of prepared) {
     const base = await captureBaseline(tx, ctx.tenantId, person.employeeId, view.effectiveDate);
     const seq = await nextTransferSeq(tx, ctx.tenantId, view.id);
@@ -529,6 +560,29 @@ export async function generate(
   }
   for (const after of partTimes) await persistPartTime(tx, ctx, view, { before: null, after });
   return { removed: [], created, positions: changes, createdPartTimes };
+}
+
+/**
+ * DEC-1607、1616：改目标且关口放行、任一侧有兼职时，两侧兼职并成一组，全部可达后判主职（旧在前、新在后），最后判兼职写权；
+ * 其余情况返回空，旧侧单独判。调动类型停用的 400 仍排在旧侧主职之后，不抢在范围外的 404 之前。
+ * DEC-1621：提前读的整支只选路径、只多判一遍新侧的权；关口和生成一律用旧侧处理完之后的读取，并按那次读取再判权。
+ */
+async function mergedJudge(tx: Tx, world: ItemWorld, gate: TransferGate, item: OrgItem) {
+  const { tenantId, view } = world;
+  const { ids, parts } = await readSubtree(tx, world, item);
+  const own = world.partTimes.some((row) => row.generatedByItemId === item.id);
+  if (blocksDeactivation(parts) || !(parts.size || own)) return undefined;
+  const judge: JudgeParts = async (old, oldPrimary) => {
+    const both = async () => {
+      await oldPrimary();
+      const draft = draftFor(item, (await transferType(tx, tenantId, view.effectiveDate)).formId);
+      for (const id of await peopleIn(tx, world, ids)) await gate.generated().reach(tx, id, { view, draft });
+    };
+    const prior = await partTimeSources(tx, tenantId, sourceIds(old), view.effectiveDate);
+    const rows = [...old, ...partTimeSides(parts, item, view.effectiveDate)];
+    return (await gate.authorizeParts(tx, view, rows, both, new Map([...prior, ...parts]))).slice(0, old.length);
+  };
+  return judge;
 }
 
 /**
@@ -552,7 +606,8 @@ export async function syncDeactivationRows(
     ...world,
     transfers: [...world.transfers.filter((row) => !done.removed.includes(row)), ...done.created],
   };
-  const dropped = await dropRows(tx, ctx, live, gate, lead.id);
+  const merged = before && after && generatesTransfers(after) ? await mergedJudge(tx, world, gate, after) : undefined;
+  const dropped = await dropRows(tx, ctx, live, gate, lead.id, merged);
   const removed = [...done.removed, ...dropped.transfers];
   const positions = [...(done.positions ?? []), ...dropped.positions];
   const { removedPartTimes } = dropped;

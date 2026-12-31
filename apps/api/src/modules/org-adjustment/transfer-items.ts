@@ -108,8 +108,8 @@ export interface TransferGate {
     row: TransferItem,
     draft: TransferContent,
   ): Promise<void>;
-  /** 换负责人生成行用的 gate：复用发起它的组织行的按钮，不另判编辑明细按钮，其余授权链与手写行相同（P2-10）。 */
-  generated(): TransferGate;
+  /** 换负责人生成行用的 gate：复用发起它的组织行的按钮，不另判编辑明细按钮，其余授权链与手写行相同（P2-10）；`state` 给出尚未落库的职位行。 */
+  generated(state?: Pick<ItemWorld, 'positions'>): TransferGate;
   /** 审批中新建生成行：先按原顺序判所有来源，再批量准备同一生效日的调动表单。 */
   headBatch?(
     tx: Tx,

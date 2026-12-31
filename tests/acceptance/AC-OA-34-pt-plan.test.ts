@@ -732,6 +732,15 @@ async function rejectMixed(command: MixedCommand, sameBody?: string) {
   expect(await commandState(command)).toEqual(before);
 }
 
+/** 只读且可重复读的才是判权快照，其余一律按命令事务核。 */
+async function isSnapshot(tx: Tx) {
+  const [row] = resultRows<{ readonly: string; isolation: string }>(
+    await tx.execute(sql`SELECT current_setting('transaction_read_only') AS readonly,
+      current_setting('transaction_isolation') AS isolation`),
+  );
+  return row!.readonly === 'on' && row!.isolation === 'repeatable read';
+}
+
 for (const action of ['新建', '改目标', '删除'] as const) {
   it(`AC-OA-34 DEC-1607 ${action}，兼职员工不可达且无任职新增权，回执同陌生明细`, async () => {
     // 改目标时由空计划首次生成混合行，避免旧行的可达性替新行挡住请求。
@@ -759,28 +768,44 @@ for (const action of ['新建', '改目标', '删除'] as const) {
     await rejectMixed(cmd);
   });
 
-  it(`AC-OA-34 DEC-1607 ${action}及重放，每个事务在锁单后只解析一次任职范围`, async () => {
+  // F-800：每次发送先开一个只读快照判权，再进命令事务；事务是哪一种只看库里的实际状态。
+  it(`AC-OA-34 DEC-1607 ${action}及重放，快照与命令事务各只解析一次任职范围，命令事务在锁单之后`, async () => {
     const cmd = await mixedCommand(action);
+    // 见到的事务 → 是不是判权快照
+    const seen = new Map<Tx, boolean>();
     const locked = new Set<Tx>();
-    const reads: Tx[] = [];
+    const reads: { tx: Tx; locked: boolean }[] = [];
     const load = service.loadAdjustment;
     const resolve = permissions.resolveModuleScopeInTransaction;
     vi.spyOn(service, 'loadAdjustment').mockImplementation(async (...args) => {
       const view = await load(...args);
       if (args[3] && view?.id === cmd.w.id) locked.add(args[0]);
+      seen.set(args[0], await isSnapshot(args[0]));
       return view;
     });
-    vi.spyOn(permissions, 'resolveModuleScopeInTransaction').mockImplementation((...args) => {
+    // 这里只记录，发送后再断言：在被测代码里抛错会变成 500，看不出是哪一条不成立。
+    vi.spyOn(permissions, 'resolveModuleScopeInTransaction').mockImplementation(async (...args) => {
       if (args[3] === EMPLOYMENT_OBJECT) {
-        expect(locked.has(args[2])).toBe(true);
-        reads.push(args[2]);
+        reads.push({ tx: args[2], locked: locked.has(args[2]) });
+        seen.set(args[2], await isSnapshot(args[2]));
       }
       return resolve(...args);
     });
-    for (let i = 1; i <= 2; i++) {
+    for (const [sent, total] of [
+      [1, 2],
+      [2, 4],
+    ] as const) {
       await ok(await cmd.send(), action === '新建' ? 201 : 200);
-      expect(reads).toHaveLength(i);
-      expect(new Set(reads).size).toBe(i);
+      const judged = reads.filter((read) => seen.get(read.tx));
+      const commands = reads.filter((read) => !seen.get(read.tx));
+      expect(commands.map((read) => read.locked)).toEqual(Array(sent).fill(true));
+      expect(new Set(commands.map((read) => read.tx)).size).toBe(sent);
+      expect(judged).toHaveLength(sent);
+      expect(new Set(judged.map((read) => read.tx)).size).toBe(sent);
+      expect(reads).toHaveLength(total);
+      // 只读过申请单、没解析任职范围的事务也算在内：每次发送恰好一个快照、一个命令事务。
+      expect([...seen.values()].filter(Boolean)).toHaveLength(sent);
+      expect(seen.size).toBe(total);
     }
   });
 }
