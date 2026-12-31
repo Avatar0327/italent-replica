@@ -53,6 +53,8 @@ export async function writeOnboardRow(
 ): Promise<string> {
   const now = ctx.clock();
   const plan = await requireOnboardImportAccess(tx, { ...ctx, clock: () => now }, row);
+  // DEC-1629④：这里只新增人员。已命中的行走到这里是调用方分错了，不能另建一个人；先判授权，无权的人看不出是否命中
+  if (row.byCode || row.bySource) throw new Error('导入行已命中现有人员，不能按新增写入');
   const { tenantId, userId, timezone } = ctx;
   let seq = 0;
   /** 每次端口调用一个命令号，序号从 1 连续递增，按它能精确查回这一步的审计。 */

@@ -192,13 +192,24 @@ export interface OnboardWritePlan {
   };
 }
 
-function writePlan({ rowNo, data, errors, ids }: ResolvedOnboardRow): OnboardWritePlan {
-  // 文件内上级由调用方先补上 ID，这里不静默丢掉上级
-  if (!data || errors.length || (data.directManagerCode && !ids.directManagerId)) throw new Error('导入行尚未解析完成');
+/** 引用列的填写值，对应解析出的 ID。 */
+const REFERENCES = [
+  ['departmentCode', 'departmentId'],
+  ['positionCode', 'positionId'],
+  ['postCode', 'postId'],
+  ['levelCode', 'levelId'],
+  ['employmentType', 'employmentType'],
+  ['directManagerCode', 'directManagerId'],
+] as const;
+
+function writePlan({ rowNo, data, errors, ids, employTypeFilled }: ResolvedOnboardRow): OnboardWritePlan {
+  // DEC-1629④：填了却没有 ID 的引用不能静默丢掉。文件内上级由调用方先补上 ID
+  if (!data || errors.length || REFERENCES.some(([value, id]) => data[value] && !ids[id]))
+    throw new Error('导入行尚未解析完成');
   const input = { ...emptyRow, ...data, rowNo } as ImportRowInput;
   const { place, placeRegionCode, remarks } = data;
-  // 员工类型不填时解析成内部员工，与写入端口的默认值相同，不算这一行写了该字段
-  const employType = data.employType === 'internal' ? undefined : data.employType;
+  // DEC-1629③：填了就算这一行写了该字段，填的正好是默认值也算；没填时由写入端口取默认的内部员工
+  const employType = employTypeFilled ? data.employType : undefined;
   const fields = Object.entries({ ...ids, place, placeRegionCode, remarks, employType }).filter(([, value]) => value);
   return {
     employee: { code: data.code!, name: data.name! },

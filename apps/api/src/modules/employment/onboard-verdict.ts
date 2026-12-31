@@ -36,7 +36,7 @@ export type OnboardTarget = {
   current: Row;
 };
 
-export type OnboardVerdict = Omit<ResolvedOnboardRow, 'byCode' | 'bySource'> & {
+export type OnboardVerdict = Omit<ResolvedOnboardRow, 'byCode' | 'bySource' | 'employTypeFilled'> & {
   /** overwrite 即 PERSON_EXISTS，可以勾选覆盖；failed 不可勾选，也没有目标和指纹。 */
   outcome: 'create' | 'overwrite' | 'failed';
   targetId: string | null;
@@ -144,7 +144,7 @@ export async function classifyOnboardRows(tx: Tx, ctx: ImportReader, input: unkn
     }
   }
   checkManagers(rows, await managersServing(tx, ctx.tenantId, rows));
-  return rows.map(({ byCode, bySource: _source, ...row }) => {
+  return rows.map(({ byCode, bySource: _source, employTypeFilled: _filled, ...row }) => {
     const none = { ...row, targetId: null, targetRevision: null, fingerprint: null, overwriteFields: [] };
     if (row.errors.length) return { ...none, outcome: 'failed' };
     const target = targets.get(byCode ?? '');
