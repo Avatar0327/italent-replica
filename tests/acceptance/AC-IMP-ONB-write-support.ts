@@ -24,7 +24,7 @@ import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
 import { JOB_OBJECT_CODES } from '../../apps/api/src/modules/permission/module-route-access.js';
 import { lockTenantInitGateShared } from '../../apps/api/src/tenant-init-gate.js';
-import { codes, precheckWorld, row, type Cells, type Person } from './AC-IMP-ONB-precheck-support.js';
+import { codes, hired, precheckWorld, row, type Cells, type Person } from './AC-IMP-ONB-precheck-support.js';
 import { seedLevelCreator } from './support/job-unit.js';
 import { cmd, tenantApi } from './support/tenant-api.js';
 
@@ -170,7 +170,7 @@ export async function writeWorld(db: Db) {
         [found[table]] = rowsOf(await tx.execute(digest(table, sql`t.tenant_id = ${tenantId}`)));
     });
     await withPlatform(db, async (tx) => {
-      [found.users] = rowsOf(await tx.execute(digest('users')));
+      for (const table of ['users', 'platform_audit_events']) [found[table]] = rowsOf(await tx.execute(digest(table)));
     });
     return found;
   };
@@ -221,6 +221,33 @@ export async function writeWorld(db: Db) {
           WHERE command_id LIKE ${`import:${batchId}:%`} ORDER BY command_id, action`),
       ),
     );
+  /** 建登录账号的两条审计：平台一条、租户一条，按完整命令号等值查。 */
+  const accountAudits = async (commandId: string) => {
+    const read = (table: string, action: string) => sql`SELECT action, object_id AS object
+      FROM ${sql.identifier(table)} WHERE command_id=${commandId} AND action=${action}`;
+    return {
+      platform: rowsOf(await withPlatform(db, (tx) => tx.execute(read('platform_audit_events', 'user.create')))),
+      tenant: rowsOf(await run((tx) => tx.execute(read('audit_events', 'tenant_user.provision')))),
+    };
+  };
+
+  const manualApi = tenantApi(db, { authorize: ctx.authorize, clock: ctx.clock });
+  let manuals = 0;
+  /** 同一个提交人走手工新建任职的真实接口：先建人，再新建入职。返回入职接口的状态、响应和人员 ID。 */
+  const manualHire = async (fields: object) => {
+    const code = `Manual${(manuals += 1)}`;
+    const loginEmail = code.toLowerCase() + '@example.com';
+    const send = (path: string, ifMatch: number, body: object) =>
+      manualApi.request('POST', '/api/tenant/employment/employees' + path, {
+        ...{ user: userId, tenant: tenantId, ifMatch, body },
+      });
+    const created = await send('', 0, { code, name: '合成' + code, loginEmail });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const { id } = (await created.json()) as { id: string };
+    const body = { kind: 'hire', mode: 'direct', effectiveDate: hired, fields, loginEmail };
+    const response = await send(`/${id}/businesses`, 1, body);
+    return { id, status: response.status, body: (await response.json()) as { error?: unknown } };
+  };
 
   type Grants = Record<string, unknown>[];
   type GrantTable = 'permission_profile_objects' | 'permission_profile_fields' | 'permission_profile_buttons';
@@ -334,7 +361,7 @@ export async function writeWorld(db: Db) {
 
   return {
     ...{ ...x, orgId, profileId, job, references, batch, resolve, write, add, snapshot, refused, refusedRow },
-    ...{ person, audits, without, withFields, lacking, member, membership },
+    ...{ person, audits, accountAudits, manualHire, without, withFields, lacking, member, membership },
   };
 }
 export type WriteWorld = Awaited<ReturnType<typeof writeWorld>>;
@@ -342,11 +369,16 @@ export type WriteWorld = Awaited<ReturnType<typeof writeWorld>>;
 /** 行错误：只比列号和原因码；不是 ImportUnitError 时原样返回，断言会直接显示差异。 */
 export const rowErrors = (error: unknown) => (error instanceof ImportUnitError ? error.errors : error);
 
-/** 对象级拒绝：403，且不能是行错误。 */
+/** 对象级拒绝：403，且不能是行错误。正文一并返回，供逐字比对。 */
 export const objectError = (error: unknown) => {
   if (!(error instanceof AppError) || error instanceof ImportUnitError) return error;
-  return { status: error.status, code: error.code, details: error.details };
+  const { status, code, message, details } = error;
+  return { status, code, message, details };
 };
+
+/** 内部错误：普通 Error。业务错误和行错误返回 null，断言会直接变红。 */
+export const internalError = (error: unknown) =>
+  error instanceof Error && !(error instanceof AppError) ? error.message : null;
 
 /** 错误对外能带出的全部文字。 */
 export const wording = (error: unknown) => {

@@ -13,7 +13,15 @@ import type * as Subsets from '../../apps/api/src/modules/personnel/subsets.js';
 import { onboardRefsHash } from '../../apps/api/src/modules/employment/onboard-precheck.js';
 import { loadJobObject } from '../../apps/api/src/modules/job/read-model.js';
 import { hired, issue, row, type Cells } from './AC-IMP-ONB-precheck-support.js';
-import { FULL, objectError, rowErrors, wording, writeWorld, type WriteWorld } from './AC-IMP-ONB-write-support.js';
+import {
+  FULL,
+  internalError,
+  objectError,
+  rowErrors,
+  wording,
+  writeWorld,
+  type WriteWorld,
+} from './AC-IMP-ONB-write-support.js';
 
 type Step = 'employee' | 'profile' | 'education' | 'account' | 'hire';
 /** 指定步骤的真实端口执行完以后再抛错，用来核对这一步已写的内容也会回滚。 */
@@ -91,6 +99,12 @@ async function failing<T>(step: Step, error: unknown, action: () => Promise<T>):
 }
 const taken = 'CONFLICT_APPEARED';
 const invalid = 'VALIDATION_FAILED';
+/** 解析时还没有占用者，写入前才出现。解析时就已命中的行另有用例（DEC-1629④）。 */
+async function occupied(cells: Cells, occupy: () => Promise<unknown>) {
+  const [found, batchId] = [await x.resolve(cells), await x.batch()];
+  await occupy();
+  return x.refused(() => x.write(found, batchId));
+}
 
 it('AC-IMP-ONB 5a C1 M-01a 只填必填列的一行，五处都读得回，没有教育经历', async () => {
   const found = await x.resolve({}, 1001);
@@ -149,8 +163,7 @@ it.each([
 });
 
 it('AC-IMP-ONB 5a C5 工号已被占用报 C 列，大小写不同也算', async () => {
-  await x.employee('Taken');
-  const error = await x.refusedRow({ C: 'tAKEN' });
+  const error = await occupied({ C: 'tAKEN' }, () => x.employee('Taken'));
   expect(rowErrors(error)).toEqual([issue('C', taken)]);
   expect(wording(error)).not.toMatch(/taken|库内/i);
 });
@@ -164,8 +177,7 @@ it('AC-IMP-ONB 5a C5 邮箱账号已绑别人报 E 列', async () => {
 
 it('AC-IMP-ONB 5a C5 原系统编码已被占用报 B 列；只差大小写不算占用', async () => {
   const id = await x.employee('Mapped');
-  await x.map({ Used: id });
-  const error = await x.refusedRow({ B: 'Used' });
+  const error = await occupied({ B: 'Used' }, () => x.map({ Used: id }));
   expect(rowErrors(error)).toEqual([issue('B', taken)]);
   expect(wording(error)).not.toMatch(new RegExp(`used|库内|${id}`, 'i'));
   expect((await x.person(await x.add({ B: 'used' }))).mappings).toMatchObject([{ sourceCode: 'used' }]);
@@ -174,10 +186,10 @@ it('AC-IMP-ONB 5a C5 原系统编码已被占用报 B 列；只差大小写不�
 it('AC-IMP-ONB 5a C5 看不见占用者的提交人：值有没有被占用，得到的错误逐字相同', async () => {
   const id = await x.employee('Hidden', x.orgId, 'hidden@example.com');
   await x.map({ HiddenSource: id });
-  const occupied: Cells[] = [{ C: 'HIDDEN' }, { E: 'hidden@example.com' }, { B: 'HiddenSource' }];
+  const hits: Cells[] = [{ C: 'HIDDEN' }, { E: 'hidden@example.com' }, { B: 'HiddenSource' }];
   const compare = async () => {
     const free = await x.refusedRow();
-    for (const cells of occupied) expect(wording(await x.refusedRow(cells))).toBe(wording(free));
+    for (const cells of hits) expect(wording(await x.refusedRow(cells))).toBe(wording(free));
     expect(wording(free)).not.toMatch(new RegExp(`hidden|库内|${id}`, 'i'));
     return free;
   };
@@ -262,12 +274,13 @@ it.each(['employee', 'profile', 'education', 'account', 'hire'] as const)(
 );
 
 it('AC-IMP-ONB 5a C6 最后一步映射失败也全部回滚；对照：不失败时停用成员启用、外部成员转内部', async () => {
-  await x.map({ Late: await x.employee('LateOwner') });
   for (const kind of ['stopped', 'external'] as const) {
-    const E = kind + '.mapping@example.com';
+    const owner = await x.employee('LateOwner' + kind);
+    const [B, E] = ['Late' + kind, kind + '.mapping@example.com'];
     const id = await x.member(E, kind);
     const before = await x.membership(id);
-    expect(rowErrors(await x.refusedRow({ ...FULL, N: '', B: 'Late', E }))).toEqual([issue('B', taken)]);
+    const error = await occupied({ ...FULL, N: '', B, E }, () => x.map({ [B]: owner }));
+    expect(rowErrors(error)).toEqual([issue('B', taken)]);
     expect(await x.membership(id)).toEqual(before);
     const saved = await x.person(await x.add({ E }));
     expect(saved.accounts).toMatchObject([{ userId: id, status: 'active', userType: 'internal' }]);
@@ -331,4 +344,67 @@ it('AC-IMP-ONB 5a C8 每次端口调用一个命令号，按命令号查得到�
   expect(seqs(other)).toEqual(['1', '2', '3', '4', '5']);
   expect(other.every(({ command }) => command.startsWith(`import:${second}:人员:1083:`))).toBe(true);
   expect(other[0]!.object).toBe(ids[2]);
+});
+
+it('AC-IMP-ONB 5a C6、C8 建账号的平台审计与租户审计同一个命令号；行失败回滚后两张表都查不到', async () => {
+  const found = await x.resolve({ X: '合成学校' }, 1084);
+  const batchId = await x.batch();
+  // 人员、档案、教育之后是账号，序号为 4
+  const command = `import:${batchId}:人员:1084:4`;
+  const none = { platform: [], tenant: [] };
+  for (const step of ['account', 'hire'] as const) {
+    const error = new Error('注入 ' + step);
+    expect(await failing(step, error, () => x.refused(() => x.write(found, batchId)))).toBe(error);
+    expect(await x.accountAudits(command)).toEqual(none);
+    expect(await x.audits(batchId)).toEqual([]);
+  }
+  const { accounts } = await x.person(await x.write(found, batchId));
+  const object = accounts[0]!.userId;
+  expect(await x.accountAudits(command)).toEqual({
+    platform: [{ action: 'user.create', object }],
+    tenant: [{ action: 'tenant_user.provision', object }],
+  });
+});
+
+const unresolved = '导入行尚未解析完成';
+const matched = '导入行已命中现有人员，不能按新增写入';
+it.each([
+  ['F', 'departmentId'],
+  ['H', 'positionId'],
+  ['I', 'postId'],
+  ['J', 'levelId'],
+  ['AA', 'employmentType'],
+  ['AB', 'directManagerId'],
+] as const)('AC-IMP-ONB 5a C5 DEC-1629④ %s 列有值却没有解析出 ID：按内部错误拒绝，零写入', async (column, key) => {
+  const [found, batchId] = [await x.resolve({ [column]: FULL[column] ?? 'ORG' }), await x.batch()];
+  const { [key]: id, ...ids } = found.ids;
+  expect(id, '原本应解析出 ID').toBeTruthy();
+  expect(internalError(await x.refused(() => x.write({ ...found, ids }, batchId)))).toBe(unresolved);
+  // 对照：同一行带着 ID 就能写入，由职位带出的职务不算填了 I 列
+  expect((await x.person(await x.write(found, batchId))).records).toHaveLength(1);
+});
+
+it.each([
+  ['工号', 'byCode', { C: 'hitCODE' }],
+  ['原系统人员编码', 'bySource', { B: 'HitSource' }],
+] as const)('AC-IMP-ONB 5a C5 DEC-1629④ %s已命中现有人员：按内部错误拒绝，零写入', async (_name, hit, cells) => {
+  const owner = await x.employee(hit === 'byCode' ? 'HitCode' : 'HitOwner');
+  if (hit === 'bySource') await x.map({ HitSource: owner });
+  const [found, batchId] = [await x.resolve(cells), await x.batch()];
+  expect(found).toMatchObject({ [hit]: owner });
+  const write = () => x.refused(() => x.write(found, batchId));
+  expect(internalError(await write())).toBe(matched);
+  // 缺写权的人仍先得到字段错误，不因命中而不同
+  const denied = await x.without({ employee: ['name'] }, write);
+  expect(rowErrors(denied)).toEqual([issue('D', 'FIELD_WRITE_FORBIDDEN')]);
+});
+
+it.each([
+  ['工号', 'byCode'],
+  ['原系统人员编码', 'bySource'],
+] as const)('AC-IMP-ONB 5a C5 DEC-1629④ 按%s命中后对方已改号、原值查不到占用：也不另建一个人', async (_name, hit) => {
+  const owner = await x.employee('Moved' + hit);
+  const found = { ...(await x.resolve()), [hit]: owner };
+  const batchId = await x.batch();
+  expect(internalError(await x.refused(() => x.write(found, batchId)))).toBe(matched);
 });
