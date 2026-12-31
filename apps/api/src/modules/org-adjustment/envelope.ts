@@ -40,17 +40,21 @@ export const linkageFields = {
   contract: ORG_ADJUSTMENT_CONTRACT_CONTAINER,
   dutyTransfer: 'transferItems.dutyTransfer',
 } as const;
-const isLinkage = ({ field }: Issue) => field === linkageFields.contract || field === linkageFields.dutyTransfer;
-/** 隐藏集合里的合同键：该行目标合同对读者不可见（hidden-rows.ts），行本身仍可能可见。 */
-export const hiddenContractKey = (itemId: string) => `contract:${itemId}`;
+/** 已判定读者看不到的联动问题：不论字段查看权都只给通用提示。 */
+const HIDDEN_LINKAGE = 'hiddenLinkage';
+const isLinkage = ({ field }: Issue) =>
+  field === linkageFields.contract || field === linkageFields.dutyTransfer || field === HIDDEN_LINKAGE;
+/** 隐藏集合里的联动键：该行目标合同或转交的下属对读者不可见（hidden-rows.ts），行本身仍可能可见。 */
+export const hiddenLinkageKey = (field: unknown, itemId: unknown) => `${String(field)}:${String(itemId)}`;
 
-/** 看不到的问题只留行身份和通用提示。 */
+/** 看不到的问题只留行身份和通用提示；`field` 是内部标记，裁剪时去掉。 */
 export const hiddenIssue = <R extends { section?: unknown; itemId?: unknown; seq?: unknown }>(row: R) => ({
   section: row.section as R['section'],
   itemId: row.itemId as R['itemId'],
   seq: row.seq as R['seq'],
   reason: 'VALIDATION_FAILED',
   message: HIDDEN_VALIDATION_MESSAGE,
+  field: HIDDEN_LINKAGE,
 });
 
 // DEC-1591：回执标出实际引用列，查看权与 projectPartTime 一致，两种职位共用同一表单字段。
@@ -82,7 +86,7 @@ const sourceFields = (issue: Issue, initiator = false): string[] => {
 /** DEC-1576：用内部字段来源标记披露条件，失败审计和公开回执只保留通用原因码；联动内容问题同口径（F-804）。 */
 function hidePositionMismatch(issue: Issue, viewable: Viewable) {
   const mismatch = issue.field === positionFields.transfer || issue.field === positionFields.partTime;
-  return (mismatch || isLinkage(issue)) && !sees(viewable, ...sourceFields(issue));
+  return issue.field === HIDDEN_LINKAGE || ((mismatch || isLinkage(issue)) && !sees(viewable, ...sourceFields(issue)));
 }
 
 export const ORG_CODE_DUPLICATE = 'ORG_CODE_DUPLICATE';
@@ -103,10 +107,17 @@ function hideUsedCode(issue: Issue, viewable: Viewable): Issue {
 /** 逐条裁剪问题；看得见时原样返回。 */
 export function trimIssues<T extends object>(issues: readonly T[], viewable: Viewable, initiator = false): T[] {
   const headOrgs = sees(viewable, 'approvalSubjectOrgId', 'adjustmentRange');
-  return issues.map((issue) => {
+  const hiddenRows = new Set<unknown>();
+  // 同一行看不到的联动问题只留首条，条数不带出隐藏了几项；截断在此之后（F-804）
+  const merged = issues.filter((issue) => {
+    const row = issue as Issue;
+    if (!isLinkage(row) || !hidePositionMismatch(row, viewable)) return true;
+    return !hiddenRows.has(row.itemId) && hiddenRows.add(row.itemId);
+  });
+  return merged.map((issue) => {
     if ('section' in issue) {
       const row = issue as Issue;
-      if (hidePositionMismatch(row, viewable)) return hiddenIssue(row) as T;
+      if (hidePositionMismatch(row, viewable)) return without(hiddenIssue(row), FIELD_KEY) as T;
       const shown = sees(viewable, ...sourceFields(row, initiator)) ? row : without(row, 'orgId');
       return hideUsedCode(without(shown, FIELD_KEY), viewable) as T;
     }
@@ -129,7 +140,7 @@ export function foldHiddenRowIssues<T extends object>(issues: readonly T[], hidd
     const relatedHidden = Array.isArray(related) && related.every((id) => hiddenItemIds.has(id));
     if (hiddenItemIds.has(row.itemId as string) || relatedHidden) {
       hasHidden = true;
-    } else if (row.field === linkageFields.contract && hiddenItemIds.has(hiddenContractKey(row.itemId as string))) {
+    } else if (hiddenItemIds.has(hiddenLinkageKey(row.field, row.itemId))) {
       visible.push(hiddenIssue(row) as T);
     } else {
       visible.push(Array.isArray(related) ? (without(row, 'relatedTransferIds') as T) : issue);

@@ -15,12 +15,19 @@ import { AppError } from '../../errors.js';
 import type { TenantRouteDeps } from '../../routes.js';
 import type { TenantEnv } from '../../tenant-context.js';
 import { parseBody, revision, uuidParam } from '../job/context.js';
+import { foreignVisibility } from '../approval/foreign-fields.js';
 import { getModuleViewableFields, getModuleViewableFieldsInTransaction } from '../permission/module-access.js';
 import { trimError } from './envelope.js';
 import type { ScopeBusinessContext } from '../permission/module-contracts.js';
 import { button, objectContext, writeFields } from '../permission/module-route-access.js';
 import { ADJUSTMENT_NOT_FOUND, HEAD_BUTTONS } from './access.js';
-import { hiddenItemIds, hiddenTransferIds, ROW_NOT_FOUND, transferSectionShown } from './hidden-rows.js';
+import {
+  hiddenContracts,
+  hiddenItemIds,
+  hiddenTransferIds,
+  ROW_NOT_FOUND,
+  transferSectionShown,
+} from './hidden-rows.js';
 import { rebaseTransferItem } from './transfer-rebase.js';
 import { loadAdjustment, type AdjustmentView } from './service.js';
 import { LINKAGE_CODE, transferGate } from './transfer-access.js';
@@ -175,7 +182,13 @@ async function transferCommand(
         return { status: written.status, body: written.result };
       } catch (error) {
         // 越界等错误带出的组织 ID 随命中字段的查看权（来源 / 目标部门随 transferItems.departmentId，第 6 轮 P2-1）
-        throw trimError(error, await getModuleViewableFieldsInTransaction(deps, ctx, OBJECT, tx));
+        const fields = await getModuleViewableFieldsInTransaction(deps, ctx, OBJECT, tx);
+        const { contractRow } = error as { contractRow?: TransferItem };
+        if (!contractRow) throw trimError(error, fields);
+        // 目标合同读者一个字段都看不到时只给通用提示，与整单校验同一判断（F-804）
+        const viewer = { fields, foreign: foreignVisibility(deps, ctx, tx) };
+        const hidden = await hiddenContracts(tx, ctx.tenantId, viewer, [contractRow]);
+        throw trimError(error, hidden.length ? new Set() : fields);
       }
     },
   });

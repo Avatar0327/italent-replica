@@ -1,13 +1,12 @@
 /**
  * 调动明细的职责转交、变更合同内容（F-804，DEC-1630、DEC-1631）：本人保存这一行时、整单校验时各判一次，
- * 判断函数与直接调动、生效执行同一份。内容按系统身份判：操作人的范围由保存、提交的授权链先判；
- * 整单的读者看不见某个下属不算内容不合规，读者看不到的字段由 envelope.ts 换成通用提示。
+ * 判断函数与直接调动、生效执行同一份。按当前操作人的身份判，但不带数据范围：操作人的范围由保存、提交的授权链先判；
+ * 整单的读者看不见某个下属不算内容不合规，读者看不到的字段、合同和下属由 envelope.ts 换成通用提示。
  */
 import { isDeepStrictEqual } from 'node:util';
 import type { Tx } from '@italent/db';
 import { tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
-import { SYSTEM_USER_ID } from '../../system-actor.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { validateContractChange } from '../transfer/linkage/contract.js';
 import { validateDutyTransfer } from '../transfer/linkage/validation.js';
@@ -28,19 +27,12 @@ const CONTENT_REASONS = new Set<unknown>([
   'TRANSFER_ORG_ROLE_NOT_HELD',
 ]);
 
-type At = Pick<WriteContext, 'tenantId' | 'timezone' | 'now'>;
+type At = Pick<WriteContext, 'tenantId' | 'userId' | 'timezone' | 'now'>;
 
 /** 判定日（DEC-1630）：普通行按租户当日，同日就地改的行按生效日；合同按当时数据判，不分日期。 */
 async function contentCheck(tx: Tx, at: At, effectiveDate: string, rows: readonly TransferItem[]) {
-  const { tenantId, timezone, now } = at;
-  const ctx: EmploymentContext = {
-    tenantId,
-    timezone,
-    now,
-    userId: SYSTEM_USER_ID,
-    commandId: '',
-    expectedRevision: 0,
-  };
+  const { tenantId, userId, timezone, now } = at;
+  const ctx: EmploymentContext = { tenantId, userId, timezone, now, commandId: '', expectedRevision: 0 };
   const duties = rows.filter((row) => row.linkage?.dutyTransfer).map((row) => row.id);
   const sameDay = await sameDayEntryIds(tx, tenantId, duties, effectiveDate);
   const today = tenantLocalDate(now, timezone);
@@ -77,7 +69,9 @@ export async function assertTransferContent(
       await check(after, part);
     } catch (error) {
       if (!(error instanceof AppError) || !CONTENT_REASONS.has(reasonOf(error))) throw error;
-      throw new AppError(error.code, error.message, { reason: reasonOf(error), field: linkageFields[part] });
+      const shown = new AppError(error.code, error.message, { reason: reasonOf(error), field: linkageFields[part] });
+      // 所在行只给出口判读者看不看得到目标合同，不进 details
+      throw part === 'contract' ? Object.assign(shown, { contractRow: after }) : shown;
     }
   }
 }
@@ -85,14 +79,14 @@ export async function assertTransferContent(
 /** 整单校验：逐行判，两项各报各的；只收内容不合规的那几种，其余错误照抛。 */
 export async function transferContentIssues(
   tx: Tx,
-  { tenantId, timezone, view }: ItemWorld,
+  { tenantId, operator, view }: ItemWorld,
   now: Date,
   rows: readonly TransferItem[],
 ): Promise<ItemIssue[]> {
   const linked = rows.filter((row) => PARTS.some((part) => row.linkage?.[part]));
   if (!linked.length) return [];
-  if (!timezone) throw new Error('整单校验缺少租户时区');
-  const check = await contentCheck(tx, { tenantId, timezone, now }, view.effectiveDate, linked);
+  if (!operator) throw new Error('整单校验缺少操作人和租户时区');
+  const check = await contentCheck(tx, { ...operator, tenantId, now }, view.effectiveDate, linked);
   const issues: ItemIssue[] = [];
   for (const row of linked) {
     const base = { section: 'transfer', itemId: row.id, seq: row.seq } as const;

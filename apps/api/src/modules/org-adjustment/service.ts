@@ -173,8 +173,8 @@ export async function voidAdjustment(tx: Tx, ctx: WriteContext, id: string): Pro
 }
 
 /** 整单只读校验（路由 7）：按库里的头与明细。 */
-export async function checkAdjustment(tx: Tx, tenantId: string, view: AdjustmentView, now: Date, timezone: string) {
-  return checkWorld(tx, await loadWorld(tx, tenantId, view, timezone), now);
+export async function checkAdjustment(tx: Tx, ctx: Omit<WriteContext, 'now'>, view: AdjustmentView, now: Date) {
+  return checkWorld(tx, await loadWorld(tx, ctx.tenantId, view, ctx), now);
 }
 
 /**

@@ -75,6 +75,8 @@ const INITIATOR = 'hr';
 export interface TransferAuthorityDeps {
   readonly authorize: Authorizer;
   readonly clock: () => Date;
+  /** 只由提交、重提两个入口显式传：已删除的目标合同此处放行，留给整单校验按行列出（DEC-1631②）。 */
+  readonly submission?: boolean;
 }
 
 /** 内容列 → 调动明细字段编码（§6.3 逐字段写权）；虚线经理随直线经理。 */
@@ -167,7 +169,7 @@ function employment(tx: Tx, { deps, base }: Env): Promise<EmploymentContext> {
 /** 联动目标范围（合同）：新旧任一侧有合同才解析，事务内。 */
 async function linkageAccess(
   tx: Tx,
-  { deps, record }: Env,
+  { deps }: Env,
   ctx: EmploymentContext,
   ...sides: (LinkageOptions | null | undefined)[]
 ) {
@@ -179,8 +181,7 @@ async function linkageAccess(
     CONTRACT_OBJECT,
     `${CONTRACT_OBJECT}.list`,
   );
-  // 只有提交、重提的逐行判权带 record
-  return { contractScope, deletedContract: Boolean(record) } satisfies LinkageAccess;
+  return { contractScope, deletedContract: deps.submission } satisfies LinkageAccess;
 }
 
 /** 旧值一侧：职责转交改写的下属经理 / 组织角色字段，旧选项里出现过的也要有当前编辑权（authorizeLinkageWrite 只看新值）。 */

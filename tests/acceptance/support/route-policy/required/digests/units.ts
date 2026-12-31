@@ -1735,11 +1735,11 @@ export const DIGESTS: Digests = {
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id': '7b91e0bea590',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/org-items/:itemId': '659d36774669',
     'route:POST /api/tenant/org-adjustment/adjustments': '234982b51da9',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/check': 'b6683e343447',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/check': '2eebaa235558',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': '3ea7fd61a0e8',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': '8dc64a57bb38',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'dcacff2e26d3',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': 'fbb4559adbd8',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': '74a2c7ec137c',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
   },
@@ -1764,7 +1764,7 @@ export const DIGESTS: Digests = {
     'route:DELETE /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId': 'd4d2d0f3e1a0',
     'route:PATCH /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId': '2b6fbd7e0147',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/transfer-items': '36cf456304f7',
-    transferCommand: '405e0a0b3cee',
+    transferCommand: '597050285e7f',
   },
   'apps/api/src/modules/org/employment-linkage.ts': {
     authorizeOrgEmploymentReplay: 'fc158c7c64c2',
@@ -4006,7 +4006,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
     '5f2ac958f3ef',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
-    '2743c3038a52',
+    'ba0d36698964',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/void':
     'b17c3833a45e',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':
@@ -4030,7 +4030,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     '93cbe9a06d93',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/transfer-items':
     'b2241d1c8678',
-  'apps/api/src/modules/org-adjustment/transfer-routes.ts#transferCommand': '18e26192b37b',
+  'apps/api/src/modules/org-adjustment/transfer-routes.ts#transferCommand': 'fa2058e6ddca',
   'apps/api/src/modules/org/employment-linkage.ts#authorizeOrgEmploymentReplay': 'e8222d212587',
   'apps/api/src/modules/org/legal-entity.ts#maySetLegalEntity': '64702e53c598',
   'apps/api/src/modules/org/routes.ts#OBJECT': '962a8dd9a03e',

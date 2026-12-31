@@ -323,7 +323,7 @@ async function edit(tx: Tx, ctx: ApprovalContext, id: string, fields: Row) {
   const patches = parseItems(fields);
   const transferPatches = parseTransfers(fields);
   const next: AdjustmentView = head ? { ...view, ...head } : view;
-  const world = await loadWorld(tx, ctx.tenantId, next, ctx.timezone);
+  const world = await loadWorld(tx, ctx.tenantId, next, ctx);
   const judge = partTimeJudge(tx, ctx, { ...world, view }, partTimes);
   if (partTimes.size) {
     const plan = planPositionEdits(world, fields);
@@ -536,7 +536,7 @@ export async function assertApprovable(tx: Tx, ctx: ApprovalContext, id: string)
     async () => {
       const view = await loadAdjustment(tx, ctx.tenantId, id);
       if (!view) throw new AppError('NOT_FOUND', '组织调整申请不存在');
-      const world = await loadWorld(tx, ctx.tenantId, view, ctx.timezone);
+      const world = await loadWorld(tx, ctx.tenantId, view, ctx);
       await assertWhole(tx, world, ctx.now, approverReadable(tx, ctx));
     },
     id,
