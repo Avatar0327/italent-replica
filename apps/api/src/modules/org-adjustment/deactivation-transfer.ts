@@ -382,6 +382,7 @@ async function dropRows(
     (row) => !row.generatedByItemId && row.positionItemId && deleting.has(row.positionItemId),
   );
   if (referenced) throw new AppError('CONFLICT', '职位明细已被引用', { reason: 'ORG_ADJUSTMENT_ITEM_REFERENCED' });
+  if (ctx.judgeOnly) return { transfers, positions, removedPartTimes };
 
   for (const row of transfers) {
     await deleteTransfer(tx, row);
@@ -460,6 +461,19 @@ function planPartTimes(
   return rows.slice(world.partTimes.length);
 }
 
+/** 职位行落库后给出保存人员用的门禁；快照里不落库，改从内存里取复制行（F-800）。 */
+async function savingGate(
+  tx: Tx,
+  ctx: WriteContext,
+  { view, positions }: ItemWorld,
+  gate: TransferGate,
+  changes: readonly PositionChange[],
+) {
+  if (ctx.judgeOnly) return gate.generated({ positions: [...positions, ...changes.map(({ after }) => after!)] });
+  for (const change of changes) await persistPosition(tx, ctx, view, change);
+  return gate.generated();
+}
+
 export async function generate(
   tx: Tx,
   ctx: WriteContext,
@@ -510,7 +524,7 @@ export async function generate(
     ...positions.map((info, index) => stopPosition(ctx, view, item, info, last + copies.size + index + 1)),
   ].map((after): PositionChange => ({ before: null, after }));
   await gate.authorizePositions(tx, view, changes);
-  for (const change of changes) await persistPosition(tx, ctx, view, change);
+  const saving = await savingGate(tx, ctx, world, gate, changes);
   const prepared = [];
   for (const person of people) {
     const draft: TransferContent = {
@@ -521,10 +535,11 @@ export async function generate(
       levelId: person.fields.levelId ?? null,
       directManagerId: person.fields.directManagerId ?? null,
     };
-    prepared.push({ person, draft, input: await generated.save(tx, view, person.employeeId, draft, null) });
+    prepared.push({ person, draft, input: await saving.save(tx, view, person.employeeId, draft, null) });
   }
-  const scope = { adjustmentId: view.id, subjectOrgId: view.approvalSubjectOrgId };
   const created: TransferItem[] = [];
+  if (ctx.judgeOnly) return { removed: [], created, positions: changes, createdPartTimes };
+  const scope = { adjustmentId: view.id, subjectOrgId: view.approvalSubjectOrgId };
   for (const { person, draft, input } of prepared) {
     const base = await captureBaseline(tx, ctx.tenantId, person.employeeId, view.effectiveDate);
     const seq = await nextTransferSeq(tx, ctx.tenantId, view.id);

@@ -424,7 +424,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('DEC-1608 PG 双连接换权', (
     });
     const res = await call.send();
     expect(written).toBeDefined();
-    await refused(call, 403, res, written);
+    // 命令后的快照只看得到换权之后：兼职员工已在范围外，与陌生明细同一 404
+    expect((await refused(call, 404, res, written)).text).toBe(await stranger(call));
     expect(gate?.commits()).toBe(1);
   });
 });

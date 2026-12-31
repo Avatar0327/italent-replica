@@ -557,7 +557,8 @@ export function transferGate(
     reach: (tx, employeeId, target) => reachEmployee(tx, env, employeeId, target),
     authorizeRetarget: (tx, view, row, draft) => authorizeRetarget(tx, env, view, row, draft),
     authorizePositions: (tx, view, changes) => authorizePositions(tx, env, view, changes),
-    generated: () => generatedGate({ ...env, button: undefined, positionSides: undefined }),
+    generated: (state) =>
+      generatedGate({ ...env, button: undefined, positionSides: state && { before: state, after: state } }),
     /** 提交 / 重提：库里的行按新建口径（before = null）再判；保存类重放带上台账里的变更前的行，新旧两侧都判。 */
     async rejudge(tx, view, rows, previous) {
       for (const [index, row] of rows.entries()) {
