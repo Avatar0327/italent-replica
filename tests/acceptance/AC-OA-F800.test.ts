@@ -881,16 +881,43 @@ describe('P2-3 改目标：关口和生成只认旧侧处理完之后读到的�
       expect(await partsOf(call)).toEqual([[employeeId, call.w.a]]);
     });
 
-    it.each(['生产关口', '关口放行'])('期间兼职被结束，%s：成功，只生成主职', async (kind) => {
+    const onlyPrimary = async (call: Scene) => {
+      expect(await call.w.transfers()).toMatchObject([{ employee_id: call.primary, department_id: call.w.a }]);
+      expect(await partsOf(call)).toEqual([]);
+    };
+
+    it('期间兼职被结束，关口放行：成功，只生成主职', async () => {
       const call = await scene('改目标', false);
-      const { w, primary } = call;
       await call.join();
-      if (kind === '生产关口') call.gate.mockRestore();
       const gate = colleague(call, () => end(call));
       await success(await call.send());
       expect(gate.times()).toBe(1);
-      expect(await w.transfers()).toMatchObject([{ employee_id: primary, department_id: w.a }]);
-      expect(await partsOf(call)).toEqual([]);
+      await onlyPrimary(call);
+    });
+
+    it('快照后新增、判旧侧期间又结束，生产关口：命令里提前读到的不算数，成功，只生成主职', async () => {
+      const call = await scene('改目标', false);
+      call.gate.mockRestore();
+      const employeeId = await call.w.hireIn(call.w.a);
+      const gate = colleague(call, () => end(call));
+      const lock = locks.advisoryLockSharedPair;
+      vi.spyOn(locks, 'advisoryLockSharedPair').mockImplementationOnce(async (tx, ...keys) => {
+        await success(await add(call, employeeId));
+        expect(gate.colleagues).not.toContain(await gate.pid(tx));
+        return lock(tx, ...keys);
+      });
+      await success(await call.send());
+      expect(gate.times()).toBe(1);
+      await onlyPrimary(call);
+    });
+
+    it('对照：快照时就有兼职，生产关口在快照里直接回 409，不再进命令判旧侧', async () => {
+      const call = await scene('改目标', false);
+      call.gate.mockRestore();
+      await call.join();
+      const gate = colleague(call, () => end(call));
+      expect(JSON.parse((await refused(call, 409)).text)).toEqual(blockedBody);
+      expect(gate.times()).toBe(0);
     });
   });
 });
