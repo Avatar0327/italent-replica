@@ -389,6 +389,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/transfer-items.ts#DEACTIVATION_TRANSFER',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#deactivationChanged': ['#changedKeys'],
+  'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#draftFor': [
+    '#TRANSFER_TYPE',
+    'apps/api/src/modules/org-adjustment/transfer-items.ts#EMPTY',
+  ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#dropRows': [
     'apps/api/src/modules/org-adjustment/part-time-items.ts#persistPartTime',
     'apps/api/src/modules/org-adjustment/position-items.ts#persistPosition',
@@ -407,9 +411,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/position-items.ts#persistPosition',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#generate': [
-    '#TRANSFER_TYPE',
     '#assertPositionRows',
     '#copyPosition',
+    '#draftFor',
     '#notAvailable',
     '#partTimeSides',
     '#placements',
@@ -422,7 +426,6 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#insertTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#nextTransferSeq',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#DEACTIVATION_TRANSFER',
-    'apps/api/src/modules/org-adjustment/transfer-items.ts#EMPTY',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferInRange',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferLimit',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#captureBaseline',
@@ -438,7 +441,13 @@ export const GRAPH: Graph = {
     '#resolvePlacement',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#limitExceeded': ['#POSITION_LIMIT'],
-  'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#mergeSides': [
+  'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#mergedJudge': [
+    '#draftFor',
+    '#partTimeSides',
+    '#peopleIn',
+    '#readSubtree',
+    '#transferType',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#blocksDeactivation',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
   ],
@@ -448,6 +457,11 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#notAvailable': ['#NOT_AVAILABLE'],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#partTimeSides': [
     'packages/domain/src/contracts/rules.ts#addDays',
+  ],
+  'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#peopleIn': [
+    'apps/api/src/modules/employment/org-people.ts#activeEmployees',
+    'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    '#uuidArray',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#placementHolds': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
@@ -469,13 +483,11 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/part-time-items.ts#newPartTimeItem',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#population': [
-    'apps/api/src/modules/employment/org-people.ts#activeEmployees',
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
-    'apps/api/src/modules/employment/record-store.ts#rowsOf',
     '#POSITION_LIMIT',
     '#enabledPositionsIn',
     '#limitExceeded',
-    '#uuidArray',
+    '#peopleIn',
     'apps/api/src/modules/org-adjustment/transfer-items.ts#assertTransferLimit',
     'apps/api/src/modules/org/validation.ts#invalid',
   ],
@@ -509,17 +521,13 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#stopPosition': ['#generatedPosition'],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#syncDeactivationRows': [
-    '#assertTransferType',
+    '#checkedSubtree',
     '#deactivationChanged',
     '#dropRows',
     '#generate',
     '#generatesTransfers',
-    '#mergeSides',
-    '#notAvailable',
-    '#readSubtree',
+    '#mergedJudge',
     '#transferType',
-    'apps/api/src/modules/org-adjustment/part-time-items.ts#blocksDeactivation',
-    'apps/api/src/modules/org-adjustment/transfer-items.ts#DEACTIVATION_TRANSFER',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#transferType': [
     '#TRANSFER_TYPE',

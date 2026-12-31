@@ -226,6 +226,15 @@ async function checkedSubtree(tx: Tx, world: ItemWorld, item: OrgItem) {
   return subtree;
 }
 
+/** 整支在生效日在职的主职人员。 */
+async function peopleIn(tx: Tx, { tenantId, view }: ItemWorld, ids: readonly string[]) {
+  const found = rowsOf<{ id: string }>(
+    await tx.execute(sql`SELECT c.id FROM (${activeEmployees(tenantId, view.effectiveDate)}) c
+      WHERE c.department_id = ANY(${uuidArray(ids)}) ORDER BY c.id LIMIT 501`),
+  );
+  return found.map((row) => row.id);
+}
+
 /**
  * 整支的人员与待停用职位（与落点无关，P2-4）：提交 / 执行前按它比对集合，生成也从它出发。
  * `reach` 在人员收集后、任何职位查询之前被调用，让调用方先对每名人员连同目标做授权（范围外 404 先于 409，P2-1）。
@@ -238,16 +247,13 @@ async function population(
 ): Promise<Population> {
   const { tenantId, view } = world;
   const date = view.effectiveDate;
-  const found = rowsOf<{ id: string }>(
-    await tx.execute(sql`SELECT c.id FROM (${activeEmployees(tenantId, date)}) c
-      WHERE c.department_id = ANY(${uuidArray(ids)}) ORDER BY c.id LIMIT 501`),
-  );
-  await reach(found.map((row) => row.id));
+  const found = await peopleIn(tx, world, ids);
+  await reach(found);
   assertTransferLimit(found.length);
   const positions = await enabledPositionsIn(tx, tenantId, ids, date);
   if (positions.length > POSITION_LIMIT) throw limitExceeded();
   const people: Person[] = [];
-  for (const { id } of found) {
+  for (const id of found) {
     const record = await findCurrentRecord(tx, tenantId, id, date);
     if (!record?.fields.departmentId)
       throw invalid('employeeId', '员工在生效日没有现行任职或所属部门，不能生成调动明细');
@@ -291,11 +297,8 @@ async function placements(tx: Tx, tenantId: string, date: string, orgId: string 
 }
 
 async function transferType(tx: Tx, tenantId: string, date: string) {
-  return (await readTransferCatalog(tx, tenantId, date)).types.find((entry) => entry.code === TRANSFER_TYPE);
-}
-
-function assertTransferType(type: unknown) {
-  if (type) return;
+  const type = (await readTransferCatalog(tx, tenantId, date)).types.find((entry) => entry.code === TRANSFER_TYPE);
+  if (type) return type;
   throw new AppError('VALIDATION_FAILED', '预置调动类型“跨部门调动”已停用，请先启用后再生成停用转移明细', {
     reason: 'ORG_ADJUSTMENT_DEACTIVATION_TRANSFER_TYPE_DISABLED',
   });
@@ -474,6 +477,15 @@ async function savingGate(
   return gate.generated();
 }
 
+/** 生成的调动行共用的内容；职位、职务、职级、经理按人另填。 */
+const draftFor = (item: OrgItem, formId: string): TransferContent => ({
+  ...EMPTY,
+  departmentId: item.transferToOrgId,
+  departmentItemId: item.transferToItemId,
+  transferTypeCode: TRANSFER_TYPE,
+  formId,
+});
+
 export async function generate(
   tx: Tx,
   ctx: WriteContext,
@@ -487,13 +499,7 @@ export async function generate(
   const view = world.view;
   const kept = world.transfers;
   const target = { orgId: item.transferToOrgId, orgItemId: item.transferToItemId };
-  const base: TransferContent = {
-    ...EMPTY,
-    departmentId: target.orgId,
-    departmentItemId: target.orgItemId,
-    transferTypeCode: TRANSFER_TYPE,
-    formId,
-  };
+  const base = draftFor(item, formId);
   // 授权先判（P2-1）：每名人员连同“转移到”目标按调动同一套目标任职范围判过，才查任何候选职位
   let createdPartTimes: GeneratedBasis['createdPartTimes'];
   const { parts } = subtree;
@@ -557,26 +563,26 @@ export async function generate(
 }
 
 /**
- * DEC-1607：改目标时旧、新两侧兼职并成一组，全部可达后判主职（旧在前、新在后），最后判兼职写权，再清理旧行。
- * 调动类型停用的 400 仍排在旧侧主职之后，不抢在范围外的 404 之前。
+ * DEC-1607、1616：改目标且关口放行、任一侧有兼职时，两侧兼职并成一组，全部可达后判主职（旧在前、新在后），最后判兼职写权；
+ * 其余情况返回空，旧侧单独判。调动类型停用的 400 仍排在旧侧主职之后，不抢在范围外的 404 之前。
+ * DEC-1621：提前读的整支只选路径、只多判一遍新侧的权；关口和生成一律用旧侧处理完之后的读取，并按那次读取再判权。
  */
-function mergeSides(gate: TransferGate, assertType: () => void, drop: (judge: JudgeParts) => Promise<void>) {
-  const authorizeParts: TransferGate['authorizeParts'] = async (tx, view, rows, primary, sources = new Map()) => {
-    let created: GeneratedPartTime[] = [];
-    await drop(async (old, oldPrimary) => {
-      const prior = old.length ? await partTimeSources(tx, old[0]!.tenantId, sourceIds(old), view.effectiveDate) : [];
-      const both = async () => {
-        await oldPrimary();
-        assertType();
-        await primary();
-      };
-      const saved = await gate.authorizeParts(tx, view, [...old, ...rows], both, new Map([...prior, ...sources]));
-      created = saved.slice(old.length);
-      return saved.slice(0, old.length);
-    });
-    return created;
+async function mergedJudge(tx: Tx, world: ItemWorld, gate: TransferGate, item: OrgItem) {
+  const { tenantId, view } = world;
+  const { ids, parts } = await readSubtree(tx, world, item);
+  const own = world.partTimes.some((row) => row.generatedByItemId === item.id);
+  if (blocksDeactivation(parts) || !(parts.size || own)) return undefined;
+  const judge: JudgeParts = async (old, oldPrimary) => {
+    const both = async () => {
+      await oldPrimary();
+      const draft = draftFor(item, (await transferType(tx, tenantId, view.effectiveDate)).formId);
+      for (const id of await peopleIn(tx, world, ids)) await gate.generated().reach(tx, id, { view, draft });
+    };
+    const prior = await partTimeSources(tx, tenantId, sourceIds(old), view.effectiveDate);
+    const rows = [...old, ...partTimeSides(parts, item, view.effectiveDate)];
+    return (await gate.authorizeParts(tx, view, rows, both, new Map([...prior, ...parts]))).slice(0, old.length);
   };
-  return { ...gate, authorizeParts };
+  return judge;
 }
 
 /**
@@ -600,38 +606,25 @@ export async function syncDeactivationRows(
     ...world,
     transfers: [...world.transfers.filter((row) => !done.removed.includes(row)), ...done.created],
   };
-  const drop = (judge?: JudgeParts) => dropRows(tx, ctx, live, gate, lead.id, judge);
-  const own = (row: { generatedByItemId: string | null }) => row.generatedByItemId === lead.id;
-  const subtree = after && generatesTransfers(after) ? await readSubtree(tx, world, after) : undefined;
-  const blocked = subtree && blocksDeactivation(subtree.parts);
-  // DEC-1616：关口会拦的照原次序，旧侧整个判完再回 409；放行且任一侧有兼职的才合并判权。
-  const merged = before && subtree && !blocked && (subtree.parts.size > 0 || world.partTimes.some(own));
-  let dropped = merged ? undefined : await drop();
-  let made: GeneratedBasis | undefined;
-  if (after && subtree) {
-    const type = await transferType(tx, ctx.tenantId, world.view.effectiveDate);
-    if (!merged) assertTransferType(type);
-    if (blocked) throw notAvailable();
-    const transfers = live.transfers.filter((row) => !own(row) || row.generatedReason !== DEACTIVATION_TRANSFER);
-    const positions = world.positions.filter((row) => !own(row));
-    const remaining = { ...live, transfers, positions, partTimes: world.partTimes.filter((row) => !own(row)) };
-    const merging = mergeSides(
-      gate,
-      () => assertTransferType(type),
-      async (judge) => {
-        dropped = await drop(judge);
-      },
-    );
-    made = await generate(tx, ctx, remaining, merged ? merging : gate, after, subtree, type?.formId ?? '');
-  }
-  const { transfers: removed, positions, removedPartTimes } = dropped!;
+  const merged = before && after && generatesTransfers(after) ? await mergedJudge(tx, world, gate, after) : undefined;
+  const dropped = await dropRows(tx, ctx, live, gate, lead.id, merged);
+  const removed = [...done.removed, ...dropped.transfers];
+  const positions = [...(done.positions ?? []), ...dropped.positions];
+  const { removedPartTimes } = dropped;
+  if (!after || !generatesTransfers(after)) return { ...done, removed, positions, removedPartTimes };
+  const kept = live.transfers.filter((row) => !dropped.transfers.includes(row));
+  const rest = world.positions.filter((row) => row.generatedByItemId !== after.id);
+  const partTimes = world.partTimes.filter((row) => row.generatedByItemId !== after.id);
+  const type = await transferType(tx, ctx.tenantId, world.view.effectiveDate);
+  const subtree = await checkedSubtree(tx, world, after);
+  const remaining = { ...live, transfers: kept, positions: rest, partTimes };
+  const made = await generate(tx, ctx, remaining, gate, after, subtree, type.formId);
   return {
-    ...done,
     removedPartTimes,
-    ...(made && { createdPartTimes: made.createdPartTimes }),
-    removed: [...done.removed, ...removed],
-    created: [...done.created, ...(made?.created ?? [])],
-    positions: [...(done.positions ?? []), ...positions, ...(made?.positions ?? [])],
+    createdPartTimes: made.createdPartTimes,
+    removed,
+    created: [...done.created, ...made.created],
+    positions: [...positions, ...(made.positions ?? [])],
   };
 }
 
