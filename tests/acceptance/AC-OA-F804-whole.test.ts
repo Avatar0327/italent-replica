@@ -22,8 +22,10 @@ import {
 } from './AC-OA-F804-support.js';
 import { BASE, only, onlyPeople } from './AC-OA-head-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
+import { uniqueSuffix } from './support/unique.js';
 
 const db = useTestDb();
+const POSITION = 'transferItems.positionId';
 const world = (label: string) => setup(db().db, `f804w-${label}`);
 /** 单上另有一条不带联动的调动行：审批人改的是它，出问题的行没人动。 */
 const plainRow = async (f: F804) => f.save({}, await f.w.staff(f.w.a));
@@ -314,5 +316,207 @@ describe('AC-OA-F804 执行', () => {
     expect(await executed(f)).toMatchObject([
       { execution_result: 2, execution_reason: why.reason, execution_message: why.message },
     ]);
+  });
+});
+
+/** 读者的任职范围收到甲组织的这几个人，其余人（含乙组织的下属）都看不到。 */
+const onlySees = (f: F804, ...people: string[]) => void (f.w.access.employment = onlyPeople(f.w.a, ...people));
+
+describe('AC-OA-F804 看不到的下属：照旧拦下，只给通用提示', () => {
+  /** 乙组织的一名下属：职责转交保存时向调动人汇报，之后改向别人汇报。 */
+  async function away(label: string) {
+    const f = await world(label);
+    const { id: employeeId } = await f.w.employee('ZZ_乙组织下属');
+    await f.w.hire(employeeId, { departmentId: f.w.b, directManagerId: f.mover });
+    const itemId = await f.save(f.report(f.receiver, employeeId));
+    const colleague = await f.w.staff(f.w.a);
+    const plain = await f.save({}, colleague);
+    return { ...f, itemId, colleague, plain, employeeId, leave: () => f.setManager(employeeId, f.other) };
+  }
+
+  it('路由 7：范围内给具体原因，移出范围后只给通用提示', async () => {
+    const f = await away('unseen-check');
+    await f.leave();
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, NOT_REPORTING)]);
+    onlySees(f, f.mover, f.colleague);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, GENERIC)]);
+  });
+
+  it('路由 7：两名下属只看得到不合规的那名，同样只给通用提示', async () => {
+    const f = await away('unseen-mixed');
+    const receiverId = f.receiver;
+    const subordinates = [f.employeeId, f.subordinate].map((employeeId) => ({
+      employeeId,
+      receiverId,
+      relation: 'direct',
+    }));
+    const linkage = { dutyTransfer: { subordinates, orgRoles: [] } };
+    expect((await f.w.patchTransfer(f.id, f.itemId, { linkage })).status).toBe(200);
+    await f.setManager(f.subordinate, f.other);
+    onlySees(f, f.mover, f.colleague, f.subordinate);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, GENERIC)]);
+  });
+
+  it.each(ENTRIES.slice(2))('$name：范围内给具体原因，移出范围后只给通用提示', async ({ name, prepare, send }) => {
+    const f = await away(`unseen-${name}`);
+    await prepare(f);
+    await f.leave();
+    const seen = await rejected(f, 400, () => send(f, f.plain));
+    expect(seen).toEqual(envelope(issue(f.itemId, 1, NOT_REPORTING)));
+    onlySees(f, f.mover, f.colleague);
+    const error = await rejected(f, 400, () => send(f, f.plain));
+    expect(error).toEqual(envelope(issue(f.itemId, 1, GENERIC)));
+  });
+
+  /** 逐行判权按下属任职所在部门放行，整单校验按下属本人判：本人已不在范围内。 */
+  it.each(ENTRIES.slice(0, 2))('$name：范围内给具体原因，移出范围后只给通用提示', async ({ name, prepare, send }) => {
+    const f = await world(`unseen-${name}`);
+    const itemId = await f.save(f.report());
+    await prepare(f);
+    await f.setManager(f.subordinate, f.other);
+    const seen = await rejected(f, 400, () => send(f, itemId));
+    expect(seen).toEqual(envelope(issue(itemId, 1, NOT_REPORTING)));
+    onlySees(f, f.mover);
+    const error = await rejected(f, 400, () => send(f, itemId));
+    expect(error).toEqual(envelope(issue(itemId, 1, GENERIC)));
+  });
+
+  it.each(ENTRIES.slice(0, 2))('$name：下属的部门也在范围外，仍由逐行判权先拒', async ({ name, prepare, send }) => {
+    const f = await away(`unseen-gate-${name}`);
+    await prepare(f);
+    await f.leave();
+    onlySees(f, f.mover, f.colleague);
+    const error = await rejected(f, 404, () => send(f, f.itemId));
+    const message = '联动记录不在当前数据范围，请由覆盖该范围的人员操作';
+    expect(error).toEqual({ code: 'LINKED_RECORD_OUT_OF_SCOPE', message });
+  });
+});
+
+describe('AC-OA-F804 同一行看不到的联动问题只给一条', () => {
+  const hideBoth = (f: F804, user: string) => f.w.access.hiddenByUser.set(user, new Set([DUTY, CONTRACT]));
+
+  it.each([
+    { name: '只有职责转交不合规', break: (f: F804) => f.setHead(f.headed, f.other) },
+    { name: '只有合同不合规', break: (f: F804) => f.terminate() },
+    { name: '合同已删除', break: (f: F804) => f.setDeleted(true) },
+  ])('路由 7：$name 与两项都不合规，返回完全相同', async ({ name, break: spoilOne }) => {
+    const f = await badRow(`merge-${name}`);
+    hideBoth(f, f.w.hr.id);
+    await spoilOne(f);
+    const one = (await f.w.checked(f.id)).errors;
+    expect(one).toEqual([issue(f.itemId, 1, GENERIC)]);
+    await f.spoil();
+    expect((await f.w.checked(f.id)).errors).toEqual(one);
+  });
+
+  it('两行各有两项：每行一条，次序不变', async () => {
+    const f = await badRow('merge-rows');
+    const colleague = await f.w.staff(f.w.a);
+    const contractId = await f.w.contractOf(colleague);
+    const orgId = await f.headedOrg(colleague);
+    const second = await f.save({ ...f.role(orgId), ...f.contract(contractId) }, colleague);
+    await f.spoil();
+    await f.setHead(orgId, f.other);
+    await f.terminate(contractId);
+    hideBoth(f, f.w.hr.id);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, GENERIC), issue(second, 3, GENERIC)]);
+  });
+
+  it('提交、审批人编辑：顶层与列表都只有一条', async () => {
+    const f = await badRow('merge-write');
+    const single = envelope(issue(f.itemId, 1, GENERIC));
+    await f.spoil();
+    hideBoth(f, f.w.hr.id);
+    expect(await rejected(f, 400, () => f.w.submit(f.id))).toEqual(single);
+    await f.setHead(f.headed, f.mover);
+    await f.terminate(f.contractId, 'active');
+    await f.w.submitted(f.id);
+    await f.spoil();
+    hideBoth(f, f.w.hrbp.userId);
+    expect(await rejected(f, 400, () => editDepartment(f, f.plain))).toEqual(single);
+  });
+
+  it('先合并再截断：150 行各有两项，仍逐行各一条', async () => {
+    const f = await world('merge-cap');
+    await f.w.seedMany(f.id, f.mover, 150);
+    const linkage = JSON.stringify({ ...f.role(), ...f.contract() });
+    await f.w.inTenant((tx) =>
+      tx.execute(sql`UPDATE org_adjustment_transfer_items SET linkage=${linkage}::jsonb WHERE adjustment_id=${f.id}`),
+    );
+    await f.setHead(f.headed, f.other);
+    await f.terminate();
+    hideBoth(f, f.w.hr.id);
+    const expected = (await f.w.transferRows(f.id)).map(({ id, seq }) => issue(id, seq, GENERIC));
+    expect(expected).toHaveLength(150);
+    const result = await f.w.checked(f.id);
+    expect(result.errors).toEqual(expected);
+    expect(result).not.toHaveProperty('truncated');
+  });
+
+  it('合同在范围外、下属看不到：两种隐藏来源也只给一条', async () => {
+    const f = await world('merge-sources');
+    const itemId = await f.save({ ...f.report(), ...f.contract() });
+    await f.setManager(f.subordinate, f.other);
+    await f.terminate();
+    f.w.access.contractByUser = new Map([[f.w.hr.id, only(f.w.b)]]);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, GENERIC), issue(itemId, 1, NOT_REPORTING)]);
+    onlySees(f, f.mover);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, GENERIC)]);
+  });
+});
+
+/** 甲组织的职位配到去乙组织的行上：DEC-1576 那类原有提示。 */
+async function mismatched({ w }: F804, itemId: string) {
+  const create = async (kind: 'posts' | 'positions', input: Record<string, unknown>) => {
+    const body = { name: `ZZ_甲组织职位${uniqueSuffix()}`, startDate: '2020-01-01', ...input };
+    const res = await w.call('POST', `/api/tenant/job/${kind}`, { ifMatch: 0, body });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return ((await res.json()) as { id: string }).id;
+  };
+  const positionId = await create('positions', { postId: await create('posts', {}), orgId: w.a });
+  await w.inTenant((tx) =>
+    tx.execute(sql`UPDATE org_adjustment_transfer_items SET position_id=${positionId}::uuid WHERE id=${itemId}::uuid`),
+  );
+}
+
+it('AC-OA-F804 看不到的职位不匹配仍单独列一条，不并进联动的通用提示', async () => {
+  const f = await badRow('merge-position');
+  await mismatched(f, f.itemId);
+  f.w.access.hiddenFields = new Set([POSITION]);
+  expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, GENERIC)]);
+  await f.spoil();
+  f.w.access.hiddenFields = new Set([POSITION, DUTY]);
+  const mixed = [issue(f.itemId, 1, GENERIC), issue(f.itemId, 1, NOT_VALID), issue(f.itemId, 1, GENERIC)];
+  expect((await f.w.checked(f.id)).errors).toEqual(mixed);
+  f.w.access.hiddenFields = new Set([POSITION, DUTY, CONTRACT]);
+  expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, GENERIC), issue(f.itemId, 1, GENERIC)]);
+});
+
+describe('AC-OA-F804 合同已删除又收回「变更」按钮', () => {
+  const deletedWithoutButton = async (label: string) => {
+    const f = await world(label);
+    const itemId = await f.save(f.contract());
+    await f.setDeleted(true);
+    f.w.access.deniedButtons.add('change');
+    return { ...f, itemId };
+  };
+
+  it('整单刷新仍是原有的 404，不是 403', async () => {
+    const f = await deletedWithoutButton('deleted-button-rebase');
+    const ifMatch = await f.w.revisionOf(f.id);
+    const error = await rejected(f, 404, () => f.w.call('POST', `${BASE}/${f.id}/rebase`, { ifMatch, body: {} }));
+    expect(error).toEqual({ code: 'NOT_FOUND', message: '合同不存在' });
+  });
+
+  it('提交后同键重放仍是原有的 404，不是 403', async () => {
+    const f = await world('deleted-button-replay');
+    await f.save(f.contract());
+    const options = { ifMatch: await f.w.revisionOf(f.id), body: {}, idempotencyKey: randomUUID() };
+    const submit = () => f.w.call('POST', `${BASE}/${f.id}/submit`, options);
+    expect((await submit()).status).toBe(200);
+    await f.setDeleted(true);
+    f.w.access.deniedButtons.add('change');
+    const error = await rejected(f, 404, submit);
+    expect(error).toEqual({ code: 'NOT_FOUND', message: '合同不存在' });
   });
 });

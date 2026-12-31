@@ -254,3 +254,46 @@ describe('AC-OA-F804 看不到该字段的人保存', () => {
     }
   });
 });
+
+describe('AC-OA-F804 看得到合同容器、看不到合同任何字段的人保存', () => {
+  /** 只指定目标合同、不带字段：这一行唯一可看的就是合同 id。 */
+  const target = (f: F804) => ({ contract: { targetId: f.contractId, fields: {} } });
+  const specific = { code: 'CONFLICT', message: NOT_VALID.message, details: { reason: NOT_VALID.reason } };
+  const generic = { code: 'CONFLICT', message: HIDDEN, details: { reason: GENERIC.reason } };
+
+  it.each(['新建', '修改'])('%s：看不到时只给通用提示，看得到时照旧给具体原因', async (action) => {
+    const f = await world(`blind-${action}`);
+    const itemId = action === '修改' ? await f.save({}) : undefined;
+    await f.terminate();
+    const attempt = async () => {
+      const commandId = randomUUID();
+      const [method, path] = itemId ? ['PATCH', `transfer-items/${itemId}`] : ['POST', 'transfer-items'];
+      const body = itemId ? { linkage: target(f) } : f.body(target(f));
+      const options = { ifMatch: await f.w.revisionOf(f.id), idempotencyKey: commandId, body };
+      const error = await rejected(f, 409, () => f.w.call(method!, `${BASE}/${f.id}/${path}`, options));
+      return { error, audit: await auditOf(f, commandId) };
+    };
+    const seen = await attempt();
+    f.w.access.hiddenFields = new Set(['id']);
+    const hidden = await attempt();
+
+    expect(seen.error).toEqual(specific);
+    expect(hidden.error).toEqual(generic);
+    for (const { audit } of [seen, hidden]) {
+      expect(audit.tenant).toEqual([{ error_code: 'CONFLICT', reason: GENERIC.reason }]);
+      expect(audit.platform).toEqual([]);
+      expect(audit.result).not.toContain(NOT_VALID.reason);
+      expect(audit.result).not.toContain(NOT_VALID.message);
+    }
+  });
+
+  it('同一行还有一个看得到的合同字段：照旧给具体原因，与整单校验一致', async () => {
+    const f = await world('blind-partly');
+    const itemId = await f.save(f.contract());
+    await f.terminate();
+    f.w.access.hiddenFields = new Set(['id']);
+    const next = f.contract(f.contractId, '2030-10-09');
+    expect(await rejected(f, 409, () => f.w.patchTransfer(f.id, itemId, { linkage: next }))).toEqual(specific);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, NOT_VALID)]);
+  });
+});
