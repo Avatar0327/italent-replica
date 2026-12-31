@@ -1,7 +1,7 @@
 /** AC-OA-34 / 44，DEC-1607、1608、1616：停用行整组可达在前；首判与同键重放不能拼接两个时刻的权利。 */
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
-import { addDays, MODULE_OBJECTS, ORG_ADJUSTMENT_DETAIL_OBJECT_CODE as DETAIL } from '@italent/domain';
+import { addDays, MODULE_OBJECTS, ORG_ADJUSTMENT_DETAIL_OBJECT_CODE as DETAIL, tenantLocalDate } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as locks from '../../apps/api/src/advisory-lock.js';
@@ -13,14 +13,16 @@ import * as service from '../../apps/api/src/modules/org-adjustment/service.js';
 import * as wholeCommand from '../../apps/api/src/modules/org-adjustment/whole-command.js';
 import { registerScopeProvider, type ModuleScope } from '../../apps/api/src/modules/permission/module-access.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
-import { deactivationWorld } from './AC-OA-33-support.js';
-import { ALL, BASE, MAIN } from './AC-OA-head-support.js';
+import { deactivationWorld, footprint } from './AC-OA-33-support.js';
+import { ALL, BASE, MAIN, only } from './AC-OA-head-support.js';
+import { newOrg, rename } from './AC-OA-items-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { insertPartTimeRecord } from './AC-PT-support.js';
 import { uniqueSuffix } from './support/unique.js';
 
 const testDb = useTestDb();
 const POSITION = MODULE_OBJECTS.jobPosition.code;
+const ORG = MODULE_OBJECTS.organization.code;
 const CREATE = `object.create@${EMPLOYMENT_OBJECT}`;
 const UPDATE = `object.update@${EMPLOYMENT_OBJECT}`;
 const TRANSFER = 'transferItems.departmentId';
@@ -264,6 +266,9 @@ describe.each(actions)('%s 对照', (action) => {
 interface Grants {
   allow?(request: AuthorizationRequest, version: number): boolean;
   scope?(version: number): ModuleScope;
+  /** 组织对象范围、看不到的字段；不给就是全部可见。 */
+  orgs?(version: number): ModuleScope;
+  hidden?(version: number): string[];
   before?(tx: Tx, request: AuthorizationRequest): Promise<void>;
 }
 
@@ -275,21 +280,27 @@ function permissions(w: Scene['w'], grants: Grants) {
       await tx.execute(sql`SELECT revision FROM permission_user_app_scopes
         WHERE user_id=${w.hr.id} AND app_code='F800'`),
     )[0]?.revision ?? 0;
+  const colleagues = new Set<number>();
   registerScopeProvider(w.authorize, {
     authorize: async (req, tx) => {
+      // 同事始终全权，不受本人换权影响；只记下用的是哪条连接
+      if (req.userId !== w.hr.id) {
+        if (tx) colleagues.add(await pid(tx));
+        return true;
+      }
       if (tx) await grants.before?.(tx, req);
       return grants.allow?.(req, tx ? await version(tx) : await w.inTenant(version)) ?? true;
     },
-    scope: async (q, tx) =>
-      q.objectCode === EMPLOYMENT_OBJECT
-        ? (grants.scope?.(tx ? await version(tx) : await w.inTenant(version)) ?? ALL)
-        : ALL,
-    fields: async (_tenant, _user, code) =>
-      new Set(
-        Object.values(MODULE_OBJECTS)
-          .find((obj) => obj.code === code)
-          ?.fields.map((field) => field.code) ?? [],
-      ),
+    scope: async (q, tx) => {
+      if (q.userId !== w.hr.id) return ALL;
+      const grant = q.objectCode === EMPLOYMENT_OBJECT ? grants.scope : q.objectCode === ORG ? grants.orgs : undefined;
+      return grant?.(tx ? await version(tx) : await w.inTenant(version)) ?? ALL;
+    },
+    fields: async (_tenant, _user, code) => {
+      const hidden = grants.hidden?.(await w.inTenant(version)) ?? [];
+      const object = Object.values(MODULE_OBJECTS).find((obj) => obj.code === code);
+      return new Set(object?.fields.map((field) => field.code).filter((item) => !hidden.includes(item)) ?? []);
+    },
   });
   let commits = 0;
   const change = async (reader?: Tx, mutate?: (tx: Tx) => Promise<unknown>) => {
@@ -303,7 +314,7 @@ function permissions(w: Scene['w'], grants: Grants) {
     });
     commits++;
   };
-  return { change, commits: () => commits };
+  return { change, commits: () => commits, colleagues, pid };
 }
 
 type Right = (req: AuthorizationRequest) => boolean;
@@ -427,5 +438,209 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('DEC-1608 PG 双连接换权', (
     // 命令后的快照只看得到换权之后：兼职员工已在范围外，与陌生明细同一 404
     expect((await refused(call, 404, res, written)).text).toBe(await stranger(call));
     expect(gate?.commits()).toBe(1);
+  });
+});
+
+/** 与真实授权解析器同形：部门在范围内，且员工当前任职部门在范围内。 */
+const within = (w: Scene['w'], ...orgIds: string[]): ModuleScope => {
+  const personQuery = { kind: 'organization' as const, tenantId: w.tenant.id, asOf: today(w) };
+  const terms = [{ dimension: 'management' as const, orgIds, personIds: [], personQuery }];
+  return { ...EMPTY_SCOPE, hasDataPermission: true, terms };
+};
+const today = (w: Scene['w']) => tenantLocalDate(w.clock(), w.tenant.timezone);
+
+/** 同事走正式接口把员工直接转到别的部门。 */
+async function moveOut({ w }: Call, employeeId: string, departmentId: string) {
+  const [employee] = await w.inTenant(async (tx) =>
+    resultRows<{ revision: number }>(
+      await tx.execute(sql`SELECT revision FROM employment_employees WHERE id=${employeeId}`),
+    ),
+  );
+  const body = {
+    kind: 'transfer',
+    mode: 'direct',
+    effectiveDate: today(w),
+    fields: { departmentId, positionId: null },
+  };
+  const path = `/api/tenant/employment/employees/${employeeId}/businesses`;
+  await success(await w.call('POST', path, { ifMatch: employee!.revision, body }, w.hrbp.userId));
+}
+
+/**
+ * 快照判完之后才变的情况。数据和权限都变的一档 DEC-1613① 已接受；只变权限的一档待定，这里只记录实际结果。
+ * 停用行只有主职，生产关口全程不替换：删除和重放本来就不经过 409 关口。
+ * 快照判完、命令还没取锁时第一次换权（收调动字段写权，`moved` 时同事同时把主职转出停用子树）；
+ * 命令内解析完任职范围、判调动字段写权之前第二次换权（还写权，收任职范围）。
+ */
+async function late(action: Action, replay: boolean, moved: boolean, last: Pick<Grants, 'orgs' | 'hidden'> = {}) {
+  const call = await scene(action, false);
+  call.gate.mockRestore();
+  const { w, primary } = call;
+  const outside = await w.orgOn('停用子树外部门', w.b, '2020-01-01');
+  const first = replay ? await success(await call.send()) : undefined;
+  const tree = within(w, w.a, w.b, w.src, w.sub);
+  const scopes = moved ? [tree, within(w, w.a, w.b, outside), tree] : [tree, tree, within(w, w.a, w.b)];
+  const gate = permissions(w, {
+    ...last,
+    allow: (req, v) => v !== 1 || !field(TRANSFER)(req),
+    scope: (v) => scopes[v]!,
+    before: async (tx, req) => {
+      if (gate.commits() === 1 && field(TRANSFER)(req)) await gate.change(tx);
+    },
+  });
+  const lock = locks.advisoryLockSharedPair;
+  let before: Awaited<ReturnType<typeof state>> = [];
+  let others: unknown;
+  vi.spyOn(locks, 'advisoryLockSharedPair').mockImplementationOnce(async (tx, ...keys) => {
+    if (moved) {
+      await moveOut(call, primary, outside);
+      expect(gate.colleagues.size).toBeGreaterThan(0);
+      expect(gate.colleagues).not.toContain(await gate.pid(tx));
+    }
+    await gate.change(tx);
+    [before, others] = [await state(call), await footprint(w)];
+    return lock(tx, ...keys);
+  });
+  const res = await call.send();
+  // 第二次换权发生在命令事务里，说明快照已经放行
+  expect(gate.commits()).toBe(2);
+  // 任职、组织、职位正式数据与各类待发消息都没动
+  expect(await footprint(w)).toEqual(others);
+  return { call, res, first, before, unseen: [primary, outside] };
+}
+
+const tally = (rows: unknown[]) => {
+  const { head, ...lists } = rows[0] as { head: { revision: number } } & Record<string, unknown[] | null>;
+  return {
+    revision: head.revision,
+    ...Object.fromEntries(Object.entries(lists).map(([key, list]) => [key, (list as unknown[] | null)?.length ?? 0])),
+  };
+};
+
+describe.skipIf(!process.env.TEST_DATABASE_URL)('快照判完之后才变：记录实际结果', () => {
+  const tiers = [
+    ['数据和权限都变', true],
+    ['只变权限（快照那一刻齐全，待定）', false],
+  ] as const;
+
+  it.each(tiers)('删除，%s：成功，只删本单草稿明细，另有回执、变更日志、单据版本', async (_tier, moved) => {
+    const { call, res, before, unseen } = await late('删除', false, moved);
+    const text = JSON.stringify(await success(res));
+    expect(tally(before)).toEqual({
+      revision: 2,
+      org: 2,
+      positions: 2,
+      transfers: 1,
+      parts: 0,
+      receipt: 0,
+      changes: 6,
+    });
+    expect(tally(await state(call))).toEqual({
+      revision: 3,
+      org: 0,
+      positions: 0,
+      transfers: 0,
+      parts: 0,
+      receipt: 1,
+      changes: 11,
+    });
+    for (const id of unseen) expect(text).not.toContain(id);
+  });
+
+  describe.each(actions)('%s后同键重放', (action) => {
+    it.each(tiers)('%s：交出原回执但不写入，回执只有组织行，并按此刻可看字段裁剪', async (_tier, moved) => {
+      const hidden = (v: number) => (v === 2 ? ['orgItems.transferToOrgId'] : []);
+      const { call, res, first, before, unseen } = await late(action, true, moved, { hidden });
+      const { items, ...rest } = first as { items: Record<string, unknown>[] };
+      const trimmed = items.map(({ transferToOrgId: _org, transferToItemId: _item, ...item }) => item);
+      const body = await success(res);
+      expect(body).toEqual({ ...rest, items: trimmed });
+      for (const id of unseen) expect(JSON.stringify(body)).not.toContain(id);
+      expect(await state(call)).toEqual(before);
+    });
+
+    it.each(tiers)('%s，此刻又看不到回执里的组织：404，不交出回执', async (_tier, moved) => {
+      const orgs = (v: number) => (v === 2 ? EMPTY_SCOPE : ALL);
+      const { call, res, before } = await late(action, true, moved, { orgs });
+      await refused(call, 404, res, Promise.resolve(before));
+    });
+  });
+});
+
+describe('改、删非停用行：多开的只读事务只认行类型，状态、正文、写入与原来直接走命令相同', () => {
+  type Method = 'PATCH' | 'DELETE';
+
+  /** 依次发一串会被拒和会成功的请求，返回每一步的状态、正文和本单落库结果；`judged` 为假时去掉认行类型这一步。 */
+  async function trace(method: Method, kind: '新增行' | '修改行', judged: boolean) {
+    const w = await deactivationWorld(testDb().db, 'f800');
+    const { id } = w.view;
+    const made = await w.addItem(
+      id,
+      kind === '新增行' ? newOrg(w.a, { name: '合成新增' }) : rename(w.a, { name: '合成改名' }),
+    );
+    const { items } = (await success(made)) as { items: { id: string }[] };
+    const itemId = items[0]!.id;
+    const run = wholeCommand.runWholeCommand;
+    const seen: boolean[] = [];
+    vi.spyOn(wholeCommand, 'runWholeCommand').mockImplementation((db, ctx, command) => {
+      seen.push(!!command.guard?.judge);
+      if (judged || !command.guard) return run(db, ctx, command);
+      const { judge: _judge, ...guard } = command.guard;
+      return run(db, ctx, { ...command, guard });
+    });
+    const known = new Map([
+      [id, '本单'],
+      [itemId, '本行'],
+      [w.a, '甲'],
+      [w.b, '乙'],
+    ]);
+    const plain = (value: unknown) =>
+      JSON.stringify(value)
+        .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, (uuid) => known.get(uuid) ?? '其他')
+        .replace(/[0-9a-f]{64}/g, '指纹')
+        .replace(/(?<=[\u4e00-\u9fff])[0-9a-f]{12}/g, '后缀')
+        .replace(/\d{4}-\d\d-\d\dT[^"]*/g, '时刻');
+    const steps: { status: number; body: string; stored: string[] }[] = [];
+    const send = async (over: { row?: string; key?: string; ifMatch?: number } = {}) => {
+      const { row = itemId, key = randomUUID(), ifMatch = await w.revisionOf(id) } = over;
+      const body = method === 'PATCH' ? { name: '合成再改' } : undefined;
+      const res = await w.call(method, `${BASE}/${id}/org-items/${row}`, { body, idempotencyKey: key, ifMatch });
+      const [stored] = (await state({ w, id, key, send })) as Record<string, unknown>[];
+      const rows = Object.entries(stored!).flatMap(([name, list]) =>
+        (Array.isArray(list) ? list : [list]).map((row: unknown) => `${name} ${plain(row)}`),
+      );
+      steps.push({ status: res.status, body: plain(await res.json()), stored: rows.sort() });
+      return res;
+    };
+    w.access.org = only(w.b);
+    await send();
+    w.access.org = ALL;
+    w.access.main = only(w.b);
+    await send();
+    w.access.main = ALL;
+    await send({ row: randomUUID() });
+    const ifMatch = await w.revisionOf(id);
+    await send({ ifMatch: ifMatch - 1 });
+    const key = randomUUID();
+    await send({ key, ifMatch });
+    await send({ key, ifMatch });
+    w.access.org = only(w.b);
+    await send({ key, ifMatch });
+    w.access.org = ALL;
+    await send({ key, ifMatch: ifMatch + 1 });
+    expect(seen).toEqual(steps.map(() => true));
+    vi.restoreAllMocks();
+    return steps;
+  }
+
+  it.each([
+    ['PATCH', '新增行'],
+    ['PATCH', '修改行'],
+    ['DELETE', '新增行'],
+    ['DELETE', '修改行'],
+  ] as const)('%s %s', async (method, kind) => {
+    const steps = await trace(method, kind, true);
+    expect(steps.map((step) => step.status)).toEqual([404, 404, 404, 409, 200, 200, 404, 409]);
+    expect(steps).toEqual(await trace(method, kind, false));
   });
 });
