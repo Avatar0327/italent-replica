@@ -3,7 +3,7 @@ import { x as exitText } from '../exit/messages.js';
 import type { FormField } from '../foundation/FormOverlay.js';
 import { useFormLock } from '../foundation/forms/FormLock.js';
 import type { Difference, Submission } from '../foundation/forms/store.js';
-import { sameValue, type Values } from '../foundation/forms/values.js';
+import type { Values } from '../foundation/forms/values.js';
 import { pageText } from '../job/messages.js';
 import { emptyLinkage } from '../transfer/linkage-api.js';
 import { TrialFields } from '../transfer/LinkageFields.js';
@@ -60,14 +60,12 @@ function linkageBlocked(access: Access, current: Values) {
   return carried.some((key) => !(key in current) || (!!current[key] && !access(key).editable));
 }
 
-/** DEC-1612：权限快照可能滞后，最近一次重读没返回的项也不能写。改过但现在不能写的，草稿留着，不提交。 */
+/** DEC-1612：权限快照可能滞后，最近一次重读没返回的项也不能写。改过但现在不能写的，与最新值相同也算没提交，草稿留着。 */
 function linkageState(access: Access, current: Values, base?: Values, state?: Submission) {
   const blocked = !!base && !isDeactivationTransfer(base) && linkageBlocked(access, current);
   const writable = (name: string) =>
     access(name).editable && (!base || name in current) && !(blocked && merged.includes(name));
-  const differs = (name: string) => !(name in current) || !sameValue(state?.values[name], current[name]);
-  const edited = linkageInputs.filter((name) => state?.editedFields.includes(name));
-  const withheld = edited.filter((name) => !writable(name) && differs(name));
+  const withheld = linkageInputs.filter((name) => state?.editedFields.includes(name) && !writable(name));
   return { blocked, writable, withheld, note: text.withheldFields(withheld.map((name) => names[name]).join('、')) };
 }
 

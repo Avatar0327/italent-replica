@@ -42,7 +42,7 @@ export const text = {
   linkage: '补齐项',
   linkageLocked: '部分补齐项无权查看或编辑，试岗和调薪只能查看',
   withheld: (value: string) => `${value}（有未提交的改动，现在不能改）`,
-  withheldFields: (fields: string) => `本次不提交：${fields}`,
+  withheldFields: (fields: string) => `本次不提交：${fields}；保存后这些内容不保留，需要时请重新填写`,
   untouched: (empty: boolean) => (empty ? '未修改，按空提交' : '未修改，按最新值提交'),
   untouchedSkipped: '未修改，本次不提交',
   present: '有',
