@@ -20,14 +20,17 @@ import {
 import { getPersonLink } from '../permission/scope-policy-service.js';
 import { identityAll, personnelCreationScope } from '../permission/scope-resolver.js';
 import { requirePerson } from '../personnel/access.js';
+import type { Row } from '../personnel/store.js';
 import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT, permits } from './context.js';
 import { getEmployee } from './employees.js';
 import { educationPatch, profilePatch } from './exit-import-row.js';
 import type { ImportRowInput } from './exit-import-shape.js';
 import type { Authority, ImportViewer } from './import-authority.js';
 import type { ImportReader } from './import-kind.js';
+import type { ResolvedOnboardRow } from './onboard-resolve.js';
 import { loadEmploymentBusiness } from './read-model.js';
 import { rowsOf } from './record-store.js';
+import type { PresetFields } from './types.js';
 
 const objects = ['employee', 'profile', 'education', 'hire'] as const;
 type ObjectName = (typeof objects)[number];
@@ -138,4 +141,25 @@ export async function requireOnboardImportEntry(tx: Tx, ctx: ImportViewer): Prom
   if (!domains.every(Boolean)) {
     throw new AppError('FORBIDDEN', '请联系具备整租户人员范围的管理员代办', { reason: 'IMPORT_SCOPE_REQUIRED' });
   }
+}
+
+/** 一行实际写入四个对象的内容。授权和写入共用这一份，没有教育内容时 education 为空。 */
+export interface OnboardWritePlan {
+  readonly employee: { readonly code: string; readonly name: string };
+  readonly profile: Row;
+  readonly education: Row | null;
+  readonly hire: {
+    readonly kind: 'hire';
+    readonly mode: 'direct';
+    readonly effectiveDate: string;
+    readonly fields: Partial<PresetFields>;
+  };
+}
+
+export async function requireOnboardImportAccess(
+  _tx: Tx,
+  _ctx: ImportReader,
+  _row: ResolvedOnboardRow,
+): Promise<OnboardWritePlan | null> {
+  return null;
 }
