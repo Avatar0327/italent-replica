@@ -1,4 +1,4 @@
-/** AC-OA-34 / 44，DEC-1607、1608、1616：停用行整组可达在前；首判与同键重放不能拼接两个时刻的权利。 */
+/** AC-OA-34 / 44，DEC-1607、1608、1616、1620：停用行整组可达在前；首判与同键重放不能拼接两个时刻的权利。 */
 import { randomUUID } from 'node:crypto';
 import { sql, type Tx } from '@italent/db';
 import { addDays, MODULE_OBJECTS, ORG_ADJUSTMENT_DETAIL_OBJECT_CODE as DETAIL, tenantLocalDate } from '@italent/domain';
@@ -450,7 +450,7 @@ const within = (w: Scene['w'], ...orgIds: string[]): ModuleScope => {
 const today = (w: Scene['w']) => tenantLocalDate(w.clock(), w.tenant.timezone);
 
 /** 同事走正式接口把员工直接转到别的部门。 */
-async function moveOut({ w }: Call, employeeId: string, departmentId: string) {
+async function move({ w }: Call, employeeId: string, departmentId: string) {
   const [employee] = await w.inTenant(async (tx) =>
     resultRows<{ revision: number }>(
       await tx.execute(sql`SELECT revision FROM employment_employees WHERE id=${employeeId}`),
@@ -466,10 +466,41 @@ async function moveOut({ w }: Call, employeeId: string, departmentId: string) {
   await success(await w.call('POST', path, { ifMatch: employee!.revision, body }, w.hrbp.userId));
 }
 
+/** 租户角色（命令用的就是它）能读到的每张表：条数与内容指纹。换权写的授权版本表除外，它由用例自己改。 */
+async function contents(w: Scene['w']) {
+  return w.inTenant(async (tx) => {
+    const tables = resultRows<{ name: string }>(
+      await tx.execute(sql`SELECT relname AS name FROM pg_class
+        WHERE relnamespace='public'::regnamespace AND relkind='r' AND has_table_privilege(oid, 'SELECT')
+          AND relname<>'permission_user_app_scopes'`),
+    );
+    const found = new Map<string, { rows: number; digest: string }>();
+    for (const { name } of tables) {
+      const [row] = resultRows<{ rows: number; digest: string }>(
+        await tx.execute(sql`SELECT count(*)::int AS rows,
+          md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) AS digest FROM ${sql.identifier(name)} t`),
+      );
+      found.set(name, row!);
+    }
+    return found;
+  });
+}
+type Contents = Awaited<ReturnType<typeof contents>>;
+
+/** 内容有变化的表 → 条数增减；条数不变只改内容的记 0。 */
+const written = (before: Contents, after: Contents) =>
+  Object.fromEntries(
+    [...after]
+      .filter(([name, { digest }]) => digest !== before.get(name)?.digest)
+      .map(([name, { rows }]) => [name, rows - (before.get(name)?.rows ?? 0)]),
+  );
+
 /**
- * 快照判完之后才变的情况。数据和权限都变的一档 DEC-1613① 已接受；只变权限的一档待定，这里只记录实际结果。
- * 停用行只有主职，生产关口全程不替换：删除和重放本来就不经过 409 关口。
- * 快照判完、命令还没取锁时第一次换权（收调动字段写权，`moved` 时同事同时把主职转出停用子树）；
+ * 快照判完之后才变的情况，断言写的是实际结果。两档都已接受：数据和权限都变是 DEC-1613①；
+ * 只变权限、但快照那一刻对同一份数据权限齐全是 DEC-1620。
+ * 停用行只有主职，生产关口全程不替换：新建、改目标照常经过 409 关口，删除和重放本来就不经过。
+ * 快照判完、命令还没取锁时第一次换权（收调动字段写权）；`moved` 时同事同时改任职数据：
+ * 首次新建、改目标是把一名快照时不在范围内的员工转进来源部门，其余是把主职转出停用子树。
  * 命令内解析完任职范围、判调动字段写权之前第二次换权（还写权，收任职范围）。
  */
 async function late(action: Action, replay: boolean, moved: boolean, last: Pick<Grants, 'orgs' | 'hidden'> = {}) {
@@ -477,9 +508,11 @@ async function late(action: Action, replay: boolean, moved: boolean, last: Pick<
   call.gate.mockRestore();
   const { w, primary } = call;
   const outside = await w.orgOn('停用子树外部门', w.b, '2020-01-01');
+  // 新建、改目标要在命令里重算调动明细：人转走就无须写权，转进来才拼得出两个时刻。
+  const joiner = moved && !replay && action !== '删除' ? await w.hireIn(outside) : undefined;
   const first = replay ? await success(await call.send()) : undefined;
   const tree = within(w, w.a, w.b, w.src, w.sub);
-  const scopes = moved ? [tree, within(w, w.a, w.b, outside), tree] : [tree, tree, within(w, w.a, w.b)];
+  const scopes = moved && !joiner ? [tree, within(w, w.a, w.b, outside), tree] : [tree, tree, within(w, w.a, w.b)];
   const gate = permissions(w, {
     ...last,
     allow: (req, v) => v !== 1 || !field(TRANSFER)(req),
@@ -491,14 +524,15 @@ async function late(action: Action, replay: boolean, moved: boolean, last: Pick<
   const lock = locks.advisoryLockSharedPair;
   let before: Awaited<ReturnType<typeof state>> = [];
   let others: unknown;
+  let stored: Contents = new Map();
   vi.spyOn(locks, 'advisoryLockSharedPair').mockImplementationOnce(async (tx, ...keys) => {
     if (moved) {
-      await moveOut(call, primary, outside);
+      await (joiner ? move(call, joiner, w.src) : move(call, primary, outside));
       expect(gate.colleagues.size).toBeGreaterThan(0);
       expect(gate.colleagues).not.toContain(await gate.pid(tx));
     }
     await gate.change(tx);
-    [before, others] = [await state(call), await footprint(w)];
+    [before, others, stored] = [await state(call), await footprint(w), await contents(w)];
     return lock(tx, ...keys);
   });
   const res = await call.send();
@@ -506,7 +540,8 @@ async function late(action: Action, replay: boolean, moved: boolean, last: Pick<
   expect(gate.commits()).toBe(2);
   // 任职、组织、职位正式数据与各类待发消息都没动
   expect(await footprint(w)).toEqual(others);
-  return { call, res, first, before, unseen: [primary, outside] };
+  const tables = written(stored, await contents(w));
+  return { call, res, first, before, tables, joiner, unseen: [primary, outside, ...(joiner ? [joiner] : [])] };
 }
 
 const tally = (rows: unknown[]) => {
@@ -519,13 +554,101 @@ const tally = (rows: unknown[]) => {
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('快照判完之后才变：记录实际结果', () => {
   const tiers = [
-    ['数据和权限都变', true],
-    ['只变权限（快照那一刻齐全，待定）', false],
+    ['数据和权限都变（DEC-1613①）', true],
+    ['只变权限（快照那一刻齐全，DEC-1620）', false],
   ] as const;
+  const empty = { org: 0, positions: 0, transfers: 0, parts: 0, receipt: 0 };
+  type Row = Record<string, unknown>;
+
+  it.each(tiers)('首次新建，%s：成功，只写本单草稿明细，另有回执、变更日志、单据版本', async (_tier, moved) => {
+    const { call, res, before, tables, joiner, unseen } = await late('新建', false, moved);
+    expect(res.status).toBe(201);
+    const { items } = (await success(res.clone())) as { items: Row[] };
+    const people = joiner ? 2 : 1;
+    expect(tables).toEqual({
+      org_adjustments: 0,
+      org_adjustment_org_items: 2,
+      org_adjustment_position_items: 2,
+      org_adjustment_transfer_items: people,
+      command_ledger: 1,
+      audit_events: 4 + people,
+      audit_object_creators: 4 + people,
+    });
+    expect(tally(before)).toEqual({ ...empty, revision: 1, changes: 1 });
+    const [after] = (await state(call)) as { head: Row; transfers: Row[] }[];
+    expect(tally([after])).toEqual({
+      revision: 2,
+      org: 2,
+      positions: 2,
+      transfers: people,
+      parts: 0,
+      receipt: 1,
+      changes: 5 + people,
+    });
+    expect(after!.head).toEqual({ ...(before[0] as { head: Row }).head, revision: 2 });
+    const { w, primary } = call;
+    expect(new Set(after!.transfers.map((row) => row.employee_id))).toEqual(new Set([primary, joiner ?? primary]));
+    // 响应只有停用行和连带的子部门行；组织范围此刻仍含这两个部门，调动明细不在响应里
+    expect(items.map((item) => item.targetOrgId)).toEqual([w.src, w.sub]);
+    const text = await res.text();
+    for (const id of unseen) expect(text).not.toContain(id);
+  });
+
+  it.each(tiers)('首次改目标，%s：成功，只改本单草稿明细，另有回执、变更日志、单据版本', async (_tier, moved) => {
+    const { call, res, before, tables, joiner, unseen } = await late('改目标', false, moved);
+    expect(res.status).toBe(200);
+    const { items } = (await success(res.clone())) as { items: Row[] };
+    const people = joiner ? 2 : 1;
+    // 记 0 的是条数不变、内容重写：职位、调动明细按新目标重新生成
+    expect(tables).toEqual({
+      org_adjustments: 0,
+      org_adjustment_org_items: 0,
+      org_adjustment_position_items: 0,
+      org_adjustment_transfer_items: people - 1,
+      command_ledger: 1,
+      audit_events: 6 + people,
+      audit_object_creators: 2 + people,
+    });
+    expect(tally(before)).toEqual({ ...empty, revision: 2, org: 2, positions: 2, transfers: 1, changes: 6 });
+    const [after] = (await state(call)) as { head: Row; transfers: Row[] }[];
+    expect(tally([after])).toEqual({
+      revision: 3,
+      org: 2,
+      positions: 2,
+      transfers: people,
+      parts: 0,
+      receipt: 1,
+      changes: 12 + people,
+    });
+    expect(after!.head).toEqual({ ...(before[0] as { head: Row }).head, revision: 3 });
+    const { w, primary } = call;
+    expect(new Set(after!.transfers.map((row) => row.employee_id))).toEqual(new Set([primary, joiner ?? primary]));
+    expect(items.map((item) => [item.targetOrgId, item.transferToOrgId])).toEqual([[w.src, w.a]]);
+    const text = await res.text();
+    for (const id of unseen) expect(text).not.toContain(id);
+  });
+
+  describe.each(actions)('首次%s', (action) => {
+    it.each(tiers)('%s，此刻又看不到停用的组织：404，只记一条失败审计', async (_tier, moved) => {
+      const { call, res, before, tables } = await late(action, false, moved, {
+        orgs: (v) => (v === 2 ? EMPTY_SCOPE : ALL),
+      });
+      expect(tables).toEqual({ audit_command_failures: 1 });
+      await refused(call, 404, res, Promise.resolve(before));
+    });
+  });
 
   it.each(tiers)('删除，%s：成功，只删本单草稿明细，另有回执、变更日志、单据版本', async (_tier, moved) => {
-    const { call, res, before, unseen } = await late('删除', false, moved);
+    const { call, res, before, tables, unseen } = await late('删除', false, moved);
     const text = JSON.stringify(await success(res));
+    expect(tables).toEqual({
+      org_adjustments: 0,
+      org_adjustment_org_items: -2,
+      org_adjustment_position_items: -2,
+      org_adjustment_transfer_items: -1,
+      command_ledger: 1,
+      audit_events: 5,
+    });
     expect(tally(before)).toEqual({
       revision: 2,
       org: 2,
@@ -550,7 +673,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('快照判完之后才变：记�
   describe.each(actions)('%s后同键重放', (action) => {
     it.each(tiers)('%s：交出原回执但不写入，回执只有组织行，并按此刻可看字段裁剪', async (_tier, moved) => {
       const hidden = (v: number) => (v === 2 ? ['orgItems.transferToOrgId'] : []);
-      const { call, res, first, before, unseen } = await late(action, true, moved, { hidden });
+      const { call, res, first, before, tables, unseen } = await late(action, true, moved, { hidden });
+      expect(tables).toEqual({});
       const { items, ...rest } = first as { items: Record<string, unknown>[] };
       const trimmed = items.map(({ transferToOrgId: _org, transferToItemId: _item, ...item }) => item);
       const body = await success(res);
@@ -561,7 +685,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('快照判完之后才变：记�
 
     it.each(tiers)('%s，此刻又看不到回执里的组织：404，不交出回执', async (_tier, moved) => {
       const orgs = (v: number) => (v === 2 ? EMPTY_SCOPE : ALL);
-      const { call, res, before } = await late(action, true, moved, { orgs });
+      const { call, res, before, tables } = await late(action, true, moved, { orgs });
+      expect(tables).toEqual({ audit_command_failures: 1 });
       await refused(call, 404, res, Promise.resolve(before));
     });
   });
@@ -601,7 +726,7 @@ describe('改、删非停用行：多开的只读事务只认行类型，状态�
         .replace(/(?<=[\u4e00-\u9fff])[0-9a-f]{12}/g, '后缀')
         .replace(/\d{4}-\d\d-\d\dT[^"]*/g, '时刻');
     const steps: { status: number; body: string; stored: string[] }[] = [];
-    const send = async (over: { row?: string; key?: string; ifMatch?: number } = {}) => {
+    const send = async (over: { row?: string; key?: Call['key']; ifMatch?: number } = {}) => {
       const { row = itemId, key = randomUUID(), ifMatch = await w.revisionOf(id) } = over;
       const body = method === 'PATCH' ? { name: '合成再改' } : undefined;
       const res = await w.call(method, `${BASE}/${id}/org-items/${row}`, { body, idempotencyKey: key, ifMatch });
