@@ -32,6 +32,8 @@ export interface WriteContext {
   readonly commandId: string;
   /** 审计操作人；审批回调的系统身份记空（approval/context `actorOf` 同口径）。缺省为 userId。 */
   readonly actorUserId?: string | null;
+  /** F-800：在只读快照里整体判权，与命令同一个函数，走到写库处不写、不加行锁。 */
+  readonly judgeOnly?: boolean;
 }
 
 export interface AdjustmentView {
@@ -239,7 +241,7 @@ async function checkPartTimes(tx: Tx, world: ItemWorld, rangeOnly: boolean) {
 
 /** 锁行 → revision → 申请人 → 状态；返回改前视图。 */
 export async function editable(tx: Tx, ctx: WriteContext, id: string): Promise<AdjustmentView> {
-  const row = await loadAdjustment(tx, ctx.tenantId, id, true);
+  const row = await loadAdjustment(tx, ctx.tenantId, id, !ctx.judgeOnly);
   if (!row) throw new AppError('NOT_FOUND', '组织调整申请不存在');
   if (row.revision !== ctx.expectedRevision) throw new AppError('REVISION_CONFLICT', '申请单已被修改，请刷新后重试');
   if (row.createdBy !== ctx.userId) {

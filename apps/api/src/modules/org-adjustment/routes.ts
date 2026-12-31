@@ -20,7 +20,7 @@ import {
 } from '@italent/domain';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
-import { runWholeCommand } from './whole-command.js';
+import { runWholeCommand, type WholeGuard } from './whole-command.js';
 import { requireObjectWrite } from '../permission/object-write.js';
 import type { CommandResult } from '../../commands.js';
 import { AppError } from '../../errors.js';
@@ -65,6 +65,7 @@ import {
   updateAdjustmentHead,
   voidAdjustment,
   type AdjustmentView,
+  type WriteContext,
 } from './service.js';
 import { establishmentObjectsReadable } from './later-versions.js';
 import {
@@ -302,6 +303,7 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const gate = transferGate(deps, ctx);
     return itemCommand(c, deps, ctx, id, input, {
       generated: gate,
+      stopRow: input.adjustType === 3,
       button: [entry.objectCode, entry.code, entry.level],
       orgIds: () => [
         input.targetOrgId,
@@ -310,6 +312,8 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       ],
       authorizeFields: async (tx) => {
         await authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input));
+        // §6.3：停用写的是组织的启用状态，与提交同口径（DEC-1621）
+        if (input.adjustType === 3) await authorizeOrgFields(tx, deps, ctx, 'update', ['enabled']);
       },
       execute: async (tx, commandCtx) =>
         addOrgItem(
@@ -334,6 +338,7 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
     const gate = transferGate(deps, ctx);
     return itemCommand(c, deps, ctx, id, input, {
       generated: gate,
+      stopRow: itemId,
       button: ROW_EDIT,
       orgIds: (rows) => [...storedRowOrgs(rows, itemId), ...inputOrgs(input)],
       authorizeFields: async (tx, { items, hidden }) => {
@@ -373,6 +378,7 @@ function registerItemDelete(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       {},
       {
         generated: gate,
+        stopRow: itemId,
         button: rowDelete,
         orgIds: (rows) => storedRowOrgs(rows, itemId),
         execute: async (tx, commandCtx) => {
@@ -606,21 +612,34 @@ interface ItemCommand {
   readonly whole?: true;
   readonly rebaseOrgItemId?: string;
   readonly partTimeId?: string;
+  /** 停用行先开只读快照整体判权（F-800）：新建给 true；改 / 删给行 ID，由快照看它是不是停用行。 */
+  readonly stopRow?: boolean | string;
   /** 组织对象字段编辑权的复核（F-343 ③）：只有写组织字段的新增 / 改行入口给，在守卫里与行按钮、范围同处判。 */
   readonly authorizeFields?: (tx: Tx, rows: StoredRows) => Promise<void>;
   /** 整单刷新：调动分区按申请人当前权限的复核（P2-3），首次与重放都经过。 */
   readonly authorizeTransfers?: (tx: Tx, view: AdjustmentView, rows: StoredRows) => Promise<void>;
   /** 写组织明细会生成 / 删除调动行（换负责人，§8.2）：同键重放时按当前权限复核本单现有的生成行。 */
   readonly generated?: TransferGate;
-  execute(tx: Tx, ctx: ScopeBusinessContext, orgIds: OrgIds, bases: OrgBaselines): Promise<ItemWrite>;
+  execute(tx: Tx, ctx: WriteContext, orgIds: OrgIds, bases: OrgBaselines): Promise<ItemWrite>;
 }
 
-/** 整单刷新的 objectContext 在命令外，快照内复核主对象写权，按钮仍由 authorizeItem 复核。 */
-async function requireSnapshotUpdate(tx: Tx, deps: TenantRouteDeps, ctx: ScopeBusinessContext) {
+/** 删除重放时库里已没有这一行，从同键回执里认。 */
+function stopJudge(ctx: ScopeBusinessContext, id: string, stopRow: ItemCommand['stopRow']): WholeGuard['judge'] {
+  if (!stopRow) return undefined;
+  return async (tx, stored) => {
+    if (stopRow === true) return true;
+    const saved = (stored as Partial<ItemsResult> | undefined)?.items;
+    const rows = [...(await loadItems(tx, ctx.tenantId, id)), ...(Array.isArray(saved) ? saved : [])];
+    return rows.some((row: OrgItem) => row.id === stopRow && row.adjustType === 3);
+  };
+}
+
+/** 命令外判过的主对象写权（停用行连同本次提交的明细字段）在快照内复核，按钮仍由 authorizeItem 复核。 */
+async function requireSnapshotUpdate(tx: Tx, deps: TenantRouteDeps, ctx: ScopeBusinessContext, keys: string[]) {
   await requireObjectWrite(authorizeInTransaction(deps.authorize, tx), ctx, {
     objectCode: OBJECT,
     operation: 'update',
-    payload: {},
+    payload: itemFieldCodes(keys),
   });
 }
 
@@ -643,8 +662,9 @@ async function itemCommand(
     fingerprint: { method: c.req.method, path: c.req.path, expectedRevision: ctx.expectedRevision, body },
     guard: {
       whole: command.whole,
+      judge: stopJudge(ctx, id, command.stopRow),
       before: async (tx, lock = true) => {
-        if (!lock) await requireSnapshotUpdate(tx, deps, ctx);
+        if (!lock) await requireSnapshotUpdate(tx, deps, ctx, Object.keys(body as object));
         const stored = await loadAdjustment(tx, ctx.tenantId, id, lock);
         if (!stored) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         const items = await loadItems(tx, ctx.tenantId, id);
@@ -698,9 +718,9 @@ async function itemCommand(
         await orgScopeAuthorizer(deps, ctx)(tx, [...new Set(orgIds)]);
       },
     },
-    execute: async (tx, commandId) => {
+    execute: async (tx, commandId, judgeOnly) => {
       try {
-        const written = await command.execute(tx, { ...ctx, commandId }, lockedOrgIds, lockedBases);
+        const written = await command.execute(tx, { ...ctx, commandId, judgeOnly }, lockedOrgIds, lockedBases);
         return { status: written.status, body: written.result };
       } catch (error) {
         // 编码重复等错误带出的被占用编码随 orgItems.code 查看权（F-343 ②）
