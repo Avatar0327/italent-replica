@@ -18,6 +18,7 @@ import {
   itemValues,
   detailPath,
   isDeactivationTransfer,
+  linkageInputs,
   retargetFields,
   type Detail,
   type OrgEntry,
@@ -96,11 +97,13 @@ function withDraft(state?: Submission) {
   return { ...state, editedFields, values: { ...state.values, ...draft } };
 }
 
-function keepHidden(state: Submission, editable: string[]) {
+function keepHidden(state: Submission, editable: string[], generated?: boolean) {
   if (!state.context) return;
-  const hidden = state.editedFields.filter((key) => !editable.includes(key));
+  const kept = generated ? state.editedFields : linkageInputs.filter((key) => state.editedFields.includes(key));
+  const hidden = kept.filter((key) => !editable.includes(key));
   if (hidden.length) hiddenDraft.set(state.context, Object.fromEntries(hidden.map((key) => [key, state.values[key]])));
   else hiddenDraft.delete(state.context);
+  return generated || hidden.length ? state.context : undefined;
 }
 
 class VersionChanged extends Error {
@@ -182,7 +185,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
   async function save(write: OrgWrite, values: Values, editableFields: string[]) {
     const { effectiveDate } = row;
     const { entry, itemId } = write;
-    if (generated && current) keepHidden(current, editableFields);
+    const kept = current && keepHidden(current, editableFields, generated);
     if (checking && current?.status === 'idle') command.clear();
     const result = await command.submit({
       businessId: row.id,
@@ -191,7 +194,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
       values,
       editableFields,
       patchOnly: entry === 'edit',
-      context: (generated && current?.context) || {
+      context: kept || {
         entry,
         section: write.section ?? 'org',
         effectiveDate,
@@ -234,7 +237,7 @@ export function useOrgCreate(row: Detail, refresh: () => void, preview: PreviewR
     command.clear();
   };
   // 隐藏不等于撤销输入。提交键仍由当前可见且可编辑的字段决定。
-  const settle = generated ? () => undefined : command.settle;
+  const settle = (fields: readonly string[]) => (generated ? undefined : command.settle([...fields, ...linkageInputs]));
   const status = current?.status ?? command.status;
   const recovery = { status, state, confirm, clear, conflictKeys, settle, checking };
   const form = { ...command, ...recovery, reload: reread, queryResult };

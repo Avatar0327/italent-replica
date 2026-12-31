@@ -260,7 +260,7 @@ export function PositionEditor(props: Props & { remote: RemoteState<Items>; tran
         onSubmit={async (values) => {
           const body = create?.body ?? ((sent: typeof values) => positionBody(sent, nodes, item ? undefined : kind));
           const editable = fields.filter((f) => f.access.visible && f.access.editable).map((f) => f.name);
-          if (!hasChanges(base, values, editable, form.checking)) return;
+          if (!hasChanges(base, values, editable, form.checking || create?.withheld)) return;
           const entry = item ? 'edit' : section;
           await save({ section, entry, itemId: item?.id, baseline: base, body }, values, editable);
         }}
