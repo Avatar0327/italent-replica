@@ -10,6 +10,7 @@ import { EMPLOYMENT_OBJECT } from '../../apps/api/src/modules/employment/context
 import * as validation from '../../apps/api/src/modules/employment/part-time/validation.js';
 import * as partTimeItems from '../../apps/api/src/modules/org-adjustment/part-time-items.js';
 import * as service from '../../apps/api/src/modules/org-adjustment/service.js';
+import * as wholeCommand from '../../apps/api/src/modules/org-adjustment/whole-command.js';
 import { registerScopeProvider, type ModuleScope } from '../../apps/api/src/modules/permission/module-access.js';
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { deactivationWorld } from './AC-OA-33-support.js';
@@ -264,8 +265,6 @@ interface Grants {
   allow?(request: AuthorizationRequest, version: number): boolean;
   scope?(version: number): ModuleScope;
   before?(tx: Tx, request: AuthorizationRequest): Promise<void>;
-  /** 路由层在命令之外判过之后。 */
-  outside?(request: AuthorizationRequest): Promise<void>;
 }
 
 /** 授权版本取真实租户表的 revision，每次都从产品传入的事务读；换权由另一条连接提交后才放行。 */
@@ -279,9 +278,7 @@ function permissions(w: Scene['w'], grants: Grants) {
   registerScopeProvider(w.authorize, {
     authorize: async (req, tx) => {
       if (tx) await grants.before?.(tx, req);
-      const allowed = grants.allow?.(req, tx ? await version(tx) : await w.inTenant(version)) ?? true;
-      if (!tx) await grants.outside?.(req);
-      return allowed;
+      return grants.allow?.(req, tx ? await version(tx) : await w.inTenant(version)) ?? true;
     },
     scope: async (q, tx) =>
       q.objectCode === EMPLOYMENT_OBJECT
@@ -350,13 +347,14 @@ const swapPosition = (call: Scene) => swapRight(call, field(TRANSFER), position)
 const swapButton = (call: Scene) => swapRight(call, button, field(TRANSFER));
 
 describe('停用行自己的字段写权（orgItems.*）也在快照里判', () => {
+  /** 路由层在命令之外判完全部前置权利，进命令之前换权。 */
   const swapOwnField = (call: Scene) => {
     const own = field('orgItems.transferToOrgId');
-    const gate = permissions(call.w, {
-      allow: (req, v) => (v ? !own(req) : !field(TRANSFER)(req)),
-      outside: async (req) => {
-        if (own(req) && !gate.commits()) await gate.change();
-      },
+    const gate = permissions(call.w, { allow: (req, v) => (v ? !own(req) : !field(TRANSFER)(req)) });
+    const run = wholeCommand.runWholeCommand;
+    vi.spyOn(wholeCommand, 'runWholeCommand').mockImplementation(async (...args) => {
+      await gate.change();
+      return run(...args);
     });
     return gate;
   };
