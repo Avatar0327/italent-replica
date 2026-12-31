@@ -129,8 +129,8 @@ describe('AC-OA-F804 五个入口都逐行列出', () => {
   it('合同已删除：整单刷新、提交后同键重放仍是原有 404（现有行为不变）', async () => {
     const f = await world('deleted-kept');
     await f.save(f.contract());
-    const post = (path: string, ifMatch: number, commandId: string) =>
-      f.w.call('POST', `${BASE}/${f.id}/${path}`, { ifMatch, body: {}, commandId });
+    const post = (path: string, ifMatch: number, idempotencyKey: string) =>
+      f.w.call('POST', `${BASE}/${f.id}/${path}`, { ifMatch, body: {}, idempotencyKey });
     const revision = await f.w.revisionOf(f.id);
     const key = randomUUID();
     await f.setDeleted(true);
