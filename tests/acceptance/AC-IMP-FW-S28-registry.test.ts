@@ -34,6 +34,7 @@ const registry = [
   'offer/transitions.ts registerOfferTransitions syncOfferNow',
   'employment/exit-import-worker.ts runRow writeImportRow',
   'employment/exit-import-row.ts writeImportRow createEmployee',
+  'employment/onboard-write.ts writeOnboardRow createEmployee',
 ];
 const targets = new Set(registry.map((line) => line.split(' ')[2]!));
 const candidate = new RegExp('\\b(' + [...targets].join('|') + ')\\b');
