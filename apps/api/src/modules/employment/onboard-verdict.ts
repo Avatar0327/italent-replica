@@ -59,7 +59,7 @@ export function targetFingerprint(
 const emptyRow = Object.fromEntries(EXIT_IMPORT_COLUMNS.flatMap(({ key }) => (key ? [[key, null]] : [])));
 
 /** §6.2：姓名加档案补丁真正会写的键（含随证件号带出的证件类型）；空单元格、教育和任职类列不在内。 */
-function overwriteFieldsOf(row: ResolvedOnboardRow) {
+export function overwriteFieldsOf(row: { rowNo: number; data?: object | null }): string[] {
   const input = { ...emptyRow, ...row.data, rowNo: row.rowNo } as ImportRowInput;
   return ['name', ...Object.keys(profilePatch(input))].sort();
 }
