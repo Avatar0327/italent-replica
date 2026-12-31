@@ -94,6 +94,8 @@ it.each([
       // 先证明手工接口确实按收权后的状态判：亲自填写缺写权的字段会被拒
       const filledIn = await x.manualHire({ ...fields, postId: refs.postId, sequenceId: refs.sequenceId });
       expect(filledIn).toMatchObject({ status: 403, body: { error: { code: 'FORBIDDEN' } } });
+      // 导入同样拒绝亲自填写的职务；模板没有序列列，a 组没有对应的填法
+      if (lack === 'postId') expect(rowErrors(await x.refusedRow({ I: FULL.I! }))).toEqual(denied('I'));
 
       const manual = await x.manualHire(fields);
       expect(manual.status, JSON.stringify(manual.body)).toBe(201);
