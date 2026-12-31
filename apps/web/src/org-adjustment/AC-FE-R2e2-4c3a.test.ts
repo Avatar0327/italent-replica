@@ -716,7 +716,8 @@ it.each([
   expect(button('保存', modal()).disabled).toBe(false);
 });
 it('第 2 轮 P2-1 四项都改、三项不能提交，发送前写明不保留；只发经理，成功后关窗，重开显示库里的值', async () => {
-  const { withEstablishment: _with, dutyTransfer: _duty, ...latest } = { ...base, trial: nine };
+  const stored: Row = { ...base, trial: nine };
+  const { withEstablishment: _with, dutyTransfer: _duty, ...latest } = stored;
   await edit(base);
   await pick('带编调动', '否');
   await type('Months', '5');
@@ -732,7 +733,7 @@ it('第 2 轮 P2-1 四项都改、三项不能提交，发送前写明不保留�
   expect(shown('补齐项')).toContain(dropped('带编调动、设置试岗、调薪标志'));
   expect(['带编调动', '设置试岗', '调薪标志'].map(shown)).toEqual(['否', '5 个月', '是'].map((text) => text + held));
   status = 200;
-  next = [{ ...base, trial: nine, directManagerId: b }];
+  next = [{ ...stored, directManagerId: b }];
   await click('保存');
   expect(writes.slice(1)).toEqual([patch({ directManagerId: b }, 2)]);
   expect(modal(), '成功后关窗').toBeNull();
