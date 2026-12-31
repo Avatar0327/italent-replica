@@ -42,7 +42,7 @@ type Hit = {
   post_available?: boolean;
 };
 
-async function view(tx: Tx, ctx: ImportReader, resource: string) {
+export async function view(tx: Tx, ctx: ImportReader, resource: string): Promise<ModuleScope | undefined> {
   const authorize = authorizeInTransaction(ctx.authorize, tx);
   if (!(await authorize({ ...ctx, action: 'object.view', resource }))) return;
   return resolveModuleScopeInTransaction(ctx, ctx, tx, resource);

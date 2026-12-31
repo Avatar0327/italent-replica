@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { expect, it } from 'vitest';
 import { onboardConflict } from '../../apps/api/src/modules/employment/onboard-conflict.js';
@@ -133,13 +132,13 @@ it('AC-IMP-ONB 4b2 C10 一次事务里权限和原始行只取一份，逐行只
       }),
     );
   const [two, three] = [await read(2), await read(3)];
-  const permission = (statements: string[]) => statements.filter((s) => s.includes('permission_')).length;
-  const raw = (statements: string[]) => statements.filter((s) => s.includes('import_sheet_chunks')).length;
-  expect(permission(two)).toBeGreaterThan(0);
-  expect(permission(three)).toBe(permission(two));
-  expect([raw(two), raw(three)]).toEqual([1, 1]);
+  const count = (statements: string[], table: string) => statements.filter((s) => s.includes(table)).length;
+  expect(count(two, 'permission_grants')).toBeGreaterThan(0);
+  expect(count(three, 'permission_grants')).toBe(count(two, 'permission_grants'));
+  expect([count(two, 'import_sheet_chunks'), count(three, 'import_sheet_chunks')]).toEqual([1, 1]);
+  // 多一行只多查目标人员、任职和部门名称。
+  expect(three.length - two.length).toBe(3);
   // 收回权限后，下一个事务立即按新权限裁剪。
-  await x.run((tx) => tx.execute(sql`SELECT 1`));
   await x.revoke('employee', 'code');
   expect((await x.run((tx) => onboardConflict(tx, x.ctx, rows[0]!))).key).toStrictEqual({});
 });

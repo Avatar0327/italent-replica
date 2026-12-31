@@ -43,6 +43,7 @@ export const codes = {
   education: SUBSETS.education.objectCode,
   hire: MODULE_OBJECTS.employmentRecord.code,
 };
+const organization = MODULE_OBJECTS.organization.code;
 const buttons = { employee: 'Employee.Create', profile: 'update', education: 'create', hire: 'Employment.Create' };
 export const scopeError = {
   status: 403,
@@ -104,6 +105,12 @@ export async function precheckWorld(db: Db) {
   const tenantId = seed.tenant.id;
   const reader = await addMember(seed, 'importer');
   const profile = await createProfile(seed, 'onboard');
+  // 部门编码按提交人能看的组织解析，只给查看。
+  const view = (code: string) =>
+    objectCatalog.get(code)!.fields.map((f) => ({ fieldCode: f.code, view: true, edit: false }));
+  const none = { create: false, update: false, delete: false };
+  const readable = { dataOperations: none, fields: view(organization), buttons: [] };
+  expect((await setObjectPermission(seed, profile, readable, organization)).status).toBe(200);
   const authorities = new ImportAuthorities();
   for (const object of objects) {
     authorities.register(object, onboardAuthority(object));
@@ -181,10 +188,11 @@ export async function precheckWorld(db: Db) {
     });
   const allExcept = (missing?: Person) =>
     run(async (tx) => {
-      for (const object of objects)
+      const all = [...objects.map((o) => [codes[o], o !== missing] as const), [organization, true] as const];
+      for (const [code, seeAll] of all)
         await tx.execute(sql`INSERT INTO permission_identity_scopes
           (tenant_id,profile_id,app_code,target_kind,target_code,see_all,revision)
-          VALUES (${tenantId},${profile.id},'TenantBase','entity',${codes[object]},${object !== missing},1)
+          VALUES (${tenantId},${profile.id},'TenantBase','entity',${code},${seeAll},1)
           ON CONFLICT (tenant_id,profile_id,app_code,target_kind,target_code) DO UPDATE SET see_all=excluded.see_all`);
     });
   /** 收回字段查看权；不给字段名就收回整个对象。 */

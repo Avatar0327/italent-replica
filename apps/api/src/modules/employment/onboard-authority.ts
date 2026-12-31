@@ -117,6 +117,7 @@ export function onboardAuthority(object: ObjectName) {
 }
 
 // 新增和覆盖共用。先校验功能与按钮，再判四个键域，行字段权由写入前的授权点校验。
+// 第 6 片在 runCommand 的首次、重放、键冲突三处都要先过这里，再返回或报别的错。
 export async function requireOnboardImportEntry(tx: Tx, ctx: ImportViewer): Promise<void> {
   const asOf = tenantLocalDate(ctx.clock(), ctx.timezone);
   const { employeeId } = await getPersonLink(tx, ctx.userId);
