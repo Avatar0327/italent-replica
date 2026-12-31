@@ -373,9 +373,8 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#checkedSubtree': [
     '#notAvailable',
+    '#readSubtree',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#blocksDeactivation',
-    'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
-    'apps/api/src/modules/org/employment-linkage.ts#orgSubtreeAt',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#copyHolds': ['#namedAt'],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#copyPosition': ['#generatedPosition'],
@@ -416,9 +415,9 @@ export const GRAPH: Graph = {
     '#placements',
     '#planPartTimes',
     '#population',
+    '#savingGate',
     '#stopPosition',
     'apps/api/src/modules/org-adjustment/part-time-items.ts#persistPartTime',
-    'apps/api/src/modules/org-adjustment/position-items.ts#persistPosition',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#auditTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#insertTransfer',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#nextTransferSeq',
@@ -439,6 +438,10 @@ export const GRAPH: Graph = {
     '#resolvePlacement',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#limitExceeded': ['#POSITION_LIMIT'],
+  'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#mergeSides': [
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#sourceIds',
+  ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#namedAt': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
@@ -481,12 +484,19 @@ export const GRAPH: Graph = {
     '#atTarget',
     'apps/api/src/modules/org-adjustment/position-items.ts#persistPosition',
   ],
+  'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#readSubtree': [
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#partTimeSources',
+    'apps/api/src/modules/org/employment-linkage.ts#orgSubtreeAt',
+  ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#resolvePlacement': ['#namedAt', '#unmatched'],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#retargetPosition': [
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
     '#resolvePlacement',
     '#sourceOf',
     'apps/api/src/modules/org-adjustment/position-moves.ts#assertNoMovedReference',
+  ],
+  'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#savingGate': [
+    'apps/api/src/modules/org-adjustment/position-items.ts#persistPosition',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#settleCopies': [
     '#POSITION_LIMIT',
@@ -499,12 +509,17 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#stopPosition': ['#generatedPosition'],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#syncDeactivationRows': [
-    '#checkedSubtree',
+    '#assertTransferType',
     '#deactivationChanged',
     '#dropRows',
     '#generate',
     '#generatesTransfers',
+    '#mergeSides',
+    '#notAvailable',
+    '#readSubtree',
     '#transferType',
+    'apps/api/src/modules/org-adjustment/part-time-items.ts#blocksDeactivation',
+    'apps/api/src/modules/org-adjustment/transfer-items.ts#DEACTIVATION_TRANSFER',
   ],
   'apps/api/src/modules/org-adjustment/deactivation-transfer.ts#transferType': [
     '#TRANSFER_TYPE',
@@ -2007,6 +2022,7 @@ export const GRAPH: Graph = {
     '#rejudgePeople',
     '#requireSnapshotUpdate',
     '#rowOrgs',
+    '#stopJudge',
     'apps/api/src/modules/org-adjustment/service.ts#loadAdjustment',
     'apps/api/src/modules/org-adjustment/submission.ts#readWhole',
     'apps/api/src/modules/org-adjustment/submission.ts#rejudgeDetails',
@@ -2022,6 +2038,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#getModuleViewableFields',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#requireSnapshotUpdate': [
+    'apps/api/src/modules/org-adjustment/item-validation.ts#itemFieldCodes',
     '#OBJECT',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
     'apps/api/src/modules/permission/object-write.ts#requireObjectWrite',
@@ -2238,6 +2255,9 @@ export const GRAPH: Graph = {
     '#headCommand',
     'apps/api/src/modules/org-adjustment/submission.ts#withdrawAdjustment',
     'apps/api/src/modules/permission/module-route-access.ts#objectContext',
+  ],
+  'apps/api/src/modules/org-adjustment/routes.ts#stopJudge': [
+    'apps/api/src/modules/org-adjustment/items-store.ts#loadItems',
   ],
   'apps/api/src/modules/org-adjustment/routes.ts#storedRowOrgs': ['#rowOrgs'],
   'apps/api/src/modules/org-adjustment/routes.ts#trimCheck': [
