@@ -429,7 +429,7 @@ describe('AC-OA-F804 同一行看不到的联动问题只给一条', () => {
     hideBoth(f, f.w.hr.id);
     expect(await rejected(f, 400, () => f.w.submit(f.id))).toEqual(single);
     await f.setHead(f.headed, f.mover);
-    await f.terminate(f.contractId, 'active');
+    await f.terminate(f.contractId, 'valid');
     await f.w.submitted(f.id);
     await f.spoil();
     hideBoth(f, f.w.hrbp.userId);
@@ -441,7 +441,9 @@ describe('AC-OA-F804 同一行看不到的联动问题只给一条', () => {
     await f.w.seedMany(f.id, f.mover, 150);
     const linkage = JSON.stringify({ ...f.role(), ...f.contract() });
     await f.w.inTenant((tx) =>
-      tx.execute(sql`UPDATE org_adjustment_transfer_items SET linkage=${linkage}::jsonb WHERE adjustment_id=${f.id}`),
+      tx.execute(sql`UPDATE org_adjustment_transfer_items t SET linkage=${linkage}::jsonb,
+        base_employee_revision=(SELECT revision FROM employment_employees e WHERE e.id=t.employee_id)
+        WHERE adjustment_id=${f.id}`),
     );
     await f.setHead(f.headed, f.other);
     await f.terminate();
