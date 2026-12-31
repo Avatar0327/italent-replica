@@ -86,16 +86,21 @@ const segmentsOf = ({ offset, timing }: DenialSample) => {
 };
 const named = (values: number[]) =>
   Object.fromEntries(SEGMENTS.map((name, i) => [name, Number(values[i]!.toFixed(1))]));
-const median = (values: number[]) => [...values].sort((x, y) => x - y)[values.length >> 1]!;
+/** 作废重采会让样本数变成偶数，此时取中间两个的平均。 */
+const median = (values: number[]) => {
+  const sorted = [...values].sort((x, y) => x - y);
+  const half = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[half]! : (sorted[half - 1]! + sorted[half]!) / 2;
+};
 const print = (what: string, row: object) => console.info(`F-803 ${what}（毫秒）${JSON.stringify(row)}`);
 
 /** 采样结束后调用：每个慢样本一行，有慢样本的档位再各一行两侧各段中位数（该档全部样本，含作废重采的）；没有慢样本不打印。 */
 export const reportSlowDenials = (samples: readonly DenialSample[]) => {
   const timed = samples.filter(({ timing }) => timing.audit);
-  // 认不出失败审计事务说明产品换了写法、诊断已失效：提示一行，免得下次变红时才发现没有数据
-  if (timed.length < samples.length) console.info('F-803 有样本没记到失败审计事务，慢样本诊断不全');
   const lagOf = ({ timing, answeredAt }: DenialSample) => timing.audit!.occurredAt! - answeredAt;
   const slow = timed.filter((sample) => Math.abs(lagOf(sample)) > SLOW_MS);
+  if (slow.length === 0) return;
+  if (timed.length < samples.length) console.info('F-803 有样本没记到失败审计事务，慢样本诊断不全');
   for (const sample of slow) {
     const { mode, side } = sample;
     print('慢样本', { 档位: mode, 侧别: side, 审计差: lagOf(sample), ...named(segmentsOf(sample)) });
@@ -103,7 +108,8 @@ export const reportSlowDenials = (samples: readonly DenialSample[]) => {
   for (const mode of new Set(slow.map((sample) => sample.mode))) {
     const medians = (side: string) => {
       const rows = timed.filter((sample) => sample.mode === mode && sample.side === side).map(segmentsOf);
-      return named(SEGMENTS.map((_, i) => median(rows.map((row) => row[i]!))));
+      // 这一侧一个计时都没有：不汇总，不能抛错盖掉后面的耗时断言
+      return rows.length === 0 ? '无计时' : named(SEGMENTS.map((_, i) => median(rows.map((row) => row[i]!))));
     };
     print('同档位各段中位数', { 档位: mode, bare: medians('bare'), hidden: medians('hidden') });
   }
