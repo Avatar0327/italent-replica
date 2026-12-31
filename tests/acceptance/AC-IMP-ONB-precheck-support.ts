@@ -22,6 +22,7 @@ import { precheckOnboardBatch } from '../../apps/api/src/modules/employment/onbo
 import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { createPermissionAuthorizer } from '../../apps/api/src/modules/permission/authorizer.js';
 import { objectCatalog } from '../../apps/api/src/modules/permission/catalog.js';
+import { JOB_OBJECT_CODES } from '../../apps/api/src/modules/permission/module-route-access.js';
 import { EMP_TODAY, loginEmailOf } from './AC-EMP-support.js';
 import { fakeKind } from './AC-IMP-FW-S27-support.js';
 import {
@@ -177,6 +178,29 @@ export async function precheckWorld(db: Db) {
   const education = (id: string) =>
     create(`personnel/employees/${id}/subsets/education`, { school: '合成学校', major: '合成专业' });
 
+  /** 给导入人职位、职务的查看权和整租户范围。默认不给，只有核对职位、职务引用的用例才用。 */
+  const viewJobs = async () => {
+    for (const code of [JOB_OBJECT_CODES.positions, JOB_OBJECT_CODES.posts]) {
+      const response = await setObjectPermission(seed, profile, { ...readable, fields: view(code) }, code);
+      expect(response.status, await response.clone().text()).toBe(200);
+      await run((tx) =>
+        tx.execute(sql`INSERT INTO permission_identity_scopes
+          (tenant_id,profile_id,app_code,target_kind,target_code,see_all,revision)
+          VALUES (${tenantId},${profile.id},'TenantBase','entity',${code},true,1)`),
+      );
+    }
+  };
+  type JobKind = 'positions' | 'posts' | 'sequences';
+  const job = async (kind: JobKind, code: string, body: object = {}) =>
+    (await create('job/' + kind, { name: '合成' + code, code, startDate: '2025-01-01', ...body })).id;
+  /** 走现有维护入口改职位、职务，自入职日起生效。 */
+  const changeJob = async (kind: JobKind, id: string, revision: number, body: object) => {
+    const options = { user: seed.admin.id, tenant: tenantId, ifMatch: revision };
+    const patch = { ...options, body: { effectiveDate: hired, ...body } };
+    const response = await setup.request('PATCH', `/api/tenant/job/${kind}/${id}`, patch);
+    expect(response.status, await response.clone().text()).toBe(200);
+  };
+
   const map = (sources: Record<string, string>) =>
     run(async (tx) => {
       const batch = randomUUID();
@@ -243,9 +267,11 @@ export async function precheckWorld(db: Db) {
     });
   const send = (method: 'GET' | 'PUT' | 'POST', batchId: string, path: string, body?: object) =>
     api.request(method, `/api/tenant/imports/batches/${batchId}/${path}`, { user: reader.id, tenant: tenantId, body });
+  const history = () =>
+    api.request('GET', '/api/tenant/imports/batches?kind=onboard', { user: reader.id, tenant: tenantId });
   return {
     ...{ db, ctx, time, run, department, employee, hire, business, education, map, allExcept },
-    ...{ revoke, precheck, facts, counts, send, written },
+    ...{ revoke, precheck, facts, counts, send, written, history, viewJobs, job, changeJob },
   };
 }
 export type PrecheckWorld = Awaited<ReturnType<typeof precheckWorld>>;

@@ -43,6 +43,18 @@ it('AC-IMP-ONB 4b2 C10 冲突行给出键、四项摘要和将被覆盖的字段
   for (const value of [cells.D, cells.E, cells.N, cells.O, cells.P, cells.X]) expect(text).not.toContain(value);
 });
 
+it('AC-IMP-ONB 4b2 DEC-1617 原系统编码首尾空白留在原始行，行结果和冲突清单给去空白后的引用键', async () => {
+  const x = await world();
+  const B = '  legacy-8  ';
+  const { batchId } = await x.precheck([row(2, { ...cells, B })]);
+  const { chunks, rows } = await x.facts(batchId);
+  expect(chunks[0]!.rows).toMatchObject([{ rowNo: 2, values: { B } }]);
+  expect(rows.map((r) => r.sourceCode)).toEqual(['legacy-8']);
+  const response = await x.send('GET', batchId, 'rows?conflictKind=PERSON_EXISTS');
+  const { items } = (await response.json()) as { items: { key: object }[] };
+  expect(items.map((item) => item.key)).toStrictEqual([{ code: 'plain', sourceCode: 'legacy-8' }]);
+});
+
 it('AC-IMP-ONB 4b2 C10 看不到工号，工号和原系统人员编码都不返回', async () => {
   const x = await world();
   await x.revoke('employee', 'code');

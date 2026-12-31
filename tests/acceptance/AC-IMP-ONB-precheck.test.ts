@@ -122,6 +122,13 @@ it('AC-IMP-ONB 4b2 C4 历史与行结果的计数以行为准', async () => {
   const response = await x.send('GET', batchId, 'rows');
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await response.json()).toMatchObject({ total: 13, conflictCount: 2, counts: { failed: 8, pending: 5 } });
+  // 已预检的批次在历史里显示进行中，此时不报错误数。
+  const history = await x.history();
+  expect(history.status, await history.clone().text()).toBe(200);
+  const { items } = (await history.json()) as { items: { id: string }[] };
+  expect(items.filter((item) => item.id === batchId)).toMatchObject([
+    { kind: 'onboard', status: 'running', errorCount: null, total: 13, conflictCount: 2 },
+  ]);
 });
 
 const ok = async (response: Response) => expect(response.status, await response.text()).toBeLessThan(300);

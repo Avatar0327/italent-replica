@@ -80,7 +80,7 @@ it('AC-IMP-ONB 4b2 C2 S-29 四个对象都看全部才建批次', async () => {
   });
 });
 
-const business = /\b(?:personnel_\w+|employment_(?!custom_field_objects\b)\w+|users)\b/;
+const business = /\b(?:personnel_\w+|employment_(?!custom_field_objects\b)\w+|users|tenant_member_accounts)\b/;
 const imports = /\b(?:\w+_import_mappings|exit_import_\w+|import_\w+|org_versions|job_\w+|admin_regions)\b/;
 const bodies: [string, unknown][] = [
   ['正常', payload],
