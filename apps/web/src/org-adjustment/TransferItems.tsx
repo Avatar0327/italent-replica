@@ -23,6 +23,7 @@ import {
   type OrgItem,
 } from './model.js';
 import { itemsTable, PositionEditor, type Items } from './PositionItems.js';
+import { linkageColumns } from './TransferLinkage.js';
 
 const labels = text.transferFields;
 const record = 'TenantBase.EmploymentRecord';
@@ -131,6 +132,7 @@ function TransferTable({ row, remote, editor, positions, orgs, access, allowed, 
       },
     },
     ...executionColumns,
+    ...linkageColumns(rows, access),
   );
   if (!editor) return itemsTable(remote, columns, text.transferItems);
 
