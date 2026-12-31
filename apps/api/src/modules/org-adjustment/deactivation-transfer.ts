@@ -32,6 +32,7 @@ import {
   newPartTimeItem,
   partTimeSources,
   persistPartTime,
+  sourceIds,
   type PartTimeItem,
 } from './part-time-items.js';
 import { assertNoMovedReference } from './position-moves.js';
@@ -212,13 +213,17 @@ interface Population {
 
 type Subtree = { ids: readonly string[]; parts: Population['parts'] };
 
-/** 同次读取的结果传给生成或复核，避免在关口放行后读到新记录。 */
-async function checkedSubtree(tx: Tx, { tenantId, view }: ItemWorld, item: OrgItem) {
+async function readSubtree(tx: Tx, { tenantId, view }: ItemWorld, item: OrgItem): Promise<Subtree> {
   const date = view.effectiveDate;
   const ids = await orgSubtreeAt(tx, tenantId, [item.targetOrgId!], date);
-  const parts = await partTimeSources(tx, tenantId, { orgIds: ids }, date);
-  if (blocksDeactivation(parts)) throw notAvailable();
-  return { ids, parts };
+  return { ids, parts: await partTimeSources(tx, tenantId, { orgIds: ids }, date) };
+}
+
+/** 同次读取的结果传给生成或复核，避免在关口放行后读到新记录。 */
+async function checkedSubtree(tx: Tx, world: ItemWorld, item: OrgItem) {
+  const subtree = await readSubtree(tx, world, item);
+  if (blocksDeactivation(subtree.parts)) throw notAvailable();
+  return subtree;
 }
 
 /**
@@ -286,8 +291,11 @@ async function placements(tx: Tx, tenantId: string, date: string, orgId: string 
 }
 
 async function transferType(tx: Tx, tenantId: string, date: string) {
-  const type = (await readTransferCatalog(tx, tenantId, date)).types.find((entry) => entry.code === TRANSFER_TYPE);
-  if (type) return type;
+  return (await readTransferCatalog(tx, tenantId, date)).types.find((entry) => entry.code === TRANSFER_TYPE);
+}
+
+function assertTransferType(type: unknown) {
+  if (type) return;
   throw new AppError('VALIDATION_FAILED', '预置调动类型“跨部门调动”已停用，请先启用后再生成停用转移明细', {
     reason: 'ORG_ADJUSTMENT_DEACTIVATION_TRANSFER_TYPE_DISABLED',
   });
@@ -345,6 +353,9 @@ const copyPosition = (
     ...target,
   });
 
+/** 旧侧兼职的判权：默认单独判，改目标时与新侧合并判（DEC-1607）。 */
+type JudgeParts = (old: readonly PartTimeItem[], primary: () => Promise<void>) => Promise<GeneratedPartTime[]>;
+
 /** 删掉一个停用行生成的人员调动行（可选）与职位行（停用 + 复制）；返回被删的行。 */
 async function dropRows(
   tx: Tx,
@@ -352,15 +363,14 @@ async function dropRows(
   world: ItemWorld,
   gate: TransferGate,
   leadId: string,
+  judge: JudgeParts = (old, primary) => gate.authorizeParts(tx, world.view, old, primary),
 ): Promise<{ transfers: TransferItem[]; positions: PositionChange[]; removedPartTimes: GeneratedPartTime[] }> {
   const scope = { adjustmentId: world.view.id, subjectOrgId: world.view.approvalSubjectOrgId };
   const transfers = world.transfers.filter(
     (row) => row.generatedByItemId === leadId && row.generatedReason === DEACTIVATION_TRANSFER,
   );
   const parts = world.partTimes.filter((row) => row.generatedByItemId === leadId);
-  const removedPartTimes = await gate.authorizeParts(tx, world.view, parts, () =>
-    gate.generated().rejudgeRemoved(tx, world.view, transfers),
-  );
+  const removedPartTimes = await judge(parts, () => gate.generated().rejudgeRemoved(tx, world.view, transfers));
   const positions = world.positions
     .filter((row) => row.generatedByItemId === leadId)
     .map((before): PositionChange => ({ before, after: null }));
@@ -532,6 +542,29 @@ export async function generate(
 }
 
 /**
+ * DEC-1607：改目标时旧、新两侧兼职并成一组，全部可达后判主职（旧在前、新在后），最后判兼职写权，再清理旧行。
+ * 调动类型停用的 400 仍排在旧侧主职之后，不抢在范围外的 404 之前。
+ */
+function mergeSides(gate: TransferGate, assertType: () => void, drop: (judge: JudgeParts) => Promise<void>) {
+  const authorizeParts: TransferGate['authorizeParts'] = async (tx, view, rows, primary, sources = new Map()) => {
+    let created: GeneratedPartTime[] = [];
+    await drop(async (old, oldPrimary) => {
+      const prior = old.length ? await partTimeSources(tx, old[0]!.tenantId, sourceIds(old), view.effectiveDate) : [];
+      const both = async () => {
+        await oldPrimary();
+        assertType();
+        await primary();
+      };
+      const saved = await gate.authorizeParts(tx, view, [...old, ...rows], both, new Map([...prior, ...sources]));
+      created = saved.slice(old.length);
+      return saved.slice(0, old.length);
+    });
+    return created;
+  };
+  return { ...gate, authorizeParts };
+}
+
+/**
  * 停用行写入 / 删除后同步生成行：`world.items` 须是改后的明细；`done` 是 `syncHeadRows` 已删 / 已建的调动行
  * （不含停用转移），这里统一检查本停用行生成的调动、兼职和职位行，再按当前选项重新生成。
  * 删除时 `after` 为 null，职位行必须在删组织行前删掉（外键）。
@@ -552,24 +585,38 @@ export async function syncDeactivationRows(
     ...world,
     transfers: [...world.transfers.filter((row) => !done.removed.includes(row)), ...done.created],
   };
-  const dropped = await dropRows(tx, ctx, live, gate, lead.id);
-  const removed = [...done.removed, ...dropped.transfers];
-  const positions = [...(done.positions ?? []), ...dropped.positions];
-  const { removedPartTimes } = dropped;
-  if (!after || !generatesTransfers(after)) return { ...done, removed, positions, removedPartTimes };
-  const kept = live.transfers.filter((row) => !dropped.transfers.includes(row));
-  const rest = world.positions.filter((row) => row.generatedByItemId !== after.id);
-  const partTimes = world.partTimes.filter((row) => row.generatedByItemId !== after.id);
-  const type = await transferType(tx, ctx.tenantId, world.view.effectiveDate);
-  const subtree = await checkedSubtree(tx, world, after);
-  const remaining = { ...live, transfers: kept, positions: rest, partTimes };
-  const made = await generate(tx, ctx, remaining, gate, after, subtree, type.formId);
+  const drop = (judge?: JudgeParts) => dropRows(tx, ctx, live, gate, lead.id, judge);
+  const own = (row: { generatedByItemId: string | null }) => row.generatedByItemId === lead.id;
+  const subtree = after && generatesTransfers(after) ? await readSubtree(tx, world, after) : undefined;
+  const blocked = subtree && blocksDeactivation(subtree.parts);
+  // DEC-1616：关口会拦的照原次序，旧侧整个判完再回 409；放行且任一侧有兼职的才合并判权。
+  const merged = before && subtree && !blocked && (subtree.parts.size > 0 || world.partTimes.some(own));
+  let dropped = merged ? undefined : await drop();
+  let made: GeneratedBasis | undefined;
+  if (after && subtree) {
+    const type = await transferType(tx, ctx.tenantId, world.view.effectiveDate);
+    if (!merged) assertTransferType(type);
+    if (blocked) throw notAvailable();
+    const transfers = live.transfers.filter((row) => !own(row) || row.generatedReason !== DEACTIVATION_TRANSFER);
+    const positions = world.positions.filter((row) => !own(row));
+    const remaining = { ...live, transfers, positions, partTimes: world.partTimes.filter((row) => !own(row)) };
+    const merging = mergeSides(
+      gate,
+      () => assertTransferType(type),
+      async (judge) => {
+        dropped = await drop(judge);
+      },
+    );
+    made = await generate(tx, ctx, remaining, merged ? merging : gate, after, subtree, type?.formId ?? '');
+  }
+  const { transfers: removed, positions, removedPartTimes } = dropped!;
   return {
+    ...done,
     removedPartTimes,
-    createdPartTimes: made.createdPartTimes,
-    removed,
-    created: [...done.created, ...made.created],
-    positions: [...positions, ...(made.positions ?? [])],
+    ...(made && { createdPartTimes: made.createdPartTimes }),
+    removed: [...done.removed, ...removed],
+    created: [...done.created, ...(made?.created ?? [])],
+    positions: [...(done.positions ?? []), ...positions, ...(made?.positions ?? [])],
   };
 }
 

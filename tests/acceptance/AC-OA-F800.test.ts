@@ -132,7 +132,8 @@ describe('改目标：旧、新两侧兼职整组先判可达，再判主职，�
     await call.w.hireIn(call.w.src);
     call.w.access.employment = call.people(call.primary, call.part);
     call.w.access.deniedFields.add(PART);
-    expect((await refused(call, 404)).text).toBe(await stranger(call));
+    // 主职不可达沿用调动模块的既有正文，与新建、删除一致
+    expect((await refused(call, 404)).text).toContain('员工不存在');
   });
 
   it('新、旧两侧都可达时仍按旧主职在前的次序回 403', async () => {
