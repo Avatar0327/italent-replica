@@ -19,6 +19,8 @@ type Parsed = Awaited<ReturnType<typeof parseOnboardRows>>[number];
 type Reference = 'departmentId' | 'positionId' | 'postId' | 'levelId' | 'employmentType' | 'directManagerId';
 export type ResolvedOnboardRow = Parsed & {
   ids: Partial<Record<Reference, string>>;
+  /** 写入时由职位带出的职务、由所填职务带出的序列（DEC-1617）。不是填写值，只供引用哈希用。 */
+  derived?: { postId?: string; sequenceId?: string };
   /** 只含提交人可见范围内的人员，空值不代表工号未被占用。 */
   byCode?: string;
   /** 只含提交人可见范围内的人员，空值不代表原系统编码未被占用。 */
@@ -40,6 +42,7 @@ type Hit = {
   org_id?: string;
   post_id?: string;
   post_available?: boolean;
+  sequence_id?: string;
 };
 
 export async function view(tx: Tx, ctx: ImportReader, resource: string): Promise<ModuleScope | undefined> {
@@ -108,6 +111,7 @@ function versions(tenant: string, kind: Kind, scope: ModuleScope, input: SQL) {
         v.enabled AND i.day BETWEEN v.start_date AND v.stop_date
           ${job ? sql`` : sql`AND ${departmentAvailable}`} AS active
         ${position ? sql`,v.org_id,v.post_id,i.day` : sql``}
+        ${kind === 'posts' ? sql`,v.sequence_id` : sql``}
       FROM candidates c JOIN input i USING(n)
       LEFT JOIN mappings m ON m.n=c.n AND m.id=c.id
       JOIN LATERAL (
@@ -152,7 +156,10 @@ async function resolveObjects(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRo
         if (hit.org_id !== row.ids.departmentId || unavailable)
           row.errors.push({ column, reason: 'VALIDATION_FAILED' });
         else positions.set(row.rowNo, hit);
+        if (!row.data!.postCode && hit.post_id) row.derived = { postId: hit.post_id };
       }
+      // 与写入端 post-sequence 派生同口径：只有填了职务才带出序列。
+      if (kind === 'posts' && hit.sequence_id) row.derived = { sequenceId: hit.sequence_id };
       const post = positions.get(row.rowNo)?.post_id;
       if (kind === 'posts' && post && post !== hit.id) row.errors.push({ column, reason: 'VALIDATION_FAILED' });
     }

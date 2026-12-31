@@ -38,13 +38,22 @@ export function onboardRowHash(values: Readonly<Record<string, string>>): string
   );
 }
 
-/** 解析后引用的摘要：文件没改而编码改指另一对象时会变。文件内上级用其原系统编码，插行不影响。 */
-export function onboardRefsHash(ids: ResolvedOnboardRow['ids'], managerSource: string | null): string {
-  const { departmentId, positionId, postId, levelId, employmentType, directManagerId } = ids;
+/**
+ * 本行最终实际采用的引用的摘要（DEC-1617）：文件没改而编码改指另一对象，或职位、职务带出的引用变了，都会变。
+ * 文件内上级用其原系统编码，插行不影响。
+ */
+export function onboardRefsHash(
+  ids: ResolvedOnboardRow['ids'],
+  managerSource: string | null,
+  derived: ResolvedOnboardRow['derived'] = {},
+): string {
+  const { departmentId, positionId, levelId, employmentType, directManagerId } = ids;
+  const postId = ids.postId ?? derived.postId;
   const refs = [departmentId, positionId, postId, levelId, employmentType, directManagerId, managerSource];
-  return digest(refs.map((ref) => ref ?? null));
+  return digest([...refs, derived.sequenceId].map((ref) => ref ?? null));
 }
 
+/** 去掉首尾空白的引用键，与解析、文件内查重、映射匹配同一个值；带空白的原文留在原始行表（DEC-1617）。 */
 const sourceCodeOf = (row: ImportSourceRow) => cleanOnboardCell(row.values.B ?? '').trim() || null;
 
 /** §9.3 一行的预检结果。有硬错误直接记失败（DEC-1614），冲突行不带默认决定。 */
@@ -58,7 +67,7 @@ function rowResult(row: ImportSourceRow, verdict: OnboardVerdict, managerSource:
     blockNo: verdict.level === null ? null : verdict.level + 1,
     sourceCode: sourceCodeOf(row),
     rowHash: onboardRowHash(row.values),
-    resolvedRefsHash: onboardRefsHash(verdict.ids, managerSource),
+    resolvedRefsHash: onboardRefsHash(verdict.ids, managerSource, verdict.derived),
     status: verdict.outcome === 'failed' ? 'failed' : 'pending',
     conflictKind: verdict.outcome === 'overwrite' ? 'PERSON_EXISTS' : null,
     targetId: verdict.targetId,
