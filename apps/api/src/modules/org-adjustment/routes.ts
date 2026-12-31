@@ -311,9 +311,9 @@ function registerItemRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         ...inputOrgs(input),
       ],
       authorizeFields: async (tx) => {
+        await authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', Object.keys(input));
         // §6.3：停用写的是组织的启用状态，与提交同口径（DEC-1621）
-        const keys = [...Object.keys(input), ...(input.adjustType === 3 ? ['enabled'] : [])];
-        await authorizeOrgFields(tx, deps, ctx, input.adjustType === 1 ? 'create' : 'update', keys);
+        if (input.adjustType === 3) await authorizeOrgFields(tx, deps, ctx, 'update', ['enabled']);
       },
       execute: async (tx, commandCtx) =>
         addOrgItem(

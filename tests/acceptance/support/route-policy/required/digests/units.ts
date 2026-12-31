@@ -1737,7 +1737,7 @@ export const DIGESTS: Digests = {
     'route:POST /api/tenant/org-adjustment/adjustments': '234982b51da9',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/check': 'c1845cbb06c3',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase': '3ea7fd61a0e8',
-    'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': '0c20708a71f4',
+    'route:POST /api/tenant/org-adjustment/adjustments/:id/org-items': '8dc64a57bb38',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/rebase': 'dcacff2e26d3',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/submit': 'fbb4559adbd8',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
@@ -4002,7 +4002,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/items/:section/:itemId/rebase':
     '47cd373b89d2',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/org-items':
-    '966d2ef83311',
+    '7c145a636ca9',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/rebase':
     '5f2ac958f3ef',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/submit':
