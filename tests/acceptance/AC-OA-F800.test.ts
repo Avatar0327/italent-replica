@@ -15,7 +15,7 @@ import { registerScopeProvider, type ModuleScope } from '../../apps/api/src/modu
 import { EMPTY_SCOPE } from '../../apps/api/src/modules/permission/scope-types.js';
 import { deactivationWorld, footprint } from './AC-OA-33-support.js';
 import { ALL, BASE, MAIN, only } from './AC-OA-head-support.js';
-import { newOrg, rename } from './AC-OA-items-support.js';
+import { newOrg, rename, stop } from './AC-OA-items-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { insertPartTimeRecord } from './AC-PT-support.js';
 import { uniqueSuffix } from './support/unique.js';
@@ -767,5 +767,185 @@ describe('改、删非停用行：多开的只读事务只认行类型，状态�
     const steps = await trace(method, kind, true);
     expect(steps.map((step) => step.status)).toEqual([404, 404, 404, 409, 200, 200, 404, 409]);
     expect(steps).toEqual(await trace(method, kind, false));
+  });
+});
+
+/**
+ * 命令事务判旧侧主职写权时插入一次动作（DEC-1621 P2-3）。快照是可重复读，看不到之后的提交，所以跳过只读事务。
+ * 只按请求内容认时点，不替换 409 关口，也不靠睡眠。
+ */
+function during(call: Scene, act: (tx: Tx) => Promise<unknown>) {
+  let times = 0;
+  const gate = permissions(call.w, {
+    before: async (tx, req) => {
+      if (times || !field(TRANSFER)(req)) return;
+      const [mode] = resultRows<{ readonly: string }>(
+        await tx.execute(sql`SELECT current_setting('transaction_read_only') AS readonly`),
+      );
+      if (mode!.readonly === 'on') return;
+      times++;
+      await act(tx);
+    },
+  });
+  return { ...gate, times: () => times };
+}
+
+/** main 在这种情况下的响应正文。 */
+const blockedBody = {
+  error: {
+    code: 'CONFLICT',
+    message: '整支含编制或兼职记录的停用转移暂不开放',
+    details: { reason: BLOCKED },
+  },
+};
+
+const partsOf = async (call: Call) => {
+  const [row] = (await state(call)) as { parts: { employee_id: string; department_id: string }[] | null }[];
+  return (row!.parts ?? []).map((part) => [part.employee_id, part.department_id]).sort();
+};
+
+describe('P2-3 改目标：关口和生成只认旧侧处理完之后读到的兼职', () => {
+  const insert = (call: Scene, tx: Tx, employeeId: string) =>
+    insertPartTimeRecord(tx, {
+      tenantId: call.w.tenant.id,
+      employeeId,
+      departmentId: call.w.sub,
+      startDate: addDays(call.w.view.effectiveDate, -10),
+    });
+
+  it('旧侧判权期间子树多出兼职，生产关口仍回 409，不写入（同一连接模拟）', async () => {
+    const call = await scene('改目标', false);
+    call.gate.mockRestore();
+    const employeeId = await call.w.hireIn(call.w.a);
+    const gate = during(call, (tx) => insert(call, tx, employeeId));
+    expect(JSON.parse((await refused(call, 409)).text)).toEqual(blockedBody);
+    expect(gate.times()).toBe(1);
+  });
+
+  it.each([false, true])('关口放行（原来已有兼职=%s）：期间多出的兼职也生成，不漏（同一连接模拟）', async (parts) => {
+    const call = await scene('改目标', parts);
+    const { w, part } = call;
+    const employeeId = await w.hireIn(w.a);
+    const gate = during(call, (tx) => insert(call, tx, employeeId));
+    await success(await call.send());
+    expect(gate.times()).toBe(1);
+    const people = [employeeId, ...(part ? [part] : [])];
+    expect(await partsOf(call)).toEqual(people.map((id) => [id, w.a]).sort());
+  });
+
+  describe.skipIf(!process.env.TEST_DATABASE_URL)('PG 双连接，同事走正式入口', () => {
+    /** 同事请求必须在另一条连接上提交完，才放行改目标请求。 */
+    const colleague = (call: Scene, act: () => Promise<Response>) => {
+      const gate = during(call, async (tx) => {
+        await success(await act());
+        expect(gate.colleagues.size).toBeGreaterThan(0);
+        expect(gate.colleagues).not.toContain(await gate.pid(tx));
+      });
+      return gate;
+    };
+    const add = ({ w }: Scene, employeeId: string) =>
+      w.call(
+        'POST',
+        `/api/tenant/employment/employees/${employeeId}/part-times`,
+        { body: { partTimeType: 'part_time', startDate: today(w), fields: { departmentId: w.sub } } },
+        w.hrbp.userId,
+      );
+    const end = async ({ w }: Scene) => {
+      const { effectiveDate } = w.view;
+      const sources = await w.inTenant((tx) =>
+        partTimeItems.partTimeSources(tx, w.tenant.id, { orgIds: [w.sub] }, effectiveDate),
+      );
+      const [source] = [...sources.values()];
+      const path = `/api/tenant/employment/part-times/${source!.id}`;
+      const body = { endDate: addDays(effectiveDate, -1) };
+      return w.call('PATCH', path, { ifMatch: source!.base!.revision, body }, w.hrbp.userId);
+    };
+
+    it('期间新增兼职：回 409，正文与一开始就有兼职时相同，单据、明细、回执、变更日志都不写', async () => {
+      const call = await scene('改目标', false);
+      call.gate.mockRestore();
+      const employeeId = await call.w.hireIn(call.w.a);
+      const gate = colleague(call, () => add(call, employeeId));
+      const { text } = await refused(call, 409);
+      expect(gate.times()).toBe(1);
+      expect(JSON.parse(text)).toEqual(blockedBody);
+      expect((await refused(await call.request(), 409)).text).toBe(text);
+    });
+
+    it('期间新增兼职，关口放行：按新读到的生成，含这条兼职', async () => {
+      const call = await scene('改目标', false);
+      const employeeId = await call.w.hireIn(call.w.a);
+      const gate = colleague(call, () => add(call, employeeId));
+      await success(await call.send());
+      expect(gate.times()).toBe(1);
+      expect(await partsOf(call)).toEqual([[employeeId, call.w.a]]);
+    });
+
+    it.each(['生产关口', '关口放行'])('期间兼职被结束，%s：成功，只生成主职', async (kind) => {
+      const call = await scene('改目标', false);
+      const { w, primary } = call;
+      await call.join();
+      if (kind === '生产关口') call.gate.mockRestore();
+      const gate = colleague(call, () => end(call));
+      await success(await call.send());
+      expect(gate.times()).toBe(1);
+      expect(await w.transfers()).toMatchObject([{ employee_id: primary, department_id: w.a }]);
+      expect(await partsOf(call)).toEqual([]);
+    });
+  });
+});
+
+describe('P2-1 新建停用行要有组织对象“启用状态”写权（设计 §6.3，与提交同口径）', () => {
+  const enabled: Right = (req) => req.resource === ORG && !!req.fields?.includes('enabled');
+  const deny = ({ w }: Call) => {
+    const asked: string[] = [];
+    permissions(w, {
+      allow: (req) => {
+        if (enabled(req)) asked.push(req.action);
+        return !enabled(req);
+      },
+    });
+    return asked;
+  };
+  /** 生产关口全程不替换；停用转移行只有主职。 */
+  const creating = async (kind: string) => {
+    const call = await scene('新建', false);
+    call.gate.mockRestore();
+    const { w, id, key } = call;
+    const ifMatch = await w.revisionOf(id);
+    const body = { 停用转移行: w.stopBody(), 普通停用行: stop(w.src), 改名行: rename(w.a) }[kind];
+    return { ...call, send: () => w.call('POST', `${BASE}/${id}/org-items`, { body, idempotencyKey: key, ifMatch }) };
+  };
+
+  it.each(['停用转移行', '普通停用行'])('%s首次：缺这项写权回 403，不写入', async (kind) => {
+    const call = await creating(kind);
+    const asked = deny(call);
+    await refused(call, 403);
+    expect(new Set(asked)).toEqual(new Set(['object.update']));
+  });
+
+  it.each(['停用转移行', '普通停用行'])('%s先建成再撤权：同键重放回 403，草稿不变', async (kind) => {
+    const call = await creating(kind);
+    expect((await call.send()).status).toBe(201);
+    deny(call);
+    await refused(call, 403);
+  });
+
+  it('对照：缺这项写权，新建改名行照常成功', async () => {
+    const call = await creating('改名行');
+    const asked = deny(call);
+    expect((await call.send()).status).toBe(201);
+    expect(asked).toEqual([]);
+  });
+
+  it.each(['改目标', '删除'] as const)('对照：缺这项写权，%s停用行与重放照旧成功，不判这一项', async (action) => {
+    const call = await scene(action, false);
+    call.gate.mockRestore();
+    const asked = deny(call);
+    const first = await success(await call.send());
+    expect(await success(await call.send())).toEqual(first);
+    const people = action === '改目标' ? [{ employee_id: call.primary, department_id: call.w.a }] : [];
+    expect(await call.w.transfers()).toMatchObject(people);
+    expect(asked).toEqual([]);
   });
 });
