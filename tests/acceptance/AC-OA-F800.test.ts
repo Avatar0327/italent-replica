@@ -958,6 +958,16 @@ describe('P2-1 新建停用行要有组织对象“启用状态”写权（设�
     await refused(call, 403);
   });
 
+  // DEC-1623：DEC-1616① “完全照 main” 的例外，main 上这里先回 409
+  it('停用转移行同时撞生产关口：有这项写权回 409，缺了先回 403，都不写入', async () => {
+    const call = await creating('停用转移行');
+    await call.join();
+    expect(JSON.parse((await refused(call, 409)).text)).toEqual(blockedBody);
+    const asked = deny(call);
+    await refused(call, 403);
+    expect(new Set(asked)).toEqual(new Set(['object.update']));
+  });
+
   it('对照：缺这项写权，新建改名行照常成功', async () => {
     const call = await creating('改名行');
     const asked = deny(call);
