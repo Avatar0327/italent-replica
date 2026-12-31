@@ -492,31 +492,28 @@ it('AC-OA-F804 看不到的职位不匹配仍单独列一条，不并进联动�
   expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, GENERIC), issue(f.itemId, 1, GENERIC)]);
 });
 
-describe('AC-OA-F804 合同已删除又收回「变更」按钮', () => {
-  const deletedWithoutButton = async (label: string) => {
-    const f = await world(label);
-    const itemId = await f.save(f.contract());
+describe('AC-OA-F804 合同已删除：只有提交、重提按行列出', () => {
+  it('又收回「变更」按钮：整单刷新仍是原有的 404，不是 403', async () => {
+    const f = await world('deleted-button-rebase');
+    await f.save(f.contract());
     await f.setDeleted(true);
     f.w.access.deniedButtons.add('change');
-    return { ...f, itemId };
-  };
-
-  it('整单刷新仍是原有的 404，不是 403', async () => {
-    const f = await deletedWithoutButton('deleted-button-rebase');
     const ifMatch = await f.w.revisionOf(f.id);
     const error = await rejected(f, 404, () => f.w.call('POST', `${BASE}/${f.id}/rebase`, { ifMatch, body: {} }));
     expect(error).toEqual({ code: 'NOT_FOUND', message: '合同不存在' });
   });
 
-  it('提交后同键重放仍是原有的 404，不是 403', async () => {
-    const f = await world('deleted-button-replay');
+  it('按钮还在，重提后同键重放仍是原有的 404', async () => {
+    const f = await world('deleted-replay-resubmit');
     await f.save(f.contract());
-    const options = { ifMatch: await f.w.revisionOf(f.id), body: {}, idempotencyKey: randomUUID() };
-    const submit = () => f.w.call('POST', `${BASE}/${f.id}/submit`, options);
-    expect((await submit()).status).toBe(200);
+    await ENTRIES[1]!.prepare(f);
+    const { id, revision } = await f.w.instance(f.id);
+    const options = { ifMatch: revision, body: {}, idempotencyKey: randomUUID() };
+    const resubmit = () => f.w.call('POST', `/api/tenant/approval/instances/${id}/resubmit`, options);
+    const first = await resubmit();
+    expect(first.status, await first.clone().text()).toBe(200);
     await f.setDeleted(true);
-    f.w.access.deniedButtons.add('change');
-    const error = await rejected(f, 404, submit);
+    const error = await rejected(f, 404, resubmit);
     expect(error).toEqual({ code: 'NOT_FOUND', message: '合同不存在' });
   });
 });
