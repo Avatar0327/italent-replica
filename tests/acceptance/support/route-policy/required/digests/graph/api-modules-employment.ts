@@ -2701,10 +2701,6 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/employment/exit-downstream-visibility.ts#registerDownstreamVisibility': [
     '#downstreamVisibility',
   ],
-  'apps/api/src/modules/employment/exit-downstream.ts#contractViewableFields': [
-    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
-    'packages/domain/src/contracts/rules.ts#CONTRACT_OBJECT',
-  ],
   'apps/api/src/modules/employment/exit-downstream.ts#contractsInScope': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     'apps/api/src/modules/employment/visibility.ts#visibleEmploymentRecords',
@@ -2748,11 +2744,18 @@ export const GRAPH: Graph = {
     'packages/domain/src/contracts/rules.ts#CONTRACT_FIELDS',
   ],
   'apps/api/src/modules/employment/exit-downstream.ts#trimDownstream': [
+    'apps/api/src/modules/employment/context.ts#EMPLOYMENT_OBJECT',
     '#CONTRACT_TARGETS',
+    '#DUTY_TARGET',
     '#HANDOVER_TARGET',
-    '#contractViewableFields',
     '#trimContractDetail',
+    '#trimDutyDetail',
+    '#viewableFields',
     '#visibleMap',
+    'packages/domain/src/contracts/rules.ts#CONTRACT_OBJECT',
+  ],
+  'apps/api/src/modules/employment/exit-downstream.ts#viewableFields': [
+    'apps/api/src/modules/permission/module-access.ts#getModuleViewableFieldsInTransaction',
   ],
   'apps/api/src/modules/employment/exit-downstream.ts#visibleMap': [
     'apps/api/src/modules/employment/exit-downstream-visibility.ts#downstreamVisibilityOf',

@@ -6,6 +6,7 @@
  * - 组织当日已失效：与组织层级读取器同口径判“未启用”（F-448，第 2 轮交叉审 P3-3）。
  */
 import './support/exit-gate-enforced.js';
+import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
 import { tenantApi } from './support/tenant-api.js';
@@ -14,6 +15,17 @@ import { headItem, menuWorld, subordinateItem, type MenuWorld } from './AC-DT-me
 const database = useTestDb();
 const world = (label: string) => menuWorld(database().db, label);
 const LATER = '2026-10-20';
+/** 列表只给统一文案（F-807，DEC-1641③），具体原因仍存库里（`storedRule`）。 */
+const DUTY_FAILURE = {
+  code: 'VALIDATION_FAILED',
+  message: '职责转交未通过校验，请核对接收人、下属和组织角色',
+  rule: null,
+};
+const storedRule = async (x: MenuWorld, recordId: string) => {
+  const [row] = await x.sqlRows<{ rule: string | null }>(sql`SELECT failure_rule AS rule
+    FROM duty_transfer_records WHERE tenant_id=${x.session.tenant.id} AND id=${recordId}::uuid`);
+  return row?.rule;
+};
 
 /** 经组织接口在 effectiveDate 起停用组织（真实 PATCH，不直接改表）。 */
 async function disableOrg(x: MenuWorld, orgId: string, effectiveDate: string) {
@@ -48,7 +60,8 @@ describe('F-408 到期前组织已停用（DEC-726，第 2 轮 P2-3）', () => {
     const rows = (await x.records()).items;
     const head = rows.find((row) => row.dutyType === 1)!;
     expect(head).toMatchObject({ status: 0, transferTime: null });
-    expect(head.failure).toMatchObject({ code: 'VALIDATION_FAILED', rule: 'TRANSFER_ORG_DISABLED' });
+    expect(head.failure).toEqual(DUTY_FAILURE);
+    expect(await storedRule(x, head.id)).toBe('TRANSFER_ORG_DISABLED');
     expect(await x.orgVersions(org.id)).toEqual(versions);
     expect(rows.find((row) => row.dutyType === 2)).toMatchObject({ status: 1, failure: null });
     expect(await x.managerOf(subordinate.id, LATER)).toBe(receiver.id);
@@ -86,7 +99,8 @@ describe('F-448 组织当日是否启用与组织层级读取器同口径（DEC-
     await x.runScheduler(`${LATER}T02:00:00Z`);
     const [head] = (await x.records()).items;
     expect(head).toMatchObject({ status: 0, transferTime: null });
-    expect(head!.failure).toMatchObject({ code: 'VALIDATION_FAILED', rule: 'TRANSFER_ORG_DISABLED' });
+    expect(head!.failure).toEqual(DUTY_FAILURE);
+    expect(await storedRule(x, head!.id)).toBe('TRANSFER_ORG_DISABLED');
     expect(await x.orgVersions(org.id)).toEqual(versions);
   });
 });
@@ -118,10 +132,11 @@ describe('F-408 迟到执行按执行日校验接收人（DT-R6，第 2 轮 P2-4
 
     const rows = (await x.records()).items;
     const failed = rows.filter((row) => row.dutyType === 2);
-    expect(failed.map((row) => [row.status, row.failure?.rule])).toEqual([
-      [0, 'TRANSFER_PERSON_NOT_ELIGIBLE'],
-      [0, 'TRANSFER_PERSON_NOT_ELIGIBLE'],
+    expect(failed.map((row) => [row.status, row.failure])).toEqual([
+      [0, DUTY_FAILURE],
+      [0, DUTY_FAILURE],
     ]);
+    for (const row of failed) expect(await storedRule(x, row.id)).toBe('TRANSFER_PERSON_NOT_ELIGIBLE');
     expect(await x.managerOf(left.id, '2026-10-22')).toBe(x.employee.id);
     expect(await x.managerOf(retired.id, '2026-10-22')).toBe(x.employee.id);
 
@@ -147,7 +162,8 @@ describe('F-408 到期失败的形态与恢复（DEC-052，第 2 轮 P3-6）', (
     await x.runScheduler(`${LATER}T02:00:00Z`);
     const [failed] = (await x.records('tab=pending')).items;
     expect(failed).toMatchObject({ status: 0, transferTime: null, receiverId: receiver.id });
-    expect(failed!.failure).toMatchObject({ code: 'VALIDATION_FAILED', rule: 'TRANSFER_PERSON_NOT_ELIGIBLE' });
+    expect(failed!.failure).toEqual(DUTY_FAILURE);
+    expect(await storedRule(x, failed!.id)).toBe('TRANSFER_PERSON_NOT_ELIGIBLE');
     expect(await x.ledger(failed!.id)).toMatchObject({ attempts: 1, failure: 'VALIDATION_FAILED' });
     expect(await x.managerOf(subordinate.id, LATER)).toBe(x.employee.id);
 

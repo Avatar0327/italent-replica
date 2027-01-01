@@ -103,7 +103,7 @@ const STORED = (attempts: number) => [
   },
 ];
 
-describe('F-807 调动联动子项', () => {
+describe('F-807（DEC-1641）调动联动子项', () => {
   it('读取：看得到转交内容的人给统一文案，看不到的整块不返回；兼职、社保原因两类读者都不变', async () => {
     const f = await failedTransfer('f807-link-read');
     for (const deny of [[], ['dutyTransfer']]) {

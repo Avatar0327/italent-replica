@@ -89,7 +89,7 @@ async function send(f: Failed, read: Reader, { kind, action }: (typeof CASES)[nu
 }
 
 describe.runIf(Boolean(process.env.TEST_DATABASE_URL)).each(CASES)(
-  'F-807 $name：下游清单的职责转交目标',
+  'F-807（DEC-1642）$name：下游清单的职责转交目标',
   (testCase) => {
     it.each([
       { reader: '看得到转交内容', deny: [] as string[] },

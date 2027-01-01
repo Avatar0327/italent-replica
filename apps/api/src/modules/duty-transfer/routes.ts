@@ -36,6 +36,7 @@ import {
 import type { ScopeBusinessContext } from '../permission/module-contracts.js';
 import { button, objectContext, requestScope, writeFields } from '../permission/module-route-access.js';
 import { registerPersonScopedObject } from '../permission/scope-resolver.js';
+import { maskDutyFailure } from '../transfer/linkage/reasons.js';
 import { clearedDuty, clearedRecords, currentDuties, departedWithDuties, pendingRecords } from './duties.js';
 import { listDutyRecords, type DutyRecordView, type RecordTab } from './records.js';
 import { checkMenuTransfer, submitMenuTransfer, type MenuSubmitInput } from './service.js';
@@ -117,11 +118,14 @@ async function hiddenFields(deps: TenantRouteDeps, ctx: ScopeBusinessContext) {
   return fields === undefined ? new Set<string>() : new Set(DUTY_TRANSFER_FIELDS.filter((f) => !fields.has(f)));
 }
 
-/** 只裁对象字段；id、failure 是记录标识与执行回执，不是可配置字段。 */
+/** 裁对象字段；id 是记录标识。failure 不是可配置字段，按读者换提示（DEC-1641）：职责类型和描述都看得到才给统一文案。 */
 async function trimRecords(deps: TenantRouteDeps, ctx: ScopeBusinessContext, rows: readonly DutyRecordView[]) {
   const hidden = await hiddenFields(deps, ctx);
-  if (!hidden.size) return rows;
-  return rows.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !hidden.has(key))));
+  const visible = !hidden.has('dutyType') && !hidden.has('dutyDetails');
+  return rows.map((row) => {
+    const shown = { ...row, failure: maskDutyFailure(row.failure, visible) };
+    return Object.fromEntries(Object.entries(shown).filter(([key]) => !hidden.has(key)));
+  });
 }
 
 /**

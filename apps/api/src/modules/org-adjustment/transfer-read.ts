@@ -12,6 +12,7 @@ import { CONTRACT_OBJECT, ORG_ADJUSTMENT_CONTRACT_CONTAINER, ORG_ADJUSTMENT_ITEM
 import { ORG_ADJUSTMENT_LINKAGE_PENDING } from '../employment/activation-store.js';
 import { rowsOf } from '../org/read-model.js';
 import { scopeSql } from '../permission/module-access.js';
+import { CONTRACT_ROW_REASONS, DUTY_INVALID, DUTY_ROW_REASONS, HIDDEN_INVALID } from '../transfer/linkage/reasons.js';
 import { TRANSFER_REASON_MISMATCH } from '../transfer/service.js';
 import type { OrgContent } from './content.js';
 import { canSee, orgInScope, type Disclosure } from './disclosure.js';
@@ -125,6 +126,20 @@ export interface TransferContext {
   readonly sameDayTransfers: ReadonlySet<string>;
 }
 
+/**
+ * 执行失败原因按读者给（DEC-1641④、DEC-1639③），库里照存具体原因。带职责转交的行因转交失败：看得到转交给统一文案，
+ * 看不到给通用提示；变更合同失败：该行合同变更对读者不可见（`contractChange` 为 null）给通用提示，看得到照原样。
+ */
+function executionFailure(row: TransferItem, { fields, contractCodes, results }: TransferContext) {
+  const { reason = null, message = null } = results.get(row.id) ?? {};
+  if (reason === TRANSFER_REASON_MISMATCH)
+    return { reason: 'VALIDATION_FAILED', message: message && transferMismatchMessage(fields, message) };
+  if (row.linkage?.dutyTransfer && DUTY_ROW_REASONS.has(reason))
+    return canSee(fields, 'transferItems.dutyTransfer') ? DUTY_INVALID : HIDDEN_INVALID;
+  if (CONTRACT_ROW_REASONS.has(reason) && !visibleContract(row, contractCodes)) return HIDDEN_INVALID;
+  return { reason, message };
+}
+
 /** 行身份与基线列总是返回；内容列按 `transferItems.<字段>`；合同变更逐行编码各自裁剪。 */
 export function projectTransfer(row: TransferItem, context: TransferContext) {
   const { fields, names } = context;
@@ -166,15 +181,13 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
   out.contractChange = visibleContract(row, context.contractCodes);
   const status = context.linkageStatuses.get(row.id);
   if (status) out.linkageStatus = status;
-  const result = context.results.get(row.id);
-  const code = result?.result ?? null;
-  const mismatch = result?.reason === TRANSFER_REASON_MISMATCH;
+  const code = context.results.get(row.id)?.result ?? null;
+  const failure = executionFailure(row, context);
   return Object.assign(out, {
     executionResult: code,
     executionResultLabel: code ? ORG_ADJUSTMENT_ITEM_RESULT_LABELS[code] : null,
-    executionReason: mismatch ? 'VALIDATION_FAILED' : (result?.reason ?? null),
-    executionMessage:
-      mismatch && result.message ? transferMismatchMessage(fields, result.message) : (result?.message ?? null),
+    executionReason: failure.reason,
+    executionMessage: failure.message,
   });
 }
 

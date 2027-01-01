@@ -24,14 +24,13 @@ import { rowsOf } from '../employment/read-model.js';
 import { lockTransferParticipants } from '../employment/transfer-locks.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { dutyItemFailure, executeDutyItem, type DutyItemFailure } from '../transfer/linkage/duty-execution.js';
+import { EXECUTION_ERROR } from '../transfer/linkage/reasons.js';
 import type { DutyRecordRow, DutyTarget } from './duties.js';
 import { auditRecord, dutyItemOf } from './service.js';
 
 const PEOPLE_PER_PAGE = 100;
 /** 非业务异常的执行次数上限：取同类定时任务的口径（组织调整执行 MAX_GROUP_ATTEMPTS、360 凭据维护 FAILING_ATTEMPTS 均为 5）。 */
 const MAX_ERROR_ATTEMPTS = 5;
-/** 到上限后的失败原因，与组织调整执行“多次执行出错”同码同文案。 */
-const EXECUTION_ERROR: DutyItemFailure = { code: 'EXECUTION_ERROR', message: '多次执行出错，已停止重试', rule: null };
 
 export interface DutyTransferRun {
   readonly completed: number;

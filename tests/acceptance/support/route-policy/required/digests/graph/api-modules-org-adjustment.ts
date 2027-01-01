@@ -634,6 +634,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/permission/module-access.ts#scopeAllows',
   ],
   'apps/api/src/modules/org-adjustment/disclosure.ts#visibleItems': ['#orgInScope'],
+  'apps/api/src/modules/org-adjustment/envelope.ts#HIDDEN_VALIDATION_MESSAGE': [
+    'apps/api/src/modules/transfer/linkage/reasons.ts#HIDDEN_INVALID',
+  ],
   'apps/api/src/modules/org-adjustment/envelope.ts#WholeCheckError': ['#wholeVerdict'],
   'apps/api/src/modules/org-adjustment/envelope.ts#capIssues': ['#CHECK_LIMIT'],
   'apps/api/src/modules/org-adjustment/envelope.ts#foldHiddenError': [
@@ -2755,6 +2758,10 @@ export const GRAPH: Graph = {
     '#GENERATED_STALE',
     '#issue',
   ],
+  'apps/api/src/modules/org-adjustment/transfer-content.ts#CONTENT_REASONS': [
+    'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_REASON',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_REASON',
+  ],
   'apps/api/src/modules/org-adjustment/transfer-content.ts#assertTransferContent': [
     'apps/api/src/modules/org-adjustment/envelope.ts#linkageFields',
     '#CONTENT_REASONS',
@@ -2773,10 +2780,10 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/envelope.ts#hiddenIssue',
     'apps/api/src/modules/org-adjustment/envelope.ts#linkageFields',
     '#CONTENT_REASONS',
-    '#DUTY_INVALID',
     '#PARTS',
     '#contentCheck',
     '#reasonOf',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_INVALID',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items-store.ts#auditTransfer': [
     'apps/api/src/audit/record.ts#recordAudit',
@@ -2908,11 +2915,20 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org/read-model.ts#rowsOf',
     'apps/api/src/modules/permission/module-access.ts#scopeSql',
   ],
-  'apps/api/src/modules/org-adjustment/transfer-read.ts#projectTransfer': [
+  'apps/api/src/modules/org-adjustment/transfer-read.ts#executionFailure': [
     'apps/api/src/modules/org-adjustment/disclosure.ts#canSee',
     'apps/api/src/modules/org-adjustment/envelope.ts#transferMismatchMessage',
     '#visibleContract',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_ROW_REASONS',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_INVALID',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_ROW_REASONS',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#HIDDEN_INVALID',
     'apps/api/src/modules/transfer/service.ts#TRANSFER_REASON_MISMATCH',
+  ],
+  'apps/api/src/modules/org-adjustment/transfer-read.ts#projectTransfer': [
+    'apps/api/src/modules/org-adjustment/disclosure.ts#canSee',
+    '#executionFailure',
+    '#visibleContract',
     'packages/domain/src/org-adjustment/status.ts#ORG_ADJUSTMENT_ITEM_RESULT_LABELS',
   ],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#sameDayLinkageStatuses': [

@@ -9,6 +9,7 @@ import { tenantLocalDate } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { EmploymentContext } from '../employment/types.js';
 import { validateContractChange } from '../transfer/linkage/contract.js';
+import { CONTRACT_REASON, DUTY_INVALID, DUTY_REASON } from '../transfer/linkage/reasons.js';
 import { validateDutyTransfer } from '../transfer/linkage/validation.js';
 import { hiddenIssue, linkageFields } from './envelope.js';
 import type { ItemIssue } from './item-check.js';
@@ -20,18 +21,10 @@ type Part = keyof typeof linkageFields;
 /** 与 validateLinkage 同一先后。 */
 const PARTS: readonly Part[] = ['contract', 'dutyTransfer'];
 const CONTENT_REASONS = new Set<unknown>([
-  'TRANSFER_CONTRACT_NOT_VALID',
-  'TRANSFER_CONTRACT_IN_FLIGHT',
-  'TRANSFER_PERSON_NOT_ELIGIBLE',
-  'TRANSFER_SUBORDINATE_NOT_REPORTING',
-  'TRANSFER_ORG_ROLE_NOT_HELD',
+  CONTRACT_REASON.notValid,
+  CONTRACT_REASON.inFlight,
+  ...Object.values(DUTY_REASON),
 ]);
-
-/** 整单校验、提交、重提、审批编辑、同意对职责转交只给这一条，不说具体原因、人员和组织（DEC-1634）；单行保存仍给具体原因。 */
-const DUTY_INVALID = {
-  reason: 'VALIDATION_FAILED',
-  message: '职责转交未通过校验，请核对接收人、下属和组织角色',
-};
 
 type At = Pick<WriteContext, 'tenantId' | 'userId' | 'timezone' | 'now'>;
 

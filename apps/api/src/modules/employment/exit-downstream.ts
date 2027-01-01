@@ -9,6 +9,7 @@
 import { sql, type Tx } from '@italent/db';
 import { CONTRACT_FIELDS, CONTRACT_OBJECT, MODULE_OBJECTS, tenantLocalDate } from '@italent/domain';
 import { getModuleViewableFieldsInTransaction, resolveModuleScopeInTransaction } from '../permission/module-access.js';
+import { EMPLOYMENT_OBJECT } from './context.js';
 import { downstreamVisibilityOf } from './exit-downstream-visibility.js';
 import { exitListOrder } from './exit-list-order.js';
 import { batchDisclose } from './exit-gate.js';
@@ -248,6 +249,7 @@ async function discloseHandovers(
 }
 
 const CONTRACT_TARGETS = ['contract', 'contract-request'];
+const DUTY_TARGET = 'transfer-linkage-item';
 
 /**
  * 合同类目标在合同对象查看权之外还要过合同的数据范围（F-246）：合同对象自己的范围（不是任职范围），
@@ -336,15 +338,10 @@ async function visibleMap(tx: Tx, ctx: EmploymentContext, targets: readonly Down
   return { visible, key, handovers };
 }
 
-/** 合同对象的可见字段；undefined = 无字段限制（含无授权器的内部调用）。 */
-async function contractViewableFields(tx: Tx, ctx: EmploymentContext): Promise<ReadonlySet<string> | undefined> {
+/** 对象的可见字段；undefined = 无字段限制（含无授权器的内部调用）。 */
+async function viewableFields(tx: Tx, ctx: EmploymentContext, objectCode: string) {
   if (!ctx.authorize) return undefined;
-  return getModuleViewableFieldsInTransaction(
-    { authorize: ctx.authorize, clock: () => ctx.now },
-    ctx,
-    CONTRACT_OBJECT,
-    tx,
-  );
+  return getModuleViewableFieldsInTransaction({ authorize: ctx.authorize, clock: () => ctx.now }, ctx, objectCode, tx);
 }
 
 /** detail 里属于合同字段的键（类型、生效日、终止日等）按合同字段查看权裁剪，无权缺席；离职侧的键（effect 等）照常（F-246）。 */
@@ -357,6 +354,17 @@ function trimContractDetail(
   return Object.fromEntries(Object.entries(detail).filter(([name]) => !contractKeys.has(name) || fields.has(name)));
 }
 
+/**
+ * 职责转交目标（F-807，DEC-1642②④）：失败原因对谁都不给，只留结果标记 `effect`；看不到任职对象 `dutyTransfer` 字段的人
+ * （与退休单据读取转交安排同一字段）连转交内容也不给。台账里照存。
+ */
+function trimDutyDetail(
+  { failureCode: _code, failureRule: _rule, ...detail }: Readonly<Record<string, unknown>>,
+  fields: ReadonlySet<string> | undefined,
+): Readonly<Record<string, unknown>> {
+  return !fields || fields.has('dutyTransfer') ? detail : { effect: detail.effect };
+}
+
 /** 响应前按查看人裁剪：不可见的目标移除并计入 hiddenCount；可见目标不回传 employeeId / departmentId 等判定用字段。 */
 export async function trimDownstream(
   tx: Tx,
@@ -367,8 +375,15 @@ export async function trimDownstream(
   const all = [...downstream.items, ...downstream.additional].flatMap((entry) => entry.targets);
   const { visible, key, handovers } = await visibleMap(tx, ctx, all, employeeId);
   const contractFields = all.some((target) => CONTRACT_TARGETS.includes(target.type))
-    ? await contractViewableFields(tx, ctx)
+    ? await viewableFields(tx, ctx, CONTRACT_OBJECT)
     : undefined;
+  const dutyFields = all.some((target) => target.type === DUTY_TARGET)
+    ? await viewableFields(tx, ctx, EMPLOYMENT_OBJECT)
+    : undefined;
+  const trimDetail = (type: string, detail: Readonly<Record<string, unknown>>) => {
+    if (CONTRACT_TARGETS.includes(type)) return trimContractDetail(detail, contractFields);
+    return type === DUTY_TARGET ? trimDutyDetail(detail, dutyFields) : detail;
+  };
   const trim = <T extends { targets: readonly DownstreamTarget[] }>(entry: T) => {
     const shown = entry.targets.filter((target) => visible.get(key(target)));
     return {
@@ -376,13 +391,7 @@ export async function trimDownstream(
       targets: shown.map(({ type, id, detail }) =>
         type === HANDOVER_TARGET
           ? handovers.get(id)!
-          : {
-              type,
-              id,
-              ...(detail
-                ? { detail: CONTRACT_TARGETS.includes(type) ? trimContractDetail(detail, contractFields) : detail }
-                : {}),
-            },
+          : { type, id, ...(detail ? { detail: trimDetail(type, detail) } : {}) },
       ),
       hiddenCount: entry.targets.length - shown.length,
     };

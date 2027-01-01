@@ -15,6 +15,7 @@ import { validateContractChange } from './contract.js';
 import type { DutyRelation, LinkageOptions, OrgRole } from './input.js';
 import { insuranceAdjustOf, validateInsuranceAdjust } from './insurance-archive.js';
 import { transferPartTimePort } from './part-time.js';
+import { DUTY_REASON } from './reasons.js';
 
 const ROLE_COLUMNS: Record<OrgRole, string> = {
   person_in_charge: 'person_in_charge_id',
@@ -76,7 +77,7 @@ export async function validateDutyTransfer(
 
 export const notEligible = () =>
   new AppError('VALIDATION_FAILED', '联动人员须为本租户在职员工且不能为调动人本人', {
-    reason: 'TRANSFER_PERSON_NOT_ELIGIBLE',
+    reason: DUTY_REASON.personNotEligible,
   });
 
 /** 跨租户、离职与不存在的人员一律同一错误，不按 UUID 探测原因（与新增下属同口径）。 */
@@ -106,7 +107,7 @@ export async function requireReportingSubordinate(
   await requireLinkedEmploymentRecord(tx, ctx, subordinateId, record.fields.departmentId, record.id);
   if (record.fields[RELATION_FIELDS[relation]] !== employeeId)
     throw new AppError('VALIDATION_FAILED', '该员工当前不汇报给调动人', {
-      reason: 'TRANSFER_SUBORDINATE_NOT_REPORTING',
+      reason: DUTY_REASON.notReporting,
     });
   return record;
 }
@@ -162,5 +163,5 @@ export async function requireRoleHolder(
     ORDER BY version_no DESC LIMIT 1`),
   );
   if (version?.holder !== employeeId)
-    throw new AppError('VALIDATION_FAILED', '调动人当前未担任该组织角色', { reason: 'TRANSFER_ORG_ROLE_NOT_HELD' });
+    throw new AppError('VALIDATION_FAILED', '调动人当前未担任该组织角色', { reason: DUTY_REASON.roleNotHeld });
 }

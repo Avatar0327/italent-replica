@@ -19,6 +19,7 @@ import { createEmploymentBusiness } from '../../employment/write-service.js';
 import { createTxOrgHierarchyReader } from '../../establishment/org-reader.js';
 import { assignTransferOrganizationPeople } from '../../org/write-service.js';
 import type { DutyRelation, OrgRole } from './input.js';
+import { DUTY_REASON } from './reasons.js';
 import {
   RELATION_FIELDS,
   ROLE_FIELDS,
@@ -78,7 +79,7 @@ export async function executeDutyItem(tx: Tx, ctx: EmploymentContext, item: Duty
   if (receiverId === null && mode.caller !== 'linkage') throw new Error('清空职责只能经离职 / 调动联动口径执行');
   for (const day of receiverId === null ? [] : days)
     if ((await ineligibleOrgPeople(tx, ctx.tenantId, [receiverId!], day)).length)
-      throw new AppError('VALIDATION_FAILED', '接收人不是在职员工', { reason: 'TRANSFER_PERSON_NOT_ELIGIBLE' });
+      throw new AppError('VALIDATION_FAILED', '接收人不是在职员工', { reason: DUTY_REASON.personNotEligible });
   if (item.kind === 'org_role') {
     if (mode.caller === 'menu') await requireEnabledOrg(tx, ctx.tenantId, item.orgId, days);
     if (mode.supplement) await requireRoleVacant(tx, ctx, item.orgId, item.orgRole, item.effectiveDate);

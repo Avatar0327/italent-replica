@@ -319,12 +319,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/transfer/linkage/contract.ts#assertNoInFlightContract': [
     'apps/api/src/modules/contracts/ports.ts#assertNoInFlightForTransfer',
     '#contractContext',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_REASON',
   ],
   'apps/api/src/modules/transfer/linkage/contract.ts#changeContractOnActivation': [
     'apps/api/src/modules/contracts/ports.ts#changeContractForTransfer',
     '#contractContext',
     '#loadTarget',
     '#validateContractChange',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_REASON',
   ],
   'apps/api/src/modules/transfer/linkage/contract.ts#loadTarget': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
@@ -332,6 +334,7 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/transfer/linkage/contract.ts#validateContractChange': [
     '#assertNoInFlightContract',
     '#loadTarget',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_REASON',
   ],
   'apps/api/src/modules/transfer/linkage/duty-execution.ts#appendDataAdjustment': [
     'apps/api/src/modules/employment/write-service.ts#createEmploymentBusiness',
@@ -345,6 +348,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org/write-service.ts#assignTransferOrganizationPeople',
     '#appendDataAdjustment',
     '#requireEnabledOrg',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_REASON',
     'apps/api/src/modules/transfer/linkage/validation.ts#RELATION_FIELDS',
     'apps/api/src/modules/transfer/linkage/validation.ts#ROLE_FIELDS',
     'apps/api/src/modules/transfer/linkage/validation.ts#requireReportingSubordinate',
@@ -430,6 +434,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/linkage/insurance-archive.ts#appendInsuranceArchive',
     'apps/api/src/modules/transfer/linkage/part-time.ts#transferPartTimePort',
   ],
+  'apps/api/src/modules/transfer/linkage/items.ts#itemView': [
+    'apps/api/src/modules/transfer/linkage/reasons.ts#maskDutyFailure',
+  ],
   'apps/api/src/modules/transfer/linkage/items.ts#retryLinkageItem': [
     'apps/api/src/modules/employment/context.ts#assertRevision',
     'apps/api/src/modules/employment/context.ts#requireLinkedEmploymentRecord',
@@ -445,6 +452,13 @@ export const GRAPH: Graph = {
   ],
   'apps/api/src/modules/transfer/linkage/part-time.ts#port': ['#UNAVAILABLE'],
   'apps/api/src/modules/transfer/linkage/part-time.ts#transferPartTimePort': ['#port'],
+  'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_ROW_REASONS': ['#CONTRACT_REASON'],
+  'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_ROW_REASONS': ['#DUTY_REASON'],
+  'apps/api/src/modules/transfer/linkage/reasons.ts#maskDutyFailure': [
+    '#DUTY_INVALID',
+    '#EXECUTION_ERROR',
+    '#HIDDEN_INVALID',
+  ],
   'apps/api/src/modules/transfer/linkage/routes.ts#authorizeRetry': [
     'apps/api/src/modules/employment/read-model.ts#loadEmploymentBusiness',
     'apps/api/src/modules/permission/module-access.ts#authorizeInTransaction',
@@ -566,6 +580,9 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
     '#optionsOf',
   ],
+  'apps/api/src/modules/transfer/linkage/validation.ts#notEligible': [
+    'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_REASON',
+  ],
   'apps/api/src/modules/transfer/linkage/validation.ts#requireEligiblePeople': [
     'apps/api/src/modules/employment/org-people.ts#ineligibleOrgPeople',
     '#notEligible',
@@ -573,12 +590,14 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/transfer/linkage/validation.ts#requireReportingSubordinate': [
     'apps/api/src/modules/employment/context.ts#requireLinkedEmploymentRecord',
     'apps/api/src/modules/employment/read-model.ts#findCurrentRecord',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_REASON',
     '#RELATION_FIELDS',
     '#notEligible',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],
   'apps/api/src/modules/transfer/linkage/validation.ts#requireRoleHolder': [
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_REASON',
     '#ROLE_COLUMNS',
     'packages/domain/src/tenant-time.ts#tenantLocalDate',
   ],

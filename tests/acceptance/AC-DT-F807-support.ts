@@ -87,7 +87,7 @@ export async function realReader(world: PermissionWorld, label: string, options:
     const fields = object.fields.map((field) =>
       denied.has(field.fieldCode) ? { ...field, view: false, edit: false } : field,
     );
-    const input = { dataOperations: object.dataOperations, fields, buttons: object.buttons };
+    const input = { dataOperations: object.dataOperations, fields, buttons: [...object.buttons] };
     await ok(await setObjectPermission(world, profile, input, objectCode));
     if (options.unscoped?.includes(objectCode)) continue;
     await ok(

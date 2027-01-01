@@ -103,17 +103,22 @@ describe('AC-DM-17 business_effective：生效时（步骤 6）', () => {
       revision: item!.revision + 1,
       status: 'failed',
       attemptCount: 2,
-      failure: expect.objectContaining({ rule: 'TRANSFER_PERSON_NOT_ELIGIBLE' }),
+      // 响应只给统一文案（F-807，DEC-1641③）；具体原因仍在库里，见下。
+      failure: {
+        code: 'VALIDATION_FAILED',
+        message: '职责转交未通过校验，请核对接收人、下属和组织角色',
+        rule: null,
+      },
     });
     expect(firstText).not.toMatch(/receiptNames|employmentFormName|employmentTypeName/);
 
     const replayed = await retry();
     expect(replayed.status).toBe(200);
     expect(await replayed.text()).toBe(firstText);
-    const [after] = await x.sqlRows<{ revision: number; attempts: number }>(sql`SELECT revision,
-      attempt_count AS attempts FROM transfer_linkage_items
+    const [after] = await x.sqlRows<{ revision: number; attempts: number; rule: string }>(sql`SELECT revision,
+      attempt_count AS attempts, failure_rule AS rule FROM transfer_linkage_items
       WHERE tenant_id=${x.session.tenant.id} AND id=${item!.id}::uuid`);
-    expect(after).toEqual({ revision: item!.revision + 1, attempts: 2 });
+    expect(after).toEqual({ revision: item!.revision + 1, attempts: 2, rule: 'TRANSFER_PERSON_NOT_ELIGIBLE' });
     expect(await x.managerOf(subordinate.id)).toBe(x.employee.id);
   });
 

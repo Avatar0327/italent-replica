@@ -50,7 +50,7 @@ const menuRows = (x: World) =>
   x.sqlRows<{ rule: string; message: string }>(sql`SELECT failure_rule AS rule, failure_message AS message
     FROM duty_transfer_records WHERE tenant_id=${x.tenantId} AND status=0`);
 
-describe('F-807 转交记录列表', () => {
+describe('F-807（DEC-1641）转交记录列表', () => {
   it('来源为菜单：到期失败按读者遮，库里仍是具体原因；EXECUTION_ERROR 原样显示', async () => {
     const x = await dutyExitWorld(database().db, 'f807-menu');
     const subordinate = await x.subordinateOf(x.employee.id, '合成下属');

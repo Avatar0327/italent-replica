@@ -85,7 +85,7 @@ const overwrite = (w: RealSameDayWorld, itemId: string, reason: string, message:
       execution_message=${message} WHERE id=${itemId}::uuid`),
   );
 
-describe('F-807 组织调整调动行：职责转交失败原因', () => {
+describe('F-807（DEC-1641）组织调整调动行：职责转交失败原因', () => {
   it('自然失败：看得到职责转交字段给统一文案，看不到给通用提示；库里仍是具体原因', async () => {
     const { w, reporting, role } = await dutyWorld('f807-oa-real');
     const full = await realReader(w.permission, 'f807-oa-full');
@@ -184,7 +184,7 @@ async function contractWorld(label: string) {
   return { w, ended, busy };
 }
 
-describe('F-807 组织调整调动行：变更合同失败原因', () => {
+describe('F-807（DEC-1639）组织调整调动行：变更合同失败原因', () => {
   it('看得到变更合同的人原样；没有字段查看权、目标合同不在范围的人只给通用提示', async () => {
     const { w, ended, busy } = await contractWorld('f807-oa-contract');
     const readers = [
