@@ -589,6 +589,7 @@ export const GRAPH: Graph = {
     '#sourceOf',
     'apps/api/src/modules/org-adjustment/disclosure.ts#visibleItems',
     'apps/api/src/modules/org-adjustment/transfer-read.ts#TRANSFER_SECTION',
+    'apps/api/src/modules/org-adjustment/transfer-read.ts#contractReasonRows',
     'apps/api/src/modules/org-adjustment/transfer-read.ts#projectTransfer',
     'apps/api/src/modules/org-adjustment/transfer-read.ts#sameDayLinkageStatuses',
     'apps/api/src/modules/org-adjustment/transfer-read.ts#visibleContractCodes',
@@ -2909,6 +2910,22 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/org-adjustment/position-department.ts#positionDepartmentIssues',
   ],
   'apps/api/src/modules/org-adjustment/transfer-items.ts#transferRaw': ['#transferTargetFields'],
+  'apps/api/src/modules/org-adjustment/transfer-read.ts#checkedFieldsVisible': [
+    '#CONTRACT_CHECKED_FIELDS',
+    'packages/domain/src/contracts/rules.ts#CONTRACT_OBJECT',
+    'packages/domain/src/org-adjustment/fields.ts#ORG_ADJUSTMENT_CONTRACT_CONTAINER',
+    'packages/domain/src/org-adjustment/fields.ts#contractChangeFieldCode',
+  ],
+  'apps/api/src/modules/org-adjustment/transfer-read.ts#contractFailed': [
+    'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_ROW_REASONS',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#GENERIC_ROW_REASONS',
+  ],
+  'apps/api/src/modules/org-adjustment/transfer-read.ts#contractReasonRows': [
+    'apps/api/src/modules/org-adjustment/transfer-items-store.ts#contractOwners',
+    '#checkedFieldsVisible',
+    '#contractFailed',
+    'apps/api/src/modules/org-adjustment/transfer-snapshot.ts#contractEntries',
+  ],
   'apps/api/src/modules/org-adjustment/transfer-read.ts#employmentAllowed': [
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#transferBaselineDepartment',
     'apps/api/src/modules/org-adjustment/transfer-items-store.ts#transferBaselineFrom',
@@ -2918,11 +2935,9 @@ export const GRAPH: Graph = {
   'apps/api/src/modules/org-adjustment/transfer-read.ts#executionFailure': [
     'apps/api/src/modules/org-adjustment/disclosure.ts#canSee',
     'apps/api/src/modules/org-adjustment/envelope.ts#transferMismatchMessage',
-    '#visibleContract',
-    'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_ROW_REASONS',
+    '#contractFailed',
     'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_INVALID',
     'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_ROW_REASONS',
-    'apps/api/src/modules/transfer/linkage/reasons.ts#GENERIC_ROW_REASONS',
     'apps/api/src/modules/transfer/linkage/reasons.ts#HIDDEN_INVALID',
     'apps/api/src/modules/transfer/service.ts#TRANSFER_REASON_MISMATCH',
   ],
