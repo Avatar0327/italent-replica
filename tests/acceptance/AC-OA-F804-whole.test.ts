@@ -331,7 +331,7 @@ const onlySees = (f: F804, ...people: string[]) => void (f.w.access.employment =
 
 /** 三个具体原因码和文字不得从任何出口带出来：响应正文、失败审计两张表、命令回查（DEC-1634）。 */
 const SPECIFIC = [NOT_ELIGIBLE, NOT_REPORTING, NOT_HELD].flatMap(({ reason, message }) => [reason, message]);
-type Failure = { command_id: string; actor_user_id: string; error_code: string; reason: string };
+type Failure = { command_id: string; actor_user_id: string; error_code: string; reason: string; http_status: number };
 async function expectNoSpecific(f: F804, body: unknown) {
   const failures = await f.w.inTenant(async (tx) =>
     resultRows<Failure>(await tx.execute(sql`SELECT * FROM audit_command_failures`)),
@@ -454,6 +454,51 @@ describe('AC-OA-F804 职责转交在整单里只给固定提示，不随读者�
     const itemId = await f.save(f.report());
     await spoil(f);
     await checkedDuty(f, itemId);
+  });
+
+  /** 同一张单、同一行轮流换成各种不合规的职责转交（可信夹具直接改库），人和组织事先备好。 */
+  async function variants(f: F804) {
+    const [left, gone, moved] = [await f.w.staff(f.w.b), await f.reporting(f.mover), await f.reporting(f.other)];
+    for (const person of [left, gone]) await f.leave(person);
+    const lost = f.role(await f.headedOrg(f.other)).dutyTransfer;
+    const away = f.report(left, moved).dutyTransfer;
+    return {
+      接收人离职: f.report(left).dutyTransfer,
+      下属离职: f.report(f.receiver, gone).dutyTransfer,
+      接收人是调动人本人: f.report(f.mover).dutyTransfer,
+      接收人是下属本人: f.report(f.subordinate).dutyTransfer,
+      下属改向他人汇报: f.report(f.receiver, moved).dutyTransfer,
+      组织角色换人: lost,
+      同时多处: { ...away, orgRoles: lost.orgRoles },
+    };
+  }
+  const CHECK = { name: '路由 7', prepare: async () => {}, send: (f: F804) => f.w.check(f.id) };
+  it.each([CHECK, ...ENTRIES])('$name：各种不合规的返回逐字一致', async ({ name, prepare, send }) => {
+    const f = await world(`same-${name}`);
+    const cases = await variants(f);
+    const itemId = await f.save(f.report());
+    const plain = await plainRow(f);
+    await prepare(f);
+    const returned: Record<string, unknown> = {};
+    for (const [label, dutyTransfer] of Object.entries(cases)) {
+      const linkage = JSON.stringify({ dutyTransfer });
+      await f.w.inTenant((tx) =>
+        tx.execute(sql`UPDATE org_adjustment_transfer_items SET linkage=${linkage}::jsonb WHERE id=${itemId}::uuid`),
+      );
+      const res = await send(f, plain);
+      returned[label] = { status: res.status, body: await res.text() };
+    }
+    const problem = issue(itemId, 1, DUTY_INVALID);
+    const [first] = Object.values(returned) as { status: number; body: string }[];
+    expect(returned).toEqual(Object.fromEntries(Object.keys(cases).map((label) => [label, first])));
+    expect(first!.status).toBe(name === '路由 7' ? 200 : 400);
+    const body = JSON.parse(first!.body) as { errors?: unknown; error?: unknown };
+    if (name === '路由 7') expect(body.errors).toEqual([problem]);
+    else expect(body.error).toEqual(envelope(problem));
+    const failures = await expectNoSpecific(f, returned);
+    const traces = failures.map(({ error_code, reason, http_status }) => ({ error_code, reason, http_status }));
+    const trace = { error_code: 'VALIDATION_FAILED', reason: 'VALIDATION_FAILED', http_status: 400 };
+    expect(traces).toEqual(name === '路由 7' ? [] : Object.keys(cases).map(() => trace));
   });
 
   it('同一行职责转交有多处不合规也只有一条', async () => {
