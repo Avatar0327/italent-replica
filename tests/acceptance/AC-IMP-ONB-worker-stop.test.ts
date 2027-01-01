@@ -1,11 +1,11 @@
 /** F-645 S1b-5b 人员导入：中断后接管（C3）、提交人失权停整批（C4）。每例各用一个租户，收权后不还原。 */
-import { sql, type Tx } from '@italent/db';
+import { sql, type Db, type Tx } from '@italent/db';
 import { testDbMode, useTestDb } from '@italent/testkit';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { handlerSteps } from '../../apps/api/src/modules/employment/import-worker.js';
+import { rowsOf } from '../../apps/api/src/modules/employment/record-store.js';
 import { row } from './AC-IMP-ONB-precheck-support.js';
 import { crashAt, OK, STOPPED, workerWorld, type WorkerWorld } from './AC-IMP-ONB-worker-support.js';
-import { waitForBlocked } from './support/pg-interleave.js';
 
 const database = useTestDb();
 beforeEach(() => {
@@ -151,18 +151,39 @@ it('AC-IMP-ONB 5b C4 S-10 处理两行后提交人被移出租户：已成功的
   expect(tried, '停下以后不再逐行去试').toEqual([2, 3, 4]);
 });
 
+const pidOf = async (tx: Tx) => rowsOf<{ pid: number }>(await tx.execute(sql`SELECT pg_backend_pid() AS pid`))[0]!.pid;
+
+/** 等到 waiter 这个进程被挡住，返回挡住它的进程。 */
+async function blockersOf(db: Db, waiter: number) {
+  for (let i = 0; i < 400; i += 1) {
+    const [found] = rowsOf<{ pids: number[] }>(await db.execute(sql`SELECT pg_blocking_pids(${waiter}::int) AS pids`));
+    if (found!.pids.length) return found!.pids;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error('接管的连接没有被挡住');
+}
+
 it('AC-IMP-ONB 5b C4 停批时租约已被接管：旧执行者什么都不写，由接管者收尾', async () => {
   const { db } = database();
   const w = await workerWorld(db);
   const batchId = await w.precheckRows(FIVE);
   const bump = (tx: Tx) => tx.execute(sql`UPDATE exit_import_batches SET attempts=attempts+1 WHERE id=${batchId}`);
+  /** 接管先报出自己的连接号，再去抢批次行。 */
+  const takeover = (report: (pid: number) => void) =>
+    w.run(async (tx) => {
+      report(await pidOf(tx));
+      await bump(tx);
+    });
   let taken: Promise<unknown> = Promise.resolve();
   w.hooks.after = (rowNo, tx) => (rowNo === 3 ? w.take.object(tx) : undefined);
   // 第 4 行持有批次行锁时，接管排在它后面；这一行因失权回滚，接管先于旧执行者的收尾落库
-  w.hooks.before = async (rowNo) => {
+  w.hooks.before = async (rowNo, tx) => {
     if (rowNo !== 4) return;
-    taken = w.run(bump);
-    if (testDbMode() === 'pg') await waitForBlocked(db, 1);
+    const waiter = new Promise<number>((resolve) => {
+      taken = takeover(resolve);
+    });
+    // 等待者就是接管的连接，挡住它的只有当前行事务。PGlite 只有一个连接，接管自然排在后面
+    if (testDbMode() === 'pg') expect(await blockersOf(db, await waiter)).toEqual([await pidOf(tx)]);
   };
   const left = await w.execute(batchId);
   await taken;

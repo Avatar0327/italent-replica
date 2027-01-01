@@ -11,6 +11,7 @@ import {
   registerScopeProvider,
   resolveModuleScopeInTransaction,
 } from '../../apps/api/src/modules/permission/module-access.js';
+import { lockTenantInitGateShared } from '../../apps/api/src/tenant-init-gate.js';
 import { row, trace, type Cells } from './AC-IMP-ONB-precheck-support.js';
 import {
   crashAt,
@@ -312,19 +313,35 @@ it('AC-IMP-ONB 5b C11 整份原始行每批只读一次，不随行数增加；�
   expect(wholeReads(again)).toHaveLength(1);
 });
 
-it('AC-IMP-ONB 5b C11 执行者中途没了：留下的对应关系五分钟后清掉', async () => {
+it('AC-IMP-ONB 5b C11 执行者中途没了：同一次领取内不重复读，留下的五分钟后清掉；接管后重新读一次', async () => {
   const batchId = await w.precheckRows([row(181), row(182), row(183)]);
   const whole = async (stopAt?: number) => {
     w.hooks.before = stopAt ? crashAt(stopAt) : undefined;
     const running = () => w.drain(batchId).catch((error: unknown) => expect(String(error)).toContain('模拟中断'));
     return wholeReads(await trace(database().db, running)).length;
   };
+  // 不换领取次数再写一行，写完整个撤掉：只看这次领取留下的对应关系还在不在
+  const context = { tenantId: w.ctx.tenantId, batchId, submittedBy: w.ctx.userId };
+  const sameClaim = async () => {
+    const writing = () =>
+      w.run(async (tx) => {
+        await lockTenantInitGateShared(tx, w.ctx.tenantId);
+        await w.main.handler.writeUnit({ tx, ...context }, { sheet: '人员', key: null, rowNos: [182] });
+        throw new Error('撤掉这一行');
+      });
+    const statements = await trace(database().db, () => expect(writing()).rejects.toThrow('撤掉这一行'));
+    return wholeReads(statements).length;
+  };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     await w.queue(batchId);
     expect(await whole(182)).toBe(1);
+    expect(await sameClaim()).toBe(0);
     vi.advanceTimersByTime(299_000);
-    expect(await whole(183)).toBe(0);
+    expect(await sameClaim()).toBe(0);
+    vi.advanceTimersByTime(300_000);
+    expect(await sameClaim()).toBe(1);
+    expect(await whole(183), '接管后不用旧执行者整理的').toBe(1);
     vi.advanceTimersByTime(300_000);
     expect(await whole()).toBe(1);
   } finally {
