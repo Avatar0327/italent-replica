@@ -7,6 +7,7 @@ import {
   BETWEEN,
   CONTRACT,
   DUTY,
+  DUTY_INVALID,
   E,
   GENERIC,
   HIDDEN,
@@ -103,7 +104,7 @@ describe('AC-OA-F804 没改不重判', () => {
       expect(res.status, await res.clone().text()).toBe(200);
     }
 
-    const items = [issue(itemId, 1, NOT_VALID), issue(itemId, 1, NOT_HELD)];
+    const items = [issue(itemId, 1, NOT_VALID), issue(itemId, 1, DUTY_INVALID)];
     expect((await f.w.checked(f.id)).errors).toEqual(items);
     const error = await rejected(f, 400, () => f.w.submit(f.id));
     expect(error).toEqual({
@@ -184,7 +185,7 @@ describe('AC-OA-F804 判定日：普通行按租户当日', () => {
     const error = await rejected(f, 400, () => f.w.addTransfer(f.id, f.body(f.role(org))));
     expect(error).toMatchObject({ details: { reason: NOT_HELD.reason } });
     const itemId = await f.w.seed(f.id, f.mover, { linkageInput: f.role(org) });
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, NOT_HELD)]);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, DUTY_INVALID)]);
   });
 });
 
@@ -206,7 +207,7 @@ describe('AC-OA-F804 判定日：同日就地改的行按生效日', () => {
     const error = await rejected(f, 400, () => f.w.addTransfer(f.id, f.body(f.role(), hired)));
     expect(error).toMatchObject({ details: { reason: NOT_HELD.reason } });
     const itemId = await f.w.seed(f.id, hired, { linkageInput: f.role() });
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, NOT_HELD)]);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, DUTY_INVALID)]);
   });
 });
 

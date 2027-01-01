@@ -28,6 +28,11 @@ export const IN_FLIGHT = {
   message: '员工有同类型在途的合同，请先处理在途合同后再变更合同',
 };
 export const GENERIC = { reason: 'VALIDATION_FAILED', message: HIDDEN };
+/** 整单校验对职责转交只给这一条，不说具体原因、人员和组织（DEC-1634）。 */
+export const DUTY_INVALID = {
+  reason: 'VALIDATION_FAILED',
+  message: '职责转交未通过校验，请核对接收人、下属和组织角色',
+};
 export type Problem = { readonly reason: string; readonly message: string };
 
 export async function setup(db: Db, label: string) {
@@ -67,6 +72,19 @@ export async function setup(db: Db, label: string) {
   /** 合同终止不动员工版本，不会先撞上基线冲突。 */
   const terminate = (contract = contractId, status = 'terminated') =>
     w.inTenant((tx) => tx.execute(sql`UPDATE contract_records SET status=${status} WHERE id=${contract}::uuid`));
+  /** 员工离职，最后工作日在租户当日之前。 */
+  const leave = async (employeeId: string) => {
+    const [row] = await w.inTenant(async (tx) =>
+      resultRows<{ revision: number }>(
+        await tx.execute(sql`SELECT revision FROM employment_employees WHERE id=${employeeId}::uuid`),
+      ),
+    );
+    const res = await w.call('POST', `/api/tenant/employment/employees/${employeeId}/businesses`, {
+      ifMatch: row!.revision,
+      body: { kind: 'leave', mode: 'direct', lastWorkDate: '2026-09-20', fields: {} },
+    });
+    expect(res.status, await res.clone().text()).toBe(201);
+  };
   const setDeleted = (deleted: boolean) =>
     w.inTenant((tx) => tx.execute(sql`UPDATE contract_records SET deleted=${deleted} WHERE id=${contractId}::uuid`));
 
@@ -97,6 +115,7 @@ export async function setup(db: Db, label: string) {
     setHead,
     setManager,
     terminate,
+    leave,
     setDeleted,
     role,
     report,

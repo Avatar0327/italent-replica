@@ -1,4 +1,7 @@
-/** F-804 整单校验（DEC-1630、DEC-1631）：路由 7、提交、重提、审批编辑、同意共用一份内容检查，逐行列出；看不到的只给通用提示。 */
+/**
+ * F-804 整单校验（DEC-1630、DEC-1631、DEC-1634）：路由 7、提交、重提、审批编辑、同意共用一份内容检查，逐行列出；
+ * 职责转交只给固定提示，看不到的只给通用提示。
+ */
 import { randomUUID } from 'node:crypto';
 import { sql } from '@italent/db';
 import { useTestDb } from '@italent/testkit';
@@ -7,9 +10,11 @@ import {
   CONTRACT,
   DEPARTMENT,
   DUTY,
+  DUTY_INVALID,
   E,
   GENERIC,
   IN_FLIGHT,
+  NOT_ELIGIBLE,
   NOT_HELD,
   NOT_REPORTING,
   NOT_VALID,
@@ -20,6 +25,7 @@ import {
   setup,
   type F804,
 } from './AC-OA-F804-support.js';
+import { EMPLOYMENT_OBJECT } from '../../apps/api/src/modules/employment/context.js';
 import { BASE, only, onlyPeople } from './AC-OA-head-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
 import { uniqueSuffix } from './support/unique.js';
@@ -29,8 +35,8 @@ const POSITION = 'transferItems.positionId';
 const world = (label: string) => setup(db().db, `f804w-${label}`);
 /** 单上另有一条不带联动的调动行：审批人改的是它，出问题的行没人动。 */
 const plainRow = async (f: F804) => f.save({}, await f.w.staff(f.w.a));
-const editDepartment = (f: F804, itemId: string) =>
-  f.w.act(f.id, f.w.hrbp, 'edit', { fields: { [DEPARTMENT]: [{ itemId, value: f.headed }] } });
+const editDepartment = (f: F804, itemId: string, value = f.headed) =>
+  f.w.act(f.id, f.w.hrbp, 'edit', { fields: { [DEPARTMENT]: [{ itemId, value }] } });
 
 /** 四个写入口：prepare 把单据推到该入口之前，send 发命令。 */
 const ENTRIES = [
@@ -46,7 +52,7 @@ const ENTRIES = [
   {
     name: '审批中编辑',
     prepare: async (f: F804) => void (await f.w.submitted(f.id)),
-    send: (f: F804, itemId: string) => editDepartment(f, itemId),
+    send: (f: F804, itemId: string, department?: string) => editDepartment(f, itemId, department),
   },
   {
     name: '同意前兜底',
@@ -77,7 +83,7 @@ describe('AC-OA-F804 五个入口都逐行列出', () => {
     await f.spoil();
     expect(await f.w.checked(f.id)).toMatchObject({
       valid: false,
-      errors: [issue(f.first, 1, NOT_HELD), issue(f.second, 2, NOT_VALID)],
+      errors: [issue(f.first, 1, DUTY_INVALID), issue(f.second, 2, NOT_VALID)],
     });
   });
 
@@ -86,7 +92,7 @@ describe('AC-OA-F804 五个入口都逐行列出', () => {
     await prepare(f);
     await f.spoil();
     const error = await rejected(f, 400, () => send(f, f.plain));
-    expect(error).toEqual(envelope(issue(f.first, 1, NOT_HELD), issue(f.second, 2, NOT_VALID)));
+    expect(error).toEqual(envelope(issue(f.first, 1, DUTY_INVALID), issue(f.second, 2, NOT_VALID)));
   });
 
   it('下属改向别人汇报、员工新出现同类型在途合同，也按行列出', async () => {
@@ -94,7 +100,7 @@ describe('AC-OA-F804 五个入口都逐行列出', () => {
     const itemId = await f.save({ ...f.report(), ...f.contract() });
     await f.setManager(f.subordinate, f.other);
     await inFlight(f);
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, IN_FLIGHT), issue(itemId, 1, NOT_REPORTING)]);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, IN_FLIGHT), issue(itemId, 1, DUTY_INVALID)]);
   });
 
   it('合同已删除：路由 7 归到该行、只给通用提示，另一行照常检查', async () => {
@@ -105,7 +111,7 @@ describe('AC-OA-F804 五个入口都逐行列出', () => {
     const next = await f.save(f.role(org), colleague);
     await f.setHead(org, f.other);
     await f.setDeleted(true);
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, GENERIC), issue(next, 2, NOT_HELD)]);
+    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, GENERIC), issue(next, 2, DUTY_INVALID)]);
   });
 
   it('合同已删除：审批人编辑别的行，归到该行、只给通用提示', async () => {
@@ -179,7 +185,7 @@ const TIERS = [
   {
     name: '没有变更合同查看权',
     hide: (f: F804, user: string) => f.w.access.hiddenByUser.set(user, new Set([CONTRACT])),
-    items: (id: string) => [issue(id, 1, GENERIC), issue(id, 1, NOT_HELD)],
+    items: (id: string) => [issue(id, 1, GENERIC), issue(id, 1, DUTY_INVALID)],
     secret: NOT_VALID,
   },
   {
@@ -187,7 +193,7 @@ const TIERS = [
     hide: (f: F804, user: string) => {
       f.w.access.contractByUser = new Map([[user, only(f.w.b)]]);
     },
-    items: (id: string) => [issue(id, 1, GENERIC), issue(id, 1, NOT_HELD)],
+    items: (id: string) => [issue(id, 1, GENERIC), issue(id, 1, DUTY_INVALID)],
     secret: NOT_VALID,
   },
 ];
@@ -212,10 +218,11 @@ const auditReasons = (f: F804, commandId: string) =>
   );
 
 describe.each(TIERS)('AC-OA-F804 $name', ({ name, hide, items, secret }) => {
-  it('路由 7 只给通用提示，有权的人看得到具体原因', async () => {
+  it('路由 7 只给通用提示，有权的人看得到那一项自己的提示', async () => {
     const f = await badRow(`tier-check-${name}`);
     await f.spoil();
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, NOT_VALID), issue(f.itemId, 1, NOT_HELD)]);
+    const seen = [issue(f.itemId, 1, NOT_VALID), issue(f.itemId, 1, DUTY_INVALID)];
+    expect((await f.w.checked(f.id)).errors).toEqual(seen);
     hide(f, f.w.hr.id);
     expect((await f.w.checked(f.id)).errors).toEqual(items(f.itemId));
   });
@@ -246,7 +253,7 @@ describe('AC-OA-F804 提交的错误体、失败审计与命令回查', () => {
   const VISIBLE = {
     name: '都看得到',
     hide: () => {},
-    items: (id: string) => [issue(id, 1, NOT_VALID), issue(id, 1, NOT_HELD)],
+    items: (id: string) => [issue(id, 1, NOT_VALID), issue(id, 1, DUTY_INVALID)],
   };
   it.each([...TIERS.slice(0, 2), VISIBLE])('$name：审计只留通用原因码', async ({ name, hide, items }) => {
     const f = await badRow(`audit-${name}`);
@@ -322,27 +329,158 @@ describe('AC-OA-F804 执行', () => {
 /** 读者的任职范围收到甲组织的这几个人，其余人（含乙组织的下属）都看不到。 */
 const onlySees = (f: F804, ...people: string[]) => void (f.w.access.employment = onlyPeople(f.w.a, ...people));
 
-describe('AC-OA-F804 看不到的下属：照旧拦下，只给通用提示', () => {
-  /** 乙组织的一名下属：职责转交保存时向调动人汇报，之后改向别人汇报。 */
-  async function away(label: string) {
-    const f = await world(label);
-    const { id: employeeId } = await f.w.employee('ZZ_乙组织下属');
-    await f.w.hire(employeeId, { departmentId: f.w.b, directManagerId: f.mover });
-    const itemId = await f.save(f.report(f.receiver, employeeId));
-    const colleague = await f.w.staff(f.w.a);
-    const plain = await f.save({}, colleague);
-    return { ...f, itemId, colleague, plain, employeeId, leave: () => f.setManager(employeeId, f.other) };
+/** 三个具体原因码和文字不得从任何出口带出来：响应正文、失败审计两张表、命令回查（DEC-1634）。 */
+const SPECIFIC = [NOT_ELIGIBLE, NOT_REPORTING, NOT_HELD].flatMap(({ reason, message }) => [reason, message]);
+type Failure = { command_id: string; actor_user_id: string; error_code: string; reason: string };
+async function expectNoSpecific(f: F804, body: unknown) {
+  const failures = await f.w.inTenant(async (tx) =>
+    resultRows<Failure>(await tx.execute(sql`SELECT * FROM audit_command_failures`)),
+  );
+  const platform = resultRows(
+    await db().db.execute(sql`SELECT * FROM platform_command_failures WHERE subject_tenant_id=${f.w.tenant.id}::uuid`),
+  );
+  const receipts = [];
+  for (const { command_id: id, actor_user_id: actor } of failures) {
+    const res = await f.w.call('GET', `/api/tenant/commands/${id}/result`, {}, actor);
+    const receipt = await res.text();
+    expect(res.status, receipt).toBe(200);
+    receipts.push(receipt);
   }
+  const text = JSON.stringify([body, failures, platform, receipts]);
+  for (const secret of SPECIFIC) expect(text).not.toContain(secret);
+  return failures;
+}
 
-  it('路由 7：范围内给具体原因，移出范围后只给通用提示', async () => {
-    const f = await away('unseen-check');
-    await f.leave();
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, NOT_REPORTING)]);
-    onlySees(f, f.mover, f.colleague);
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, GENERIC)]);
+/** 写入口被拒：只有这一行的固定提示，零写入；失败审计留了痕但只有通用原因码。 */
+async function rejectedDuty(f: F804, itemId: string, send: () => Promise<Response>) {
+  const error = await rejected(f, 400, send);
+  expect(error).toEqual(envelope(issue(itemId, 1, DUTY_INVALID)));
+  const failures = await expectNoSpecific(f, error);
+  expect(failures.length).toBeGreaterThan(0);
+  for (const row of failures)
+    expect(row).toMatchObject({ error_code: 'VALIDATION_FAILED', reason: 'VALIDATION_FAILED' });
+}
+async function checkedDuty(f: F804, itemId: string) {
+  const result = await f.w.checked(f.id);
+  expect(result).toMatchObject({ valid: false });
+  expect(result.errors).toEqual([issue(itemId, 1, DUTY_INVALID)]);
+  await expectNoSpecific(f, result);
+}
+
+/** 乙组织的一名下属：职责转交保存时向调动人汇报，之后改向别人汇报。 */
+async function away(label: string) {
+  const f = await world(label);
+  const { id: employeeId } = await f.w.employee('ZZ_乙组织下属');
+  await f.w.hire(employeeId, { departmentId: f.w.b, directManagerId: f.mover });
+  const itemId = await f.save(f.report(f.receiver, employeeId));
+  const colleague = await f.w.staff(f.w.a);
+  const plain = await f.save({}, colleague);
+  return { ...f, itemId, colleague, plain, employeeId, leaveMover: () => f.setManager(employeeId, f.other) };
+}
+
+/** 读者自己从任职读接口看这名下属：用来证明权限确实收回了。 */
+async function readRecord(f: F804, employeeId: string, user: string) {
+  const res = await f.w.call('GET', `/api/tenant/employment/employees/${employeeId}/records`, {}, user);
+  return { status: res.status, text: await res.text() };
+}
+
+describe('AC-OA-F804 职责转交在整单里只给固定提示，不随读者能看到什么变化', () => {
+  const READERS = [
+    { entry: '路由 7', user: (f: F804) => f.w.hr.id, prepare: ENTRIES[0]!.prepare },
+    { entry: '审批人点同意', user: (f: F804) => f.w.hrbp.userId, prepare: ENTRIES[3]!.prepare },
+  ];
+  const REVOKED = [
+    {
+      name: '任职对象查看权',
+      revoke: (f: F804) => void (f.w.access.deniedOps = new Set([`object.view@${EMPLOYMENT_OBJECT}`])),
+      status: 403,
+    },
+    {
+      name: '直线上级字段查看权',
+      revoke: (f: F804, user: string) => void f.w.access.hiddenByUser.set(user, new Set(['directManagerId'])),
+      status: 200,
+    },
+  ];
+  const cases = READERS.flatMap((reader) => REVOKED.map((right) => ({ ...reader, ...right })));
+  it.each(cases)('$entry：收回$name，下属改向他人汇报，仍拦下', async ({ entry, name, ...row }) => {
+    const f = await away(`revoked-${entry}-${name}`);
+    await row.prepare(f);
+    await f.leaveMover();
+    const user = row.user(f);
+    expect((await readRecord(f, f.employeeId, user)).text).toContain(f.other);
+    row.revoke(f, user);
+    const read = await readRecord(f, f.employeeId, user);
+    expect(read.status, read.text).toBe(row.status);
+    expect(read.text).not.toContain(f.other);
+    if (entry === '路由 7') await checkedDuty(f, f.itemId);
+    else await rejectedDuty(f, f.itemId, () => f.w.act(f.id, f.w.hrbp, 'approve'));
   });
 
-  it('路由 7：两名下属只看得到不合规的那名，同样只给通用提示', async () => {
+  it('路由 7：靠“本人创建”范围可读的下属，去掉这个范围后返回完全相同', async () => {
+    const f = await away('creator');
+    await f.leaveMover();
+    const scope = onlyPeople(f.w.a, f.mover, f.colleague);
+    const own = { dimension: 'using_user', orgIds: [], personIds: [], creatorId: f.w.hr.id } as const;
+    f.w.access.employment = { ...scope, terms: [...scope.terms!, own] };
+    expect((await readRecord(f, f.employeeId, f.w.hr.id)).text).toContain(f.other);
+    await checkedDuty(f, f.itemId);
+    const readable = await f.w.checked(f.id);
+    f.w.access.employment = scope;
+    expect((await readRecord(f, f.employeeId, f.w.hr.id)).status).toBe(404);
+    expect(await f.w.checked(f.id)).toEqual(readable);
+  });
+
+  it.each(['路由 7', ...ENTRIES.slice(2).map(({ name }) => name)])(
+    '%s：组织角色换人、角色部门移出读者的组织范围',
+    async (entry) => {
+      const f = await world(`role-${entry}`);
+      const itemId = await f.save(f.role());
+      const plain = await plainRow(f);
+      const inScope = await f.headedOrg(f.other);
+      const write = ENTRIES.find(({ name }) => name === entry);
+      await write?.prepare(f);
+      await f.setHead(f.headed, f.other);
+      f.w.access.org = only(f.w.subject, f.w.a, f.w.b, inScope);
+      if (write) await rejectedDuty(f, itemId, () => write.send(f, plain, inScope));
+      else await checkedDuty(f, itemId);
+    },
+  );
+
+  it.each([
+    { name: '接收人离职', spoil: (f: F804) => f.leave(f.receiver) },
+    { name: '下属离职', spoil: (f: F804) => f.leave(f.subordinate) },
+  ])('路由 7：$name', async ({ name, spoil }) => {
+    const f = await world(`left-${name}`);
+    const itemId = await f.save(f.report());
+    await spoil(f);
+    await checkedDuty(f, itemId);
+  });
+
+  it('同一行职责转交有多处不合规也只有一条', async () => {
+    const f = await world('several');
+    const second = await f.headedOrg(f.mover);
+    const orgRoles = [f.role(), f.role(second)].flatMap(({ dutyTransfer }) => dutyTransfer.orgRoles);
+    const { subordinates } = f.report().dutyTransfer;
+    const itemId = await f.save({ dutyTransfer: { subordinates, orgRoles } });
+    await f.setHead(f.headed, f.other);
+    await checkedDuty(f, itemId);
+    await f.setHead(second, f.other);
+    await f.setManager(f.subordinate, f.other);
+    await checkedDuty(f, itemId);
+    await f.leave(f.receiver);
+    await checkedDuty(f, itemId);
+    await rejectedDuty(f, itemId, () => f.w.submit(f.id));
+  });
+
+  it('路由 7：下属在任职范围内、移出范围后，返回完全相同', async () => {
+    const f = await away('unseen-check');
+    await f.leaveMover();
+    await checkedDuty(f, f.itemId);
+    onlySees(f, f.mover, f.colleague);
+    await checkedDuty(f, f.itemId);
+  });
+
+  it('路由 7：两名下属只看得到不合规的那名，同样是固定提示', async () => {
     const f = await away('unseen-mixed');
     const receiverId = f.receiver;
     const subordinates = [f.employeeId, f.subordinate].map((employeeId) => ({
@@ -354,37 +492,33 @@ describe('AC-OA-F804 看不到的下属：照旧拦下，只给通用提示', ()
     expect((await f.w.patchTransfer(f.id, f.itemId, { linkage })).status).toBe(200);
     await f.setManager(f.subordinate, f.other);
     onlySees(f, f.mover, f.colleague, f.subordinate);
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(f.itemId, 1, GENERIC)]);
+    await checkedDuty(f, f.itemId);
   });
 
-  it.each(ENTRIES.slice(2))('$name：范围内给具体原因，移出范围后只给通用提示', async ({ name, prepare, send }) => {
+  it.each(ENTRIES.slice(2))('$name：下属在任职范围内、移出范围后，返回完全相同', async ({ name, prepare, send }) => {
     const f = await away(`unseen-${name}`);
     await prepare(f);
-    await f.leave();
-    const seen = await rejected(f, 400, () => send(f, f.plain));
-    expect(seen).toEqual(envelope(issue(f.itemId, 1, NOT_REPORTING)));
+    await f.leaveMover();
+    await rejectedDuty(f, f.itemId, () => send(f, f.plain));
     onlySees(f, f.mover, f.colleague);
-    const error = await rejected(f, 400, () => send(f, f.plain));
-    expect(error).toEqual(envelope(issue(f.itemId, 1, GENERIC)));
+    await rejectedDuty(f, f.itemId, () => send(f, f.plain));
   });
 
-  /** 逐行判权按下属任职所在部门放行，整单校验按下属本人判：本人已不在范围内。 */
-  it.each(ENTRIES.slice(0, 2))('$name：范围内给具体原因，移出范围后只给通用提示', async ({ name, prepare, send }) => {
+  /** 逐行判权按下属任职所在部门放行：本人不在范围内也走得到整单校验。 */
+  it.each(ENTRIES.slice(0, 2))('$name：下属在任职范围内、移出范围后，返回完全相同', async ({ name, prepare, send }) => {
     const f = await world(`unseen-${name}`);
     const itemId = await f.save(f.report());
     await prepare(f);
     await f.setManager(f.subordinate, f.other);
-    const seen = await rejected(f, 400, () => send(f, itemId));
-    expect(seen).toEqual(envelope(issue(itemId, 1, NOT_REPORTING)));
+    await rejectedDuty(f, itemId, () => send(f, itemId));
     onlySees(f, f.mover);
-    const error = await rejected(f, 400, () => send(f, itemId));
-    expect(error).toEqual(envelope(issue(itemId, 1, GENERIC)));
+    await rejectedDuty(f, itemId, () => send(f, itemId));
   });
 
   it.each(ENTRIES.slice(0, 2))('$name：下属的部门也在范围外，仍由逐行判权先拒', async ({ name, prepare, send }) => {
     const f = await away(`unseen-gate-${name}`);
     await prepare(f);
-    await f.leave();
+    await f.leaveMover();
     onlySees(f, f.mover, f.colleague);
     const error = await rejected(f, 404, () => send(f, f.itemId));
     const message = '联动记录不在当前数据范围，请由覆盖该范围的人员操作';
@@ -455,14 +589,17 @@ describe('AC-OA-F804 同一行看不到的联动问题只给一条', () => {
     expect(result).not.toHaveProperty('truncated');
   });
 
-  it('合同在范围外、下属看不到：两种隐藏来源也只给一条', async () => {
+  it('合同在范围外：职责转交看得到就单列固定提示，也看不到时只给一条', async () => {
     const f = await world('merge-sources');
     const itemId = await f.save({ ...f.report(), ...f.contract() });
     await f.setManager(f.subordinate, f.other);
     await f.terminate();
     f.w.access.contractByUser = new Map([[f.w.hr.id, only(f.w.b)]]);
-    expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, GENERIC), issue(itemId, 1, NOT_REPORTING)]);
+    const both = [issue(itemId, 1, GENERIC), issue(itemId, 1, DUTY_INVALID)];
+    expect((await f.w.checked(f.id)).errors).toEqual(both);
     onlySees(f, f.mover);
+    expect((await f.w.checked(f.id)).errors).toEqual(both);
+    f.w.access.hiddenByUser.set(f.w.hr.id, new Set([DUTY]));
     expect((await f.w.checked(f.id)).errors).toEqual([issue(itemId, 1, GENERIC)]);
   });
 });
