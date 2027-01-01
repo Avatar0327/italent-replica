@@ -147,12 +147,15 @@ async function writeRow(tx: Tx, ctx: ImportReader, batch: Batch, rowNo: number, 
 /** DEC-1633②：只有这两种 409 是撞上别人正在办理，整行回滚、记系统错误、不自动重试。 */
 const CONCURRENT = new Set<unknown>(['ORG_ADJUSTMENT_EXECUTING', 'BUSY']);
 
+const reasonOf = (error: AppError) => (error.details as { reason?: unknown } | undefined)?.reason;
+/** 提交人失权：没有权限，或已不是本租户有效成员。写入链上只查提交人的成员身份，不会指别的账号（设计 §8.2）。 */
+const lostAccess = (error: AppError) => error.status === 403 || reasonOf(error) === 'NOT_A_MEMBER';
+
 /** 到这里的普通 403 只来自对象权限与整租户范围的判定；缺字段写权是带列号的 ImportUnitError，只失败该行。 */
 function rowFailure(error: unknown): unknown {
   if (!(error instanceof AppError) || error instanceof ImportUnitError) return error;
-  if (error.status === 403) return new ImportSubmitterForbidden('提交人已失去导入权限');
-  const { reason } = (error.details ?? {}) as { reason?: unknown };
-  if (error.status === 409 && CONCURRENT.has(reason))
+  if (lostAccess(error)) return new ImportSubmitterForbidden('提交人已失去导入权限');
+  if (error.status === 409 && CONCURRENT.has(reasonOf(error)))
     return new ImportUnitError([{ column: null, reason: 'SYSTEM_ERROR' }]);
   return error;
 }
@@ -192,7 +195,7 @@ export function onboardImportHandler(deps: OnboardImportDeps): ImportKindHandler
         await requireOnboardImportEntry(tx, await reader(tx, tenantId, submittedBy));
         return true;
       } catch (error) {
-        if (error instanceof AppError && error.status === 403) return false;
+        if (error instanceof AppError && lostAccess(error)) return false;
         throw error;
       }
     },
