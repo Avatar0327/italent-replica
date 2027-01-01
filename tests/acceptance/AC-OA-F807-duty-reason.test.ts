@@ -24,6 +24,7 @@ import {
   type Reader,
   realReader,
 } from './AC-DT-F807-support.js';
+import { uniqueSuffix } from './support/unique.js';
 
 const database = useTestDb();
 const DUTY = 'transferItems.dutyTransfer';
@@ -248,7 +249,7 @@ async function contractWorld(label: string) {
   await w.read((tx) =>
     tx.execute(sql`INSERT INTO contract_requests (id, tenant_id, employee_id, number, type_id, company_id, term_type,
         term_months, effective_date, end_date, signing_count, operation, mode, status, created_by)
-      SELECT gen_random_uuid(), tenant_id, employee_id, ${`ZZ${randomUUID().slice(0, 8)}`}, type_id, company_id,
+      SELECT gen_random_uuid(), tenant_id, employee_id, ${`ZZ${uniqueSuffix()}`}, type_id, company_id,
         'fixed', 12, '2026-12-01', '2027-11-30', 1, 'create', 'application', 'in_review', ${w.seed.hr.id}::uuid
       FROM contract_records WHERE id=${busy.contractId}::uuid`),
   );
@@ -396,7 +397,7 @@ describe('F-807（DEC-1651）组织调整调动行：只看得到部分合同字
     const existing = await approved({ endDate });
     const taken = await approved({ endDate, number: existing.number });
     // 只填编号：执行时生效日期取调整单的，终止日期沿用原合同，正好是同一天。
-    const renumbered = `ZZ${randomUUID().slice(0, 8)}`;
+    const renumbered = `ZZ${uniqueSuffix()}`;
     const ending = await approved({ number: renumbered }, { termMonths: 1, endDate: E });
     await w.run();
 
