@@ -1,0 +1,218 @@
+/**
+ * F-807 组织调整调动行的执行失败原因按读者遮（DEC-1641④）；变更合同的失败原因同口径（DEC-1639③，DEC-1631③）。
+ * 申请、审批、执行与读取都走真实权限内核；职责转交的失败由“审批后条件才变”自然造出。
+ */
+import { randomUUID } from 'node:crypto';
+import { sql } from '@italent/db';
+import { CONTRACT_OBJECT } from '@italent/domain';
+import { useTestDb } from '@italent/testkit';
+import { describe, expect, it } from 'vitest';
+import { BASE } from './AC-OA-head-support.js';
+import { EMP, json, type RealSameDayWorld, realSameDayWorld } from './AC-OA-F601-permission-support.js';
+import { resultRows } from './AC-ORG-people-support.js';
+import {
+  body,
+  DUTY_HINT,
+  DUTY_REASONS,
+  expectNoSpecificReason,
+  GENERAL_HINT,
+  type Reader,
+  realReader,
+} from './AC-DT-F807-support.js';
+
+const database = useTestDb();
+const DUTY = 'transferItems.dutyTransfer';
+const CONTRACT = 'transferItems.contractChange';
+const shown = (executionReason: string, executionMessage: string) => ({ executionReason, executionMessage });
+const MASKED = { duty: shown('VALIDATION_FAILED', DUTY_HINT), general: shown('VALIDATION_FAILED', GENERAL_HINT) };
+
+const stored = async (w: RealSameDayWorld, itemId: string) => {
+  const rows = await w.read(async (tx) =>
+    resultRows<Record<string, unknown>>(
+      await tx.execute(sql`SELECT execution_result AS "executionResult", execution_reason AS "executionReason",
+        execution_message AS "executionMessage" FROM org_adjustment_transfer_items WHERE id=${itemId}::uuid`),
+    ),
+  );
+  return rows[0];
+};
+
+/** 明细分页里的那一行；单据详情不带明细，一并断言全文没有职责转交的具体原因。 */
+async function itemOf(read: Reader, { id, itemId }: { id: string; itemId: string }) {
+  expectNoSpecificReason((await body(await read('GET', `${BASE}/${id}`))).text);
+  const page = await body<{ items: ({ id: string } & Record<string, unknown>)[] }>(
+    await read('GET', `${BASE}/${id}/items/transfer`),
+  );
+  const row = page.value.items.find((item) => item.id === itemId)!;
+  expect(row, page.text).toBeDefined();
+  const { executionResult, executionReason, executionMessage } = row;
+  return { text: page.text, outcome: { executionResult, executionReason, executionMessage } };
+}
+
+/** 审批通过后下属改汇报、组织换负责人：两张单各因职责转交失败；第三张没带职责转交，照常成功。 */
+async function dutyWorld(label: string) {
+  const w = await realSameDayWorld(database().db, label);
+  const [mover, holder, plain] = [await w.hire(w.a, false), await w.hire(w.a, false), await w.hire(w.a, false)];
+  const receiver = (await w.hire(w.b, false)).employeeId;
+  const other = (await w.hire(w.b, false)).employeeId;
+  const subordinate = (await w.hire(w.a, false, mover.employeeId)).employeeId;
+  await w.seed.setOrgRoles(w.a, { head: holder.employeeId });
+  const duty = (dutyTransfer: object) => ({ linkage: { dutyTransfer } });
+  const reporting = await w.approved(
+    mover.employeeId,
+    duty({ subordinates: [{ employeeId: subordinate, receiverId: receiver, relation: 'direct' }], orgRoles: [] }),
+  );
+  const role = await w.approved(
+    holder.employeeId,
+    duty({ subordinates: [], orgRoles: [{ orgId: w.a, role: 'person_in_charge', receiverId: receiver }] }),
+  );
+  const without = await w.approved(plain.employeeId);
+  const record = (await w.record(subordinate))!;
+  await json(
+    await w.seed.request(w.seed.hr.id, 'PATCH', `${EMP}/records/${record.id}`, {
+      ifMatch: record.revision,
+      body: { fields: { directManagerId: other } },
+    }),
+  );
+  await w.seed.setOrgRoles(w.a, { head: other });
+  await w.run();
+  return { w, reporting, role, without };
+}
+
+/** 直接改一行的执行结果（可信夹具，只验读取投影）：自然失败只造得出其中几种原因。 */
+const overwrite = (w: RealSameDayWorld, itemId: string, reason: string, message: string) =>
+  w.read((tx) =>
+    tx.execute(sql`UPDATE org_adjustment_transfer_items SET execution_result=2, execution_reason=${reason},
+      execution_message=${message} WHERE id=${itemId}::uuid`),
+  );
+
+describe('F-807 组织调整调动行：职责转交失败原因', () => {
+  it('自然失败：看得到职责转交字段给统一文案，看不到给通用提示；库里仍是具体原因', async () => {
+    const { w, reporting, role } = await dutyWorld('f807-oa-real');
+    const full = await realReader(w.permission, 'f807-oa-full');
+    const masked = await realReader(w.permission, 'f807-oa-none', { deny: [DUTY] });
+    for (const [target, reason] of [
+      [reporting, 'TRANSFER_SUBORDINATE_NOT_REPORTING'],
+      [role, 'TRANSFER_ORG_ROLE_NOT_HELD'],
+    ] as const) {
+      expect(await stored(w, target.itemId)).toEqual({ executionResult: 2, ...shown(reason, DUTY_REASONS[reason]) });
+      for (const [read, expected] of [
+        [full, MASKED.duty],
+        [masked, MASKED.general],
+      ] as const) {
+        const { text, outcome } = await itemOf(read, target);
+        expectNoSpecificReason(text);
+        expect(outcome).toEqual({ executionResult: 2, ...expected });
+      }
+    }
+  });
+
+  it('只换“带职责转交且原因属于职责转交”的行：别的原因、没带职责转交的行原样', async () => {
+    const { w, reporting, without } = await dutyWorld('f807-oa-scope');
+    const full = await realReader(w.permission, 'f807-oa-scope-full');
+    const masked = await realReader(w.permission, 'f807-oa-scope-none', { deny: [DUTY] });
+    const duty = [
+      shown('TRANSFER_PERSON_NOT_ELIGIBLE', '联动人员须为本租户在职员工且不能为调动人本人'),
+      shown('TRANSFER_PERSON_NOT_ELIGIBLE', '联动人员不可用'),
+      shown('TRANSFER_SUBORDINATE_NOT_REPORTING', DUTY_REASONS.TRANSFER_SUBORDINATE_NOT_REPORTING),
+      shown('TRANSFER_ORG_ROLE_NOT_HELD', DUTY_REASONS.TRANSFER_ORG_ROLE_NOT_HELD),
+      shown('LINKED_RECORD_OUT_OF_SCOPE', '联动记录不在当前数据范围，请由覆盖该范围的人员操作'),
+    ];
+    const others = [
+      shown('EXECUTION_ERROR', '多次执行出错，已停止重试'),
+      shown('BASELINE_CHANGED', '合成基线已变化'),
+      shown('APPLICANT_OUT_OF_SCOPE', '申请人已无权调整该组织'),
+      shown('NOT_FOUND', '员工不存在'),
+    ];
+    for (const reason of [...duty, ...others]) {
+      for (const target of [reporting, without]) {
+        await overwrite(w, target.itemId, reason.executionReason, reason.executionMessage);
+        const replaced = target === reporting && duty.includes(reason);
+        for (const [read, expected] of [
+          [full, MASKED.duty],
+          [masked, MASKED.general],
+        ] as const) {
+          const { text, outcome } = await itemOf(read, target);
+          expect(outcome).toEqual({ executionResult: 2, ...(replaced ? expected : reason) });
+          if (replaced) expect(text).not.toContain(reason.executionReason);
+        }
+        expect(await stored(w, target.itemId)).toEqual({ executionResult: 2, ...reason });
+      }
+    }
+  });
+});
+
+/** 两张只变更合同的单：审批后一份合同被终止、另一名员工多出同类型在途申请，执行时各自失败。 */
+async function contractWorld(label: string) {
+  const w = await realSameDayWorld(database().db, label);
+  const post = async (path: string, payload: object) =>
+    (await json<{ id: string }>(await w.fixturePost(`/api/tenant/contracts/${path}`, payload), 201)).id;
+  const typeId = await post('master-data/types', { code: randomUUID(), name: '合成劳动合同' });
+  const companyId = await post('master-data/companies', { code: randomUUID(), name: '合成法人公司' });
+  const approved = async () => {
+    const { employeeId } = await w.hire(w.a, false);
+    const fields = {
+      typeId,
+      companyId,
+      effectiveDate: '2026-09-01',
+      endDate: '2028-08-31',
+      termType: 'fixed',
+      termMonths: 24,
+      signingDate: '2026-08-25',
+    };
+    await post('commands', { operation: 'create', mode: 'direct', employeeId, fields });
+    const [contract] = await w.read(async (tx) =>
+      resultRows<{ id: string }>(
+        await tx.execute(sql`SELECT id FROM contract_records WHERE employee_id=${employeeId}::uuid`),
+      ),
+    );
+    const linkage = { contract: { targetId: contract!.id, fields: { endDate: '2029-10-09' } } };
+    return { contractId: contract!.id, ...(await w.approved(employeeId, { linkage })) };
+  };
+  const ended = await approved();
+  const busy = await approved();
+  await w.read((tx) =>
+    tx.execute(sql`UPDATE contract_records SET status='terminated' WHERE id=${ended.contractId}::uuid`),
+  );
+  await w.read((tx) =>
+    tx.execute(sql`INSERT INTO contract_requests (id, tenant_id, employee_id, number, type_id, company_id, term_type,
+        term_months, effective_date, end_date, signing_count, operation, mode, status, created_by)
+      SELECT gen_random_uuid(), tenant_id, employee_id, ${`ZZ${randomUUID().slice(0, 8)}`}, type_id, company_id,
+        'fixed', 12, '2026-12-01', '2027-11-30', 1, 'create', 'application', 'in_review', ${w.seed.hr.id}::uuid
+      FROM contract_records WHERE id=${busy.contractId}::uuid`),
+  );
+  await w.run();
+  return { w, ended, busy };
+}
+
+describe('F-807 组织调整调动行：变更合同失败原因', () => {
+  it('看得到变更合同的人原样；没有字段查看权、目标合同不在范围的人只给通用提示', async () => {
+    const { w, ended, busy } = await contractWorld('f807-oa-contract');
+    const readers = [
+      { read: await realReader(w.permission, 'f807-ct-full'), visible: true },
+      { read: await realReader(w.permission, 'f807-ct-field', { deny: [CONTRACT] }), visible: false },
+      { read: await realReader(w.permission, 'f807-ct-scope', { unscoped: [CONTRACT_OBJECT] }), visible: false },
+    ];
+    // 第三种要在执行途中被别人改合同才会出现，直接写结果行，只验读取投影。
+    for (const [target, reason, overwritten] of [
+      [ended, shown('TRANSFER_CONTRACT_NOT_VALID', '只能变更当前有效的合同'), false],
+      [busy, shown('TRANSFER_CONTRACT_IN_FLIGHT', '员工有同类型在途的合同，请先处理在途合同后再变更合同'), false],
+      [busy, shown('TRANSFER_CONTRACT_CHANGED', '合同已变更，请核对后重试'), true],
+    ] as const) {
+      if (overwritten) await overwrite(w, target.itemId, reason.executionReason, reason.executionMessage);
+      expect(await stored(w, target.itemId)).toEqual({ executionResult: 2, ...reason });
+      const outcomes = [];
+      for (const { read, visible } of readers) {
+        const { text, outcome } = await itemOf(read, target);
+        const leaked =
+          !visible && [reason.executionReason, reason.executionMessage].some((word) => text.includes(word));
+        outcomes.push({ ...outcome, leaked });
+      }
+      // 三类读者一次比对、三种原因都比完再报，失败时能看出是哪一类读者看到了哪种原因。
+      expect
+        .soft(outcomes)
+        .toEqual(
+          readers.map(({ visible }) => ({ executionResult: 2, ...(visible ? reason : MASKED.general), leaked: false })),
+        );
+    }
+  });
+});

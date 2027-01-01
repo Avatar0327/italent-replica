@@ -227,6 +227,7 @@ export async function realSameDayWorld(db: Db, label: string, future = false) {
   return {
     db,
     tenant,
+    permission,
     seed,
     subject,
     a,
