@@ -19,6 +19,7 @@ import { canSee, notFound, orgInScope, orgSectionDisclosed, visibleItems, type D
 import { CONTENT_KEYS, type OrgItem } from './items-store.js';
 import { projectHeadRows } from './queries.js';
 import {
+  contractReasonRows,
   projectTransfer,
   sameDayLinkageStatuses,
   TRANSFER_SECTION,
@@ -177,14 +178,18 @@ async function readTransferItems(tx: Tx, tenantId: string, disclosure: Disclosur
   const source = await sourceOf(tx, tenantId, disclosure);
   const visibleOrg = new Set(visibleItems(disclosure, source.items).items.map((item) => item.id));
   const { rows, hiddenRowCount } = await visibleTransfers(tx, tenantId, disclosure, source, visibleOrg);
+  const contract = {
+    contractCodes: await visibleContractCodes(tx, tenantId, disclosure, rows),
+    results: new Map((source.transferResults ?? []).map((row) => [row.id, row])),
+  };
   const context = {
     fields: disclosure.fields,
-    contractCodes: await visibleContractCodes(tx, tenantId, disclosure, rows),
+    ...contract,
+    contractReasons: await contractReasonRows(tx, tenantId, disclosure, contract, rows),
     linkageStatuses: await sameDayLinkageStatuses(tx, tenantId, rows),
     names: new Map(Object.entries(source.names)),
     sources: new Map(Object.entries(source.transferSources ?? {})),
     sameDayTransfers: new Set(source.sameDayTransfers),
-    results: new Map((source.transferResults ?? []).map((row) => [row.id, row])),
   };
   const items = rows.map((row) => projectTransfer(row, context));
   return { adjustmentId: source.head.id, section: TRANSFER_SECTION, items, hiddenRowCount };

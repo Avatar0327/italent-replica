@@ -2567,7 +2567,7 @@ export const DIGESTS: Digests = {
     requireLinkageSource: 'b70f0bc4701b',
   },
   'apps/api/src/modules/transfer/linkage/validation.ts': {
-    requireReportingSubordinate: '594451abda8e',
+    requireReportingSubordinate: '36cc3982550a',
   },
   'apps/api/src/modules/transfer/manager-routes.ts': {
     managerContext: '1883bcccf4c2',
@@ -4627,7 +4627,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/transfer/linkage/routes.ts#route:POST /transfers/linkage-items/:id/retry': '0a2a10b54bfa',
   'apps/api/src/modules/transfer/linkage/routes.ts#route:PUT /transfers/:id/linkage': '58487df6c823',
   'apps/api/src/modules/transfer/linkage/service.ts#requireLinkageSource': 'dffb2b03d28d',
-  'apps/api/src/modules/transfer/linkage/validation.ts#requireReportingSubordinate': 'c22d3c6feb89',
+  'apps/api/src/modules/transfer/linkage/validation.ts#requireReportingSubordinate': '8aa179162234',
   'apps/api/src/modules/transfer/manager-routes.ts#managerContext': '16da5535998d',
   'apps/api/src/modules/transfer/manager-routes.ts#managerHasHr': '8183cc7a4028',
   'apps/api/src/modules/transfer/manager-routes.ts#route:GET /transfers/manager': 'f01b252dd6bb',

@@ -8,16 +8,29 @@
  * 冻结份是 P1 形状（无调动分区）时按“没有调动明细”读，不报错（旧形状容忍）。
  */
 import { sql, type Tx } from '@italent/db';
-import { CONTRACT_OBJECT, ORG_ADJUSTMENT_CONTRACT_CONTAINER, ORG_ADJUSTMENT_ITEM_RESULT_LABELS } from '@italent/domain';
+import {
+  CONTRACT_OBJECT,
+  contractChangeFieldCode,
+  ORG_ADJUSTMENT_CONTRACT_CONTAINER,
+  ORG_ADJUSTMENT_ITEM_RESULT_LABELS,
+} from '@italent/domain';
 import { ORG_ADJUSTMENT_LINKAGE_PENDING } from '../employment/activation-store.js';
 import { rowsOf } from '../org/read-model.js';
 import { scopeSql } from '../permission/module-access.js';
+import {
+  CONTRACT_ROW_REASONS,
+  DUTY_INVALID,
+  DUTY_ROW_REASONS,
+  GENERIC_ROW_REASONS,
+  HIDDEN_INVALID,
+} from '../transfer/linkage/reasons.js';
 import { TRANSFER_REASON_MISMATCH } from '../transfer/service.js';
 import type { OrgContent } from './content.js';
 import { canSee, orgInScope, type Disclosure } from './disclosure.js';
 import { transferMismatchMessage } from './envelope.js';
 import {
   contractOwners,
+  type ContractOwner,
   transferBaselineDepartment,
   transferBaselineFrom,
   type TransferItem,
@@ -117,12 +130,34 @@ export async function sameDayLinkageStatuses(tx: Tx, tenantId: string, rows: rea
 export interface TransferContext {
   /** 本查看人可见的合同变更逐行编码（容器可见 ∧ 合同对象判定通过）。 */
   readonly contractCodes: ReadonlySet<string>;
+  /** 本查看人可以看合同失败原文的行（`contractReasonRows`）。 */
+  readonly contractReasons: ReadonlySet<string>;
   readonly fields: ReadonlySet<string> | undefined;
   readonly linkageStatuses: ReadonlyMap<string, LinkageStatus>;
   readonly names: ReadonlyMap<string, string>;
   readonly sources: ReadonlyMap<string, string | null>;
-  readonly results: ReadonlyMap<string, { result: 1 | 2 | null; reason: string | null; message: string | null }>;
+  readonly results: TransferResults;
   readonly sameDayTransfers: ReadonlySet<string>;
+}
+
+type TransferResults = ReadonlyMap<string, { result: 1 | 2 | null; reason: string | null; message: string | null }>;
+
+/** 变更合同失败；带合同变更的行只有通用错误码时分不出是不是合同的原因，一并算（DEC-1647）。 */
+const contractFailed = (row: TransferItem, reason: string | null | undefined) =>
+  CONTRACT_ROW_REASONS.has(reason) || (!!row.linkage?.contract && GENERIC_ROW_REASONS.has(reason));
+
+/**
+ * 执行失败原因按读者给（DEC-1641④、DEC-1639③），库里照存具体原因。带职责转交的行因转交失败：看得到转交给统一文案，
+ * 看不到给通用提示；变更合同失败：相关合同字段都看得到的人照原样，其余给通用提示（DEC-1651）。
+ */
+function executionFailure(row: TransferItem, { fields, contractReasons, results }: TransferContext) {
+  const { reason = null, message = null } = results.get(row.id) ?? {};
+  if (reason === TRANSFER_REASON_MISMATCH)
+    return { reason: 'VALIDATION_FAILED', message: message && transferMismatchMessage(fields, message) };
+  if (row.linkage?.dutyTransfer && DUTY_ROW_REASONS.has(reason))
+    return canSee(fields, 'transferItems.dutyTransfer') ? DUTY_INVALID : HIDDEN_INVALID;
+  if (contractFailed(row, reason) && !contractReasons.has(row.id)) return HIDDEN_INVALID;
+  return { reason, message };
 }
 
 /** 行身份与基线列总是返回；内容列按 `transferItems.<字段>`；合同变更逐行编码各自裁剪。 */
@@ -166,15 +201,13 @@ export function projectTransfer(row: TransferItem, context: TransferContext) {
   out.contractChange = visibleContract(row, context.contractCodes);
   const status = context.linkageStatuses.get(row.id);
   if (status) out.linkageStatus = status;
-  const result = context.results.get(row.id);
-  const code = result?.result ?? null;
-  const mismatch = result?.reason === TRANSFER_REASON_MISMATCH;
+  const code = context.results.get(row.id)?.result ?? null;
+  const failure = executionFailure(row, context);
   return Object.assign(out, {
     executionResult: code,
     executionResultLabel: code ? ORG_ADJUSTMENT_ITEM_RESULT_LABELS[code] : null,
-    executionReason: mismatch ? 'VALIDATION_FAILED' : (result?.reason ?? null),
-    executionMessage:
-      mismatch && result.message ? transferMismatchMessage(fields, result.message) : (result?.message ?? null),
+    executionReason: failure.reason,
+    executionMessage: failure.message,
   });
 }
 
@@ -212,4 +245,54 @@ export async function visibleContractCodes(
     }
   }
   return visible;
+}
+
+/** 合同校验会用到的目标合同字段：没填的由 contracts/service.ts 的 `prepare` 从原合同带过来一起校验（DEC-1651）。 */
+const CONTRACT_CHECKED_FIELDS = [
+  'number',
+  'typeId',
+  'companyId',
+  'termType',
+  'termMonths',
+  'effectiveDate',
+  'endDate',
+  'probationStartDate',
+  'probationEndDate',
+  'employmentRecordId',
+  'status',
+  'approvalStatus',
+] as const;
+
+/**
+ * 可以看合同失败原文的行（DEC-1651）：本行填了的全部合同字段和合同校验会用到的目标合同字段，查看人都看得到才算，
+ * 否则原文会透出看不到的值。只算因合同失败的行。已办读还受办理时可见清单限制，没填的字段不在清单里，按看不到处理。
+ */
+export async function contractReasonRows(
+  tx: Tx,
+  tenantId: string,
+  disclosure: Pick<Disclosure, 'foreign'>,
+  { contractCodes, results }: Pick<TransferContext, 'contractCodes' | 'results'>,
+  rows: readonly TransferItem[],
+): Promise<Set<string>> {
+  // 目标合同本身也是一项：容器不可见、合同已删或不在范围内时，这里就不成立。
+  const filled = (row: TransferItem) => contractEntries(row).every((entry) => contractCodes.has(entry.code));
+  const failed = rows.filter(
+    (row) => row.linkage?.contract && contractFailed(row, results.get(row.id)?.reason) && filled(row),
+  );
+  const owners = await contractOwners(tx, tenantId, failed);
+  const readable = new Set<string>();
+  for (const row of failed) {
+    const owner = owners.get(row.linkage!.contract!.targetId);
+    if (owner && (await checkedFieldsVisible(row, owner, disclosure.foreign))) readable.add(row.id);
+  }
+  return readable;
+}
+
+async function checkedFieldsVisible(row: TransferItem, owner: ContractOwner, visible: Disclosure['foreign']) {
+  for (const field of CONTRACT_CHECKED_FIELDS) {
+    const code = contractChangeFieldCode(row.id, field);
+    const target = { container: ORG_ADJUSTMENT_CONTRACT_CONTAINER, objectCode: CONTRACT_OBJECT, ...owner };
+    if (!(await visible({ code, field, ...target }))) return false;
+  }
+  return true;
 }

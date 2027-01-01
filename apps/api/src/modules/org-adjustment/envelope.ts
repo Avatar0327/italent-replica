@@ -11,6 +11,7 @@ import type { CommandFailure, Tx } from '@italent/db';
 import { ORG_ADJUSTMENT_CONTRACT_CONTAINER, ORG_ADJUSTMENT_OBJECT_CODE } from '@italent/domain';
 import { AppError } from '../../errors.js';
 import type { ApprovalContext } from '../approval/context.js';
+import { HIDDEN_INVALID } from '../transfer/linkage/reasons.js';
 import { POSITION_STILL_REFERENCED } from './position-moves.js';
 import { ORG_INACTIVE } from './range.js';
 
@@ -28,7 +29,7 @@ export const TARGET_ORG_FIELD = 'orgItems.targetOrgId';
 export const PARENT_ORG_FIELD = 'orgItems.parentOrgId';
 export const TRANSFER_DEPARTMENT_FIELD = 'transferItems.departmentId';
 const EMPLOYEE_FIELD = 'transferItems.employeeId';
-const HIDDEN_VALIDATION_MESSAGE = '有无权查看的内容未通过校验';
+const HIDDEN_VALIDATION_MESSAGE = HIDDEN_INVALID.message;
 const POSITION_MESSAGE = '职位必须属于任职部门';
 const positionFields = {
   transfer: `transferItems.positionId,${TRANSFER_DEPARTMENT_FIELD}`,

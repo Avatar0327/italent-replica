@@ -165,7 +165,10 @@ export const GRAPH: Graph = {
     '#itemSchema',
     'apps/api/src/modules/job/fields.ts#businessDate',
   ],
-  'apps/api/src/modules/duty-transfer/routes.ts#trimRecords': ['#hiddenFields'],
+  'apps/api/src/modules/duty-transfer/routes.ts#trimRecords': [
+    '#hiddenFields',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#maskDutyFailure',
+  ],
   'apps/api/src/modules/duty-transfer/service.ts#auditRecord': [
     'apps/api/src/audit/record.ts#recordAudit',
     '#auditShape',

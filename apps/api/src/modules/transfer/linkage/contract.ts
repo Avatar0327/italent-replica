@@ -9,6 +9,7 @@ import type { ContractContext } from '../../contracts/context.js';
 import { rowsOf } from '../../employment/record-store.js';
 import type { EmploymentContext } from '../../employment/types.js';
 import type { LinkageOptions } from './input.js';
+import { CONTRACT_REASON } from './reasons.js';
 
 type ContractChange = NonNullable<LinkageOptions['contract']>;
 
@@ -46,7 +47,7 @@ async function assertNoInFlightContract(tx: Tx, ctx: EmploymentContext, employee
       (error.details as { reason?: string } | undefined)?.reason === 'CONTRACT_IN_FLIGHT'
     )
       throw new AppError('CONFLICT', '员工有同类型在途的合同，请先处理在途合同后再变更合同', {
-        reason: 'TRANSFER_CONTRACT_IN_FLIGHT',
+        reason: CONTRACT_REASON.inFlight,
       });
     throw error;
   }
@@ -72,7 +73,7 @@ export async function validateContractChange(
 ): Promise<void> {
   const target = await loadTarget(tx, ctx.tenantId, employeeId, change.targetId);
   if (target.status !== 'valid' || target.approvalStatus !== 'effective')
-    throw new AppError('CONFLICT', '只能变更当前有效的合同', { reason: 'TRANSFER_CONTRACT_NOT_VALID' });
+    throw new AppError('CONFLICT', '只能变更当前有效的合同', { reason: CONTRACT_REASON.notValid });
   await assertNoInFlightContract(tx, ctx, employeeId, change.fields.typeId ?? target.typeId);
 }
 
@@ -100,7 +101,7 @@ export async function changeContractOnActivation(
     return { beforeContractId: target.id, afterContractId: result.id };
   } catch (error) {
     if (error instanceof AppError && error.code === 'REVISION_CONFLICT')
-      throw new AppError('CONFLICT', '合同已变更，请核对后重试', { reason: 'TRANSFER_CONTRACT_CHANGED' });
+      throw new AppError('CONFLICT', '合同已变更，请核对后重试', { reason: CONTRACT_REASON.changed });
     throw error;
   }
 }

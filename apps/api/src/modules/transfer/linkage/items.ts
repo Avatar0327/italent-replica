@@ -14,6 +14,7 @@ import { appendInsuranceArchive } from './insurance-archive.js';
 import { dutyItemFailure, executeDutyItem, type DutyItemFailure } from './duty-execution.js';
 import type { DutyRelation, OrgRole } from './input.js';
 import { transferPartTimePort } from './part-time.js';
+import { maskDutyFailure } from './reasons.js';
 
 export type LinkageItemRow = typeof transferLinkageItems.$inferSelect;
 
@@ -34,7 +35,11 @@ export interface LinkageItemView {
   readonly failure: { readonly code: string; readonly message: string; readonly rule: string | null } | null;
 }
 
+/** 职责转交子项只给统一文案（DEC-1641）：读取已按 `dutyTransfer` 字段决定整块给不给；兼职、社保子项照原样给。 */
 export function itemView(row: LinkageItemRow): LinkageItemView {
+  const failure = row.failureCode
+    ? { code: row.failureCode, message: row.failureMessage ?? '', rule: row.failureRule }
+    : null;
   return {
     id: row.id,
     revision: row.revision,
@@ -49,9 +54,7 @@ export function itemView(row: LinkageItemRow): LinkageItemView {
     status: row.status,
     attemptCount: row.attemptCount,
     lastAttemptAt: row.lastAttemptAt ? new Date(row.lastAttemptAt).toISOString() : null,
-    failure: row.failureCode
-      ? { code: row.failureCode, message: row.failureMessage ?? '', rule: row.failureRule }
-      : null,
+    failure: row.itemType.startsWith('duty_') ? maskDutyFailure(failure, true) : failure,
   };
 }
 
