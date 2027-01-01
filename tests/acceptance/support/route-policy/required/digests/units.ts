@@ -1743,6 +1743,10 @@ export const DIGESTS: Digests = {
     'route:POST /api/tenant/org-adjustment/adjustments/:id/void': 'cdd608c01542',
     'route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw': '02aa646a57ac',
   },
+  'apps/api/src/modules/org-adjustment/service.ts': {
+    checkAdjustment: '44c05d211c0f',
+    checkWorld: 'c1c8c2edf423',
+  },
   'apps/api/src/modules/org-adjustment/submission.ts': {
     authorizeDetailRows: 'f25e327af173',
     authorizeStoredOrgFields: '5109259ee153',
@@ -1758,6 +1762,9 @@ export const DIGESTS: Digests = {
     removeRow: 'c832d30fdfa1',
     saveRow: 'd9ce8bcf4e5b',
     transferGate: '13ac25edbadc',
+  },
+  'apps/api/src/modules/org-adjustment/transfer-check.ts': {
+    checkTransferItems: '94de154aae02',
   },
   'apps/api/src/modules/org-adjustment/transfer-routes.ts': {
     rebaseTransferRoute: 'a01d843e4a52',
@@ -2558,6 +2565,9 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/transfer/linkage/service.ts': {
     requireLinkageSource: 'b70f0bc4701b',
+  },
+  'apps/api/src/modules/transfer/linkage/validation.ts': {
+    requireReportingSubordinate: '594451abda8e',
   },
   'apps/api/src/modules/transfer/manager-routes.ts': {
     managerContext: '1883bcccf4c2',
@@ -4011,6 +4021,8 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
     'b17c3833a45e',
   'apps/api/src/modules/org-adjustment/routes.ts#route:POST /api/tenant/org-adjustment/adjustments/:id/withdraw':
     '6ff7710d5889',
+  'apps/api/src/modules/org-adjustment/service.ts#checkAdjustment': 'f03c62db2a4f',
+  'apps/api/src/modules/org-adjustment/service.ts#checkWorld': 'f2524bd61967',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeDetailRows': '812db48f950d',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeStoredOrgFields': 'fb0a8abe6c34',
   'apps/api/src/modules/org-adjustment/submission.ts#authorizeSubmissionFields': '2cccd872cc6c',
@@ -4023,6 +4035,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#removeRow': 'f7017bd38894',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#saveRow': '048e2caaa1e2',
   'apps/api/src/modules/org-adjustment/transfer-access.ts#transferGate': '5ce80dcc15c2',
+  'apps/api/src/modules/org-adjustment/transfer-check.ts#checkTransferItems': '77c2a177b5dd',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#rebaseTransferRoute': '486538280a50',
   'apps/api/src/modules/org-adjustment/transfer-routes.ts#route:DELETE /api/tenant/org-adjustment/adjustments/:id/transfer-items/:itemId':
     '83cd5245791c',
@@ -4614,6 +4627,7 @@ export const UNIT_BINDINGS: Readonly<Record<string, string>> = {
   'apps/api/src/modules/transfer/linkage/routes.ts#route:POST /transfers/linkage-items/:id/retry': '0a2a10b54bfa',
   'apps/api/src/modules/transfer/linkage/routes.ts#route:PUT /transfers/:id/linkage': '58487df6c823',
   'apps/api/src/modules/transfer/linkage/service.ts#requireLinkageSource': 'dffb2b03d28d',
+  'apps/api/src/modules/transfer/linkage/validation.ts#requireReportingSubordinate': 'c22d3c6feb89',
   'apps/api/src/modules/transfer/manager-routes.ts#managerContext': '16da5535998d',
   'apps/api/src/modules/transfer/manager-routes.ts#managerHasHr': '8183cc7a4028',
   'apps/api/src/modules/transfer/manager-routes.ts#route:GET /transfers/manager': 'f01b252dd6bb',
