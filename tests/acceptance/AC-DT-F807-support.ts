@@ -68,6 +68,8 @@ export async function realPermission(db: Db, tenant: Tenant, admin: User, clock:
 export interface ReaderOptions {
   /** 去掉查看与编辑权的字段编码（各对象同名的一并去掉）。 */
   readonly deny?: readonly string[];
+  /** 只在合同对象上去掉查看与编辑权的字段编码。 */
+  readonly denyContract?: readonly string[];
   /** 不授数据范围的对象（范围为空 = 看不到该对象的任何行）。 */
   readonly unscoped?: readonly string[];
   /** 另授审计管理员，可读数据变更日志。 */
@@ -78,12 +80,15 @@ export interface ReaderOptions {
 export async function realReader(world: PermissionWorld, label: string, options: ReaderOptions = {}) {
   const user = await addMember(world, label);
   const profile = await createProfile(world, label);
-  const denied = new Set(options.deny ?? []);
   const ok = async (response: Response, status = 200) =>
     expect(response.status, await response.clone().text()).toBe(status);
   for (const objectCode of READER_OBJECTS) {
     const object = HR.objects.find((entry) => entry.objectCode === objectCode)!;
     expect(object, objectCode).toBeDefined();
+    const denied = new Set([
+      ...(options.deny ?? []),
+      ...(objectCode === CONTRACT_OBJECT ? (options.denyContract ?? []) : []),
+    ]);
     const fields = object.fields.map((field) =>
       denied.has(field.fieldCode) ? { ...field, view: false, edit: false } : field,
     );

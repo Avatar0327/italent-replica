@@ -1,6 +1,6 @@
 /**
  * F-807 组织调整调动行的执行失败原因按读者遮（DEC-1641④）；变更合同的失败原因同口径（DEC-1639③，DEC-1631③），
- * 只带通用错误码的合同失败也一样（DEC-1647）。
+ * 只带通用错误码的合同失败也一样（DEC-1647）；合同失败的原文只给相关合同字段都看得到的人（DEC-1651）。
  * 申请、审批、执行与读取都走真实权限内核；职责转交的失败由“审批后条件才变”自然造出。
  */
 import { randomUUID } from 'node:crypto';
@@ -8,6 +8,7 @@ import { sql } from '@italent/db';
 import { CONTRACT_OBJECT } from '@italent/domain';
 import { useTestDb } from '@italent/testkit';
 import { describe, expect, it } from 'vitest';
+import { E } from './AC-OA-exec-support.js';
 import { BASE } from './AC-OA-head-support.js';
 import { EMP, json, type RealSameDayWorld, realSameDayWorld } from './AC-OA-F601-permission-support.js';
 import { resultRows } from './AC-ORG-people-support.js';
@@ -48,8 +49,8 @@ async function itemOf(read: Reader, { id, itemId }: { id: string; itemId: string
   );
   const row = page.value.items.find((item) => item.id === itemId)!;
   expect(row, page.text).toBeDefined();
-  const { executionResult, executionReason, executionMessage } = row;
-  return { text: page.text, outcome: { executionResult, executionReason, executionMessage } };
+  const { executionResult, executionReason, executionMessage, contractChange } = row;
+  return { text: page.text, contractChange, outcome: { executionResult, executionReason, executionMessage } };
 }
 
 /** 审批通过后下属改汇报、组织换负责人：两张单各因职责转交失败；第三张没带职责转交，照常成功。 */
@@ -210,7 +211,7 @@ async function contractFixture(w: RealSameDayWorld) {
     (await json<{ id: string }>(await w.fixturePost(`/api/tenant/contracts/${path}`, payload), 201)).id;
   const typeId = await post('master-data/types', { code: randomUUID(), name: '合成劳动合同' });
   const companyId = await post('master-data/companies', { code: randomUUID(), name: '合成法人公司' });
-  const approved = async (change: object) => {
+  const approved = async (change: object, original: object = {}) => {
     const { employeeId } = await w.hire(w.a, false);
     const fields = {
       typeId,
@@ -220,6 +221,7 @@ async function contractFixture(w: RealSameDayWorld) {
       termType: 'fixed',
       termMonths: 24,
       signingDate: '2026-08-25',
+      ...original,
     };
     await post('commands', { operation: 'create', mode: 'direct', employeeId, fields });
     const [contract] = await w.read(async (tx) =>
@@ -369,5 +371,83 @@ describe('F-807（DEC-1639）组织调整调动行：变更合同失败原因', 
           readers.map(({ visible }) => ({ executionResult: 2, ...(visible ? reason : MASKED.general), leaked: false })),
         );
     }
+  });
+});
+
+/** 合同校验会用到的目标合同字段：没填的由合同模块从原合同带过来一起校验（DEC-1651）。 */
+const CHECKED_FIELDS = [
+  ...['number', 'typeId', 'companyId', 'termType', 'termMonths', 'effectiveDate', 'endDate'],
+  ...['probationStartDate', 'probationEndDate', 'employmentRecordId', 'status', 'approvalStatus'],
+];
+
+/** 一名字段齐全的读者，和各缺几个合同字段的读者；合同对象的查看权和数据范围都有。 */
+async function partialReaders(w: RealSameDayWorld, label: string, missing: readonly (readonly string[])[]) {
+  const readers = [{ read: await realReader(w.permission, `${label}-full`), visible: true }];
+  for (const [index, denyContract] of missing.entries())
+    readers.push({ read: await realReader(w.permission, `${label}-${index}`, { denyContract }), visible: false });
+  return readers;
+}
+
+describe('F-807（DEC-1651）组织调整调动行：只看得到部分合同字段的人', () => {
+  it('编号重复、沿用的终止日期不晚于生效日期：缺编号或终止日期查看权都只见通用提示，合同内容照旧按字段显示', async () => {
+    const w = await realSameDayWorld(database().db, 'f807-oa-partial');
+    const { approved } = await contractFixture(w);
+    const endDate = '2029-10-09';
+    const existing = await approved({ endDate });
+    const taken = await approved({ endDate, number: existing.number });
+    // 只填编号：执行时生效日期取调整单的，终止日期沿用原合同，正好是同一天。
+    const renumbered = `ZZ${randomUUID().slice(0, 8)}`;
+    const ending = await approved({ number: renumbered }, { termMonths: 1, endDate: E });
+    await w.run();
+
+    const readers = await partialReaders(w, 'f807-pt', [['number'], ['endDate']]);
+    const content = async (target: { id: string; itemId: string }) => {
+      const shownTo = [];
+      for (const { read } of readers) shownTo.push((await itemOf(read, target)).contractChange);
+      return shownTo;
+    };
+    const duplicated = shown('CONFLICT', '合同编号已存在');
+    expect(await stored(w, taken.itemId)).toEqual({ executionResult: 2, ...duplicated });
+    await expectOutcomes(readers, taken, duplicated, true);
+    const target = { targetId: taken.contractId };
+    expect.soft(await content(taken)).toEqual([
+      { ...target, endDate, number: existing.number },
+      { ...target, endDate },
+      { ...target, number: existing.number },
+    ]);
+
+    const early = shown('VALIDATION_FAILED', '合同终止日期必须晚于生效日期');
+    expect(await stored(w, ending.itemId)).toEqual({ executionResult: 2, ...early });
+    await expectOutcomes(readers, ending, early, true);
+    const own = { targetId: ending.contractId };
+    expect.soft(await content(ending)).toEqual([{ ...own, number: renumbered }, own, { ...own, number: renumbered }]);
+  });
+
+  it('三个合同专用码同一判据：看不到目标合同状态或合同类型的人只见通用提示', async () => {
+    const { w, ended, busy } = await contractWorld('f807-oa-partial-ct');
+    const readers = await partialReaders(w, 'f807-pc', [['status'], ['approvalStatus'], ['typeId']]);
+    for (const [target, reason, overwritten] of [
+      [ended, shown('TRANSFER_CONTRACT_NOT_VALID', '只能变更当前有效的合同'), false],
+      [busy, shown('TRANSFER_CONTRACT_IN_FLIGHT', '员工有同类型在途的合同，请先处理在途合同后再变更合同'), false],
+      [busy, shown('TRANSFER_CONTRACT_CHANGED', '合同已变更，请核对后重试'), true],
+    ] as const) {
+      if (overwritten) await overwrite(w, target.itemId, reason.executionReason, reason.executionMessage);
+      expect(await stored(w, target.itemId)).toEqual({ executionResult: 2, ...reason });
+      await expectOutcomes(readers, target, reason, true);
+    }
+  });
+
+  it('缺任何一个校验用到的字段、或缺本行填了的字段都不给原文；只缺没填也不参与校验的字段仍给', async () => {
+    const w = await realSameDayWorld(database().db, 'f807-oa-partial-all');
+    const { approved } = await contractFixture(w);
+    const target = await approved({ endDate: '2026-09-15', regularSalary: '9000.00' });
+    await w.run();
+    const reason = shown('VALIDATION_FAILED', '合同终止日期必须晚于生效日期');
+    expect(await stored(w, target.itemId)).toEqual({ executionResult: 2, ...reason });
+    const missing = [...CHECKED_FIELDS, 'regularSalary'].map((field) => [field]);
+    const readers = await partialReaders(w, 'f807-pa', missing);
+    const unrelated = { denyContract: ['signingDate', 'probationSalary', 'sourceCode'] };
+    readers.push({ read: await realReader(w.permission, 'f807-pa-unrelated', unrelated), visible: true });
+    await expectOutcomes(readers, target, reason, true);
   });
 });
