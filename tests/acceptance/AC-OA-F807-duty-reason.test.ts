@@ -1,5 +1,6 @@
 /**
- * F-807 组织调整调动行的执行失败原因按读者遮（DEC-1641④）；变更合同的失败原因同口径（DEC-1639③，DEC-1631③）。
+ * F-807 组织调整调动行的执行失败原因按读者遮（DEC-1641④）；变更合同的失败原因同口径（DEC-1639③，DEC-1631③），
+ * 只带通用错误码的合同失败也一样（DEC-1647）。
  * 申请、审批、执行与读取都走真实权限内核；职责转交的失败由“审批后条件才变”自然造出。
  */
 import { randomUUID } from 'node:crypto';
@@ -12,9 +13,12 @@ import { EMP, json, type RealSameDayWorld, realSameDayWorld } from './AC-OA-F601
 import { resultRows } from './AC-ORG-people-support.js';
 import {
   body,
+  DUTY_FAILURE,
   DUTY_HINT,
   DUTY_REASONS,
+  DUTY_RECORDS,
   expectNoSpecificReason,
+  GENERAL_FAILURE,
   GENERAL_HINT,
   type Reader,
   realReader,
@@ -141,14 +145,72 @@ describe('F-807（DEC-1641）组织调整调动行：职责转交失败原因', 
   });
 });
 
-/** 两张只变更合同的单：审批后一份合同被终止、另一名员工多出同类型在途申请，执行时各自失败。 */
-async function contractWorld(label: string) {
-  const w = await realSameDayWorld(database().db, label);
+describe('F-807（DEC-1647）组织调整调动行：不在原因清单里的职责转交失败', () => {
+  it('只落在转交子项上，调动行照常成功；联动读取和转交记录两类读者都读不到具体原因', async () => {
+    const w = await realSameDayWorld(database().db, 'f807-oa-item');
+    const mover = (await w.hire(w.a, false)).employeeId;
+    const receiver = (await w.hire(w.b, false)).employeeId;
+    const subordinate = (await w.hire(w.a, false, mover)).employeeId;
+    const subordinates = [{ employeeId: subordinate, receiverId: receiver, relation: 'direct' }];
+    const target = await w.approved(mover, { linkage: { dutyTransfer: { subordinates, orgRoles: [] } } });
+    // 审批后接收人改为汇报给下属：下属再转给接收人就成循环汇报，执行转交时才报错。
+    const record = (await w.record(receiver))!;
+    await json(
+      await w.seed.request(w.seed.hr.id, 'PATCH', `${EMP}/records/${record.id}`, {
+        ifMatch: record.revision,
+        body: { fields: { directManagerId: subordinate } },
+      }),
+    );
+    await w.run();
+    const query = <T>(statement: ReturnType<typeof sql>) =>
+      w.read(async (tx) => resultRows<T>(await tx.execute(statement)));
+    const items = () =>
+      query<{ businessId: string; code: string; message: string; rule: string | null }>(sql`SELECT
+        business_id AS "businessId", failure_code AS code, failure_message AS message, failure_rule AS rule
+        FROM transfer_linkage_items WHERE employee_id=${mover}::uuid`);
+    const [failed] = await items();
+    expect(failed).toMatchObject({ code: 'VALIDATION_FAILED', rule: 'REPORTING_CYCLE' });
+    const succeeded = { executionResult: 1, executionReason: null, executionMessage: null };
+    expect(await stored(w, target.itemId)).toEqual(succeeded);
+
+    const full = await realReader(w.permission, 'f807-item-full');
+    const masked = await realReader(w.permission, 'f807-item-none', {
+      deny: [DUTY, 'dutyTransfer', 'dutyType', 'dutyDetails'],
+    });
+    const expectHidden = async (message: string) => {
+      for (const [read, linked, recorded] of [
+        [full, [DUTY_FAILURE], DUTY_FAILURE],
+        [masked, undefined, GENERAL_FAILURE],
+      ] as const) {
+        const row = await itemOf(read, target);
+        expect(row.outcome).toEqual(succeeded);
+        const linkage = await body<{ dutyTransfer: { items: { failure: unknown }[] } | null }>(
+          await read('GET', `${EMP}/transfers/${failed!.businessId}/linkage`),
+        );
+        expect(linkage.value.dutyTransfer?.items.map((item) => item.failure)).toEqual(linked);
+        const records = await body<{ items: { failure: unknown }[] }>(await read('GET', DUTY_RECORDS));
+        expect(records.value.items.map((item) => item.failure)).toEqual([recorded]);
+        for (const { text } of [row, linkage, records]) expect(text).not.toContain(message);
+      }
+    };
+    await expectHidden(failed!.message);
+
+    // “下属不存在”只带通用码，真实执行走不到（先要查到下属的当前任职）；按落库形态写入，只验读取投影。
+    const missing = { code: 'NOT_FOUND', message: '下属不存在', rule: null };
+    await query(sql`UPDATE transfer_linkage_items SET failure_code=${missing.code}, failure_message=${missing.message},
+      failure_rule=NULL WHERE employee_id=${mover}::uuid`);
+    await expectHidden(missing.message);
+    expect(await items()).toEqual([{ businessId: failed!.businessId, ...missing }]);
+  });
+});
+
+/** 合同主数据，和“给新员工建一份有效合同、审批通过一张只变更该合同的单”。 */
+async function contractFixture(w: RealSameDayWorld) {
   const post = async (path: string, payload: object) =>
     (await json<{ id: string }>(await w.fixturePost(`/api/tenant/contracts/${path}`, payload), 201)).id;
   const typeId = await post('master-data/types', { code: randomUUID(), name: '合成劳动合同' });
   const companyId = await post('master-data/companies', { code: randomUUID(), name: '合成法人公司' });
-  const approved = async () => {
+  const approved = async (change: object) => {
     const { employeeId } = await w.hire(w.a, false);
     const fields = {
       typeId,
@@ -161,15 +223,23 @@ async function contractWorld(label: string) {
     };
     await post('commands', { operation: 'create', mode: 'direct', employeeId, fields });
     const [contract] = await w.read(async (tx) =>
-      resultRows<{ id: string }>(
-        await tx.execute(sql`SELECT id FROM contract_records WHERE employee_id=${employeeId}::uuid`),
+      resultRows<{ id: string; number: string }>(
+        await tx.execute(sql`SELECT id, number FROM contract_records WHERE employee_id=${employeeId}::uuid`),
       ),
     );
-    const linkage = { contract: { targetId: contract!.id, fields: { endDate: '2029-10-09' } } };
-    return { contractId: contract!.id, ...(await w.approved(employeeId, { linkage })) };
+    const { id: contractId, number } = contract!;
+    const linkage = { contract: { targetId: contractId, fields: change } };
+    return { contractId, number, ...(await w.approved(employeeId, { linkage })) };
   };
-  const ended = await approved();
-  const busy = await approved();
+  return { post, approved };
+}
+
+/** 两张只变更合同的单：审批后一份合同被终止、另一名员工多出同类型在途申请，执行时各自失败。 */
+async function contractWorld(label: string) {
+  const w = await realSameDayWorld(database().db, label);
+  const { approved } = await contractFixture(w);
+  const ended = await approved({ endDate: '2029-10-09' });
+  const busy = await approved({ endDate: '2029-10-09' });
   await w.read((tx) =>
     tx.execute(sql`UPDATE contract_records SET status='terminated' WHERE id=${ended.contractId}::uuid`),
   );
@@ -183,6 +253,91 @@ async function contractWorld(label: string) {
   await w.run();
   return { w, ended, busy };
 }
+
+/**
+ * 三张只变更合同的单，执行时由合同模块以通用错误码拒绝：新终止日期早于生效日、审批后换成的类型被停用、新编号已有人用。
+ * `plain` 只换部门，不带合同变更。
+ */
+async function genericWorld(label: string) {
+  const w = await realSameDayWorld(database().db, label);
+  const { post, approved } = await contractFixture(w);
+  const types = '/api/tenant/contracts/master-data/types';
+  const retired = { code: randomUUID(), name: '合成另一类合同' };
+  const typeId = await post('master-data/types', retired);
+  const early = await approved({ endDate: '2026-09-15' });
+  const disabled = await approved({ typeId });
+  const taken = await approved({ number: early.number });
+  const plain = await w.approved((await w.hire(w.a, false)).employeeId);
+  const listed = await json<{ items: { id: string; revision: number }[] }>(
+    await w.seed.request(w.seed.hr.id, 'GET', types),
+  );
+  await json(
+    await w.seed.request(w.seed.hr.id, 'PUT', `${types}/${typeId}`, {
+      ifMatch: listed.items.find((item) => item.id === typeId)!.revision,
+      body: { ...retired, enabled: false },
+    }),
+  );
+  await w.run();
+  return { w, early, disabled, taken, plain };
+}
+
+const contractReaders = async (w: RealSameDayWorld, label: string) => [
+  { read: await realReader(w.permission, `${label}-full`), visible: true },
+  { read: await realReader(w.permission, `${label}-field`, { deny: [CONTRACT] }), visible: false },
+  { read: await realReader(w.permission, `${label}-scope`, { unscoped: [CONTRACT_OBJECT] }), visible: false },
+];
+
+/** 三类读者一次比对：`masked` 为真时看不到合同变更的人只给通用提示，且全文没有具体文字。 */
+async function expectOutcomes(
+  readers: Awaited<ReturnType<typeof contractReaders>>,
+  target: { id: string; itemId: string },
+  reason: ReturnType<typeof shown>,
+  masked: boolean,
+) {
+  const outcomes = [];
+  for (const { read } of readers) {
+    const { text, outcome } = await itemOf(read, target);
+    outcomes.push({ ...outcome, told: text.includes(reason.executionMessage) });
+  }
+  expect.soft(outcomes).toEqual(
+    readers.map(({ visible }) => {
+      const hidden = masked && !visible;
+      return { executionResult: 2, ...(hidden ? MASKED.general : reason), told: !hidden };
+    }),
+  );
+}
+
+describe('F-807（DEC-1647）组织调整调动行：只带通用错误码的失败', () => {
+  it('合同模块拒绝：看得到变更合同的人原样，看不到的只给通用提示；库里仍是具体原因', async () => {
+    const { w, early, disabled, taken } = await genericWorld('f807-oa-generic');
+    const readers = await contractReaders(w, 'f807-gn');
+    for (const [target, reason] of [
+      [early, shown('VALIDATION_FAILED', '合同终止日期必须晚于生效日期')],
+      [disabled, shown('VALIDATION_FAILED', '合同类型已停用')],
+      [taken, shown('CONFLICT', '合同编号已存在')],
+    ] as const) {
+      expect(await stored(w, target.itemId)).toEqual({ executionResult: 2, ...reason });
+      await expectOutcomes(readers, target, reason, true);
+    }
+  });
+
+  it('三个通用码按行判：带合同变更的行看不到的人只给通用提示，不带合同变更的行原样', async () => {
+    const { w, early, plain } = await genericWorld('f807-oa-codes');
+    const readers = await contractReaders(w, 'f807-cd');
+    // 与合同无关的失败也分不出来，带合同变更的行一并只给通用提示（DEC-1647 认可的代价）。直接写结果行，只验读取投影。
+    for (const reason of [
+      shown('VALIDATION_FAILED', '合成任职字段未通过校验'),
+      shown('CONFLICT', '合成任职记录已变更'),
+      shown('NOT_FOUND', '员工不存在'),
+    ]) {
+      for (const target of [early, plain]) {
+        await overwrite(w, target.itemId, reason.executionReason, reason.executionMessage);
+        await expectOutcomes(readers, target, reason, target === early);
+        expect(await stored(w, target.itemId)).toEqual({ executionResult: 2, ...reason });
+      }
+    }
+  });
+});
 
 describe('F-807（DEC-1639）组织调整调动行：变更合同失败原因', () => {
   it('看得到变更合同的人原样；没有字段查看权、目标合同不在范围的人只给通用提示', async () => {

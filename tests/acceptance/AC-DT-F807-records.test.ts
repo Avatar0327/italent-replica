@@ -68,6 +68,16 @@ describe('F-807（DEC-1641）转交记录列表', () => {
     const permission = await expectMasked(x, 'f807-menu', `${LATER}T03:00:00Z`, [1]);
     expect(await menuRows(x)).toEqual([NOT_ELIGIBLE]);
 
+    // “下属不存在”只带通用码（DEC-1647）：真实执行走不到，按落库形态写入，只验读取投影。
+    await x.sqlRows(sql`UPDATE duty_transfer_records SET failure_code='NOT_FOUND', failure_message='下属不存在',
+      failure_rule=NULL WHERE tenant_id=${x.tenantId} AND status=0`);
+    for (const { deny, failure } of READERS) {
+      const read = await realReader(permission, `f807-menu-missing-${deny.join('-')}`, { deny });
+      const { text, value } = await body<{ items: Row[] }>(await read('GET', DUTY_RECORDS));
+      expect(text).not.toContain('下属不存在');
+      expect(value.items.filter((row) => row.status === 0).map((row) => row.failure)).toEqual([failure]);
+    }
+
     // 连续执行出错的落库形态（AC-DT-menu-due-faults 有真实触发用例），这里只验两类读者看到的都是原码原文。
     await x.sqlRows(sql`UPDATE duty_transfer_records SET failure_code=${EXECUTION_ERROR.code},
       failure_message=${EXECUTION_ERROR.message}, failure_rule=NULL WHERE tenant_id=${x.tenantId} AND status=0`);
