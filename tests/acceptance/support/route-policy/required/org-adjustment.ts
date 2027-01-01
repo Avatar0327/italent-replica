@@ -791,6 +791,36 @@ export const ORG_ADJUSTMENT: RequiredTable = {
     ),
     btn('POST', `${BASE}/:id/check`, 'EditAdjustOrgDetailBtn', 'detail', 'authorizeHeadAction'),
     head('POST', `${BASE}/:id/check`, 'authorizeHeadAction(tx, deps, ctx, {', 'authorizeHeadAction'),
+    {
+      perm: 'guard:employment.linkage',
+      facts: ['guard:employment.linkage'],
+      note:
+        'DEC-178：整单校验复用职责转交内容判断（F-804），调用时不带操作人任职范围，这道复核只核下属属于本租户、' +
+        '对范围恒放行；结果只给统一提示（DEC-1634），这里登记的是链路上存在这道复核，不是它拦得住谁',
+      at: [
+        call('POST', `${BASE}/:id/check`, 'await checkAdjustment(tx, ctx, stored, deps.clock())'),
+        {
+          role: 'impl',
+          unit: 'apps/api/src/modules/org-adjustment/service.ts#checkAdjustment',
+          anchor: 'return checkWorld(tx, await loadWorld(tx, ctx.tenantId, view, ctx), now)',
+        },
+        {
+          role: 'impl',
+          unit: 'apps/api/src/modules/org-adjustment/service.ts#checkWorld',
+          anchor: 'await checkTransferItems(tx, world, now)',
+        },
+        {
+          role: 'impl',
+          unit: 'apps/api/src/modules/org-adjustment/transfer-check.ts#checkTransferItems',
+          anchor: 'await transferContentIssues(tx, world, now, rows)',
+        },
+        {
+          role: 'impl',
+          unit: `${TRF}/linkage/validation.ts#requireReportingSubordinate`,
+          anchor: 'await requireLinkedEmploymentRecord(tx, ctx, subordinateId, record.fields.departmentId, record.id)',
+        },
+      ],
+    },
   ],
   [`POST ${BASE}/:id/submit`]: [
     withFacts(

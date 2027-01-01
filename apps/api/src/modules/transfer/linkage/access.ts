@@ -39,6 +39,8 @@ const ORG_OBJECT = MODULE_OBJECTS.organization.code;
 /** 操作人对联动目标对象的范围，在路由里按当前权限解析（不信任请求体）。 */
 export interface LinkageAccess {
   readonly contractScope?: ModuleScope;
+  /** 组织调整提交、重提的逐行判权：目标合同已删除时仍判范围和按钮，内容由整单校验归到该行（DEC-1631②）。 */
+  readonly deletedContract?: boolean;
 }
 
 export async function resolveLinkageAccess(
@@ -180,11 +182,12 @@ export async function authorizeContractChange(
   if (!access.contractScope) throw new AppError('NOT_FOUND', '合同数据不存在');
   const contractCtx = { ...ctx, scope: access.contractScope, authorize };
   for (const targetId of new Set([before?.targetId, after?.targetId].filter((id): id is string => !!id))) {
-    const [target] = rowsOf<{ createdBy: string | null; employeeId: string }>(
-      await tx.execute(sql`SELECT created_by AS "createdBy", employee_id AS "employeeId" FROM contract_records
-        WHERE tenant_id=${ctx.tenantId} AND id=${targetId}::uuid AND NOT deleted`),
+    const [target] = rowsOf<{ createdBy: string | null; employeeId: string; deleted: boolean }>(
+      await tx.execute(sql`SELECT created_by AS "createdBy", employee_id AS "employeeId", deleted FROM contract_records
+        WHERE tenant_id=${ctx.tenantId} AND id=${targetId}::uuid`),
     );
-    if (!target || target.employeeId !== employeeId) throw new AppError('NOT_FOUND', '合同不存在');
+    const missing = !target || (target.deleted && !access.deletedContract);
+    if (missing || target.employeeId !== employeeId) throw new AppError('NOT_FOUND', '合同不存在');
     await checkScope(tx, contractCtx, employeeId, target.createdBy ?? undefined);
   }
   const changed = changedContractFields(before, after);

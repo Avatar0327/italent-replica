@@ -14,6 +14,7 @@ import { BASELINE_CHANGED } from './item-check.js';
 import { generationBasisIssues } from './head-change.js';
 import { liveTransfers, OUT_OF_RANGE, type ItemWorld } from './item-tree.js';
 import { positionReference } from './position-items.js';
+import { transferContentIssues } from './transfer-content.js';
 import { transferMiss, transferPositionIssues } from './transfer-items.js';
 import type { TransferItem } from './transfer-items-store.js';
 
@@ -55,7 +56,7 @@ export async function transferBaselineIssues(tx: Tx, world: ItemWorld): Promise<
   return [...generated, ...basis, ...issues.filter((entry) => entry.message !== GENERATED_STALE)];
 }
 
-export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<ItemIssue[]> {
+export async function checkTransferItems(tx: Tx, world: ItemWorld, now: Date): Promise<ItemIssue[]> {
   const issues: ItemIssue[] = [];
   const orgItems = new Map(world.items.map((item) => [item.id, item]));
   const rows = liveTransfers(world);
@@ -75,5 +76,6 @@ export async function checkTransferItems(tx: Tx, world: ItemWorld): Promise<Item
     }
   }
   issues.push(...(await transferPositionIssues(tx, world.tenantId, world.view.effectiveDate, rows)));
+  issues.push(...(await transferContentIssues(tx, world, now, rows)));
   return [...issues, ...(await transferBaselineIssues(tx, world))];
 }
