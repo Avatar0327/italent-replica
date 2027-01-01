@@ -219,6 +219,14 @@ function writePlan({ rowNo, data, errors, ids, employTypeFilled }: ResolvedOnboa
   };
 }
 
+/** 本行涉及的对象：没填学校和专业就不涉及教育。成功路径和记行错误之前的判权共用这一份。 */
+const rowObjects = ({ education }: ResolvedOnboardRow) => objects.filter((name) => name !== 'education' || education);
+
+/** 记成行错误之前判一次权：只判本行涉及的对象，别的对象失权不挡这一行，也不停批。 */
+export async function requireOnboardRowObjects(tx: Tx, ctx: ImportReader, row: ResolvedOnboardRow): Promise<void> {
+  await requireObjects(tx, ctx, rowObjects(row));
+}
+
 /** 一行写入前的授权（S-24）。对象级不足抛 403，由调用方停整批；只缺字段写权抛行错误，逐列一次列全。 */
 export async function requireOnboardImportAccess(
   tx: Tx,
@@ -226,7 +234,7 @@ export async function requireOnboardImportAccess(
   row: ResolvedOnboardRow,
 ): Promise<OnboardWritePlan> {
   const plan = writePlan(row);
-  const names = objects.filter((object) => plan[object]);
+  const names = rowObjects(row);
   const authorize = await requireObjects(tx, ctx, names);
   const denied = new Set<string | null>();
   const { fields, ...hire } = plan.hire;
