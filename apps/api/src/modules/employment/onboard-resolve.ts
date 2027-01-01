@@ -11,7 +11,7 @@ import {
 import { JOB_OBJECT_CODES } from '../permission/module-route-access.js';
 import { creatorSql } from '../permission/scope-audit.js';
 import { EMPLOYEE_OBJECT, employmentCreator, employmentScopePredicate } from './context.js';
-import type { ImportReader } from './import-kind.js';
+import type { ImportReader, ImportSourceRow } from './import-kind.js';
 import { parseOnboardRows } from './onboard-import.js';
 import { rowsOf } from './record-store.js';
 
@@ -19,6 +19,8 @@ type Parsed = Awaited<ReturnType<typeof parseOnboardRows>>[number];
 type Reference = 'departmentId' | 'positionId' | 'postId' | 'levelId' | 'employmentType' | 'directManagerId';
 export type ResolvedOnboardRow = Parsed & {
   ids: Partial<Record<Reference, string>>;
+  /** 本行填写了员工类型（Z 列去掉首尾空白后非空）。没填时 data 里也是默认的内部员工，单看 data 分不出来。 */
+  employTypeFilled: boolean;
   /** 写入时由职位带出的职务、由所填职务带出的序列（DEC-1617）。不是填写值，只供引用哈希用。 */
   derived?: { postId?: string; sequenceId?: string };
   /** 只含提交人可见范围内的人员，空值不代表工号未被占用。 */
@@ -277,7 +279,11 @@ export async function resolveReferences(
   const reader = { ...ctx, clock: () => now };
   const today = tenantLocalDate(now, ctx.timezone);
   const parsed = await parseOnboardRows(input, today, (codes) => lowerCodes(tx, codes));
-  const rows: ResolvedOnboardRow[] = parsed.map((row) => ({ ...row, ids: {} }));
+  // 解析通过说明 input 就是原始行数组，且与 parsed 逐行对应
+  const source = input as ImportSourceRow[];
+  const rows: ResolvedOnboardRow[] = parsed.map((row, i) => {
+    return { ...row, ids: {}, employTypeFilled: !!source[i]!.values.Z?.trim() };
+  });
   for (let i = 0; i < rows.length; i += 200) {
     const batch = rows.slice(i, i + 200).filter((row) => row.data);
     if (!batch.length) continue;

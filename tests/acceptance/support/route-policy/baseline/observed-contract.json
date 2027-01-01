@@ -18850,6 +18850,7 @@
           "TenantBase.OrganizationApproval:update"
         ],
         "scope": [
+          "checkScope",
           "creator scope",
           "visible()"
         ]
@@ -30008,6 +30009,7 @@
           "object.button"
         ],
         "guard": [
+          "employment.linkage",
           "orgAdjustment.head"
         ],
         "object": [
@@ -30018,6 +30020,7 @@
           "TenantBase.OrganizationApproval:update"
         ],
         "scope": [
+          "checkScope",
           "creator scope",
           "scopeSql",
           "visible()"
@@ -30120,6 +30123,7 @@
           "org result"
         ],
         "scope": [
+          "checkScope",
           "creator scope",
           "employment scope",
           "scope.all",
@@ -30360,6 +30364,7 @@
           "org result"
         ],
         "scope": [
+          "checkScope",
           "creator scope",
           "employment scope",
           "scope.all",
