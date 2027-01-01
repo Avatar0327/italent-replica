@@ -2922,6 +2922,7 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/transfer/linkage/reasons.ts#CONTRACT_ROW_REASONS',
     'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_INVALID',
     'apps/api/src/modules/transfer/linkage/reasons.ts#DUTY_ROW_REASONS',
+    'apps/api/src/modules/transfer/linkage/reasons.ts#GENERIC_ROW_REASONS',
     'apps/api/src/modules/transfer/linkage/reasons.ts#HIDDEN_INVALID',
     'apps/api/src/modules/transfer/service.ts#TRANSFER_REASON_MISMATCH',
   ],

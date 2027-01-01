@@ -12,7 +12,13 @@ import { CONTRACT_OBJECT, ORG_ADJUSTMENT_CONTRACT_CONTAINER, ORG_ADJUSTMENT_ITEM
 import { ORG_ADJUSTMENT_LINKAGE_PENDING } from '../employment/activation-store.js';
 import { rowsOf } from '../org/read-model.js';
 import { scopeSql } from '../permission/module-access.js';
-import { CONTRACT_ROW_REASONS, DUTY_INVALID, DUTY_ROW_REASONS, HIDDEN_INVALID } from '../transfer/linkage/reasons.js';
+import {
+  CONTRACT_ROW_REASONS,
+  DUTY_INVALID,
+  DUTY_ROW_REASONS,
+  GENERIC_ROW_REASONS,
+  HIDDEN_INVALID,
+} from '../transfer/linkage/reasons.js';
 import { TRANSFER_REASON_MISMATCH } from '../transfer/service.js';
 import type { OrgContent } from './content.js';
 import { canSee, orgInScope, type Disclosure } from './disclosure.js';
@@ -129,6 +135,7 @@ export interface TransferContext {
 /**
  * 执行失败原因按读者给（DEC-1641④、DEC-1639③），库里照存具体原因。带职责转交的行因转交失败：看得到转交给统一文案，
  * 看不到给通用提示；变更合同失败：该行合同变更对读者不可见（`contractChange` 为 null）给通用提示，看得到照原样。
+ * 带合同变更的行只有通用错误码时分不出是不是合同的原因，一并按变更合同失败处理（DEC-1647）。
  */
 function executionFailure(row: TransferItem, { fields, contractCodes, results }: TransferContext) {
   const { reason = null, message = null } = results.get(row.id) ?? {};
@@ -136,7 +143,9 @@ function executionFailure(row: TransferItem, { fields, contractCodes, results }:
     return { reason: 'VALIDATION_FAILED', message: message && transferMismatchMessage(fields, message) };
   if (row.linkage?.dutyTransfer && DUTY_ROW_REASONS.has(reason))
     return canSee(fields, 'transferItems.dutyTransfer') ? DUTY_INVALID : HIDDEN_INVALID;
-  if (CONTRACT_ROW_REASONS.has(reason) && !visibleContract(row, contractCodes)) return HIDDEN_INVALID;
+  const contractFailure =
+    CONTRACT_ROW_REASONS.has(reason) || (row.linkage?.contract && GENERIC_ROW_REASONS.has(reason));
+  if (contractFailure && !visibleContract(row, contractCodes)) return HIDDEN_INVALID;
   return { reason, message };
 }
 

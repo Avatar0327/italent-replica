@@ -19,6 +19,8 @@ export const DUTY_ROW_REASONS: ReadonlySet<unknown> = new Set([
   'LINKED_RECORD_OUT_OF_SCOPE',
 ]);
 export const CONTRACT_ROW_REASONS: ReadonlySet<unknown> = new Set(Object.values(CONTRACT_REASON));
+/** 合同模块拒绝时行上只有这几种通用错误码，和其他来源分不开（DEC-1647）；只对带合同变更的行用。 */
+export const GENERIC_ROW_REASONS: ReadonlySet<unknown> = new Set(['VALIDATION_FAILED', 'CONFLICT', 'NOT_FOUND']);
 
 /** 整单校验、提交、重提、审批编辑、同意（DEC-1634）与执行失败（DEC-1641）对职责转交只给这一条；单行保存仍给具体原因。 */
 export const DUTY_INVALID = {
