@@ -7934,7 +7934,7 @@ export const NODE_DIGESTS: Readonly<Record<string, NodeRecord>> = {
   'apps/api/src/modules/org-adjustment/transfer-access.ts#assertLinkageSupported': ['de0e29b03071', 'def6f7b16601'],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeChange': ['083e459332b9', '720409aec9bd'],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeContractSides': ['c17c022dbe7f', 'f4025d1bc64e'],
-  'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeDutySubordinates': ['8e7b2bf9789f', '50401f327f79'],
+  'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeDutySubordinates': ['07ed99fba397', '50401f327f79'],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeEstablishment': ['ee35397b55cd', '7638f2e7049a'],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizeOldDuty': ['60444b240697', '58da88b2008f'],
   'apps/api/src/modules/org-adjustment/transfer-access.ts#authorizePositionReference': ['1d8e6dae2113', '2a1085c3e9d1'],
