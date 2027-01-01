@@ -205,6 +205,12 @@ export async function workerWorld(db: Db) {
     scope: (tx: Tx, object: Person = 'employee') =>
       tx.execute(sql`UPDATE permission_identity_scopes SET see_all=false
         WHERE tenant_id=${tenantId} AND profile_id=${x.profileId} AND target_code=${codes[object]}`),
+    /** 移出租户：提交人不再是有效成员，授权行原样留着。 */
+    async member(tx: Tx) {
+      const gone = await tx.execute(sql`UPDATE tenant_memberships SET status='revoked'
+        WHERE tenant_id=${tenantId} AND user_id=${userId} AND status='active' RETURNING user_id`);
+      expect(rowsOf(gone)).toHaveLength(1);
+    },
     async edit(tx: Tx, object: Person, field: string) {
       const gone = await tx.execute(sql`DELETE FROM permission_profile_fields
         WHERE ${own(object)} AND field_code=${field} RETURNING field_code`);

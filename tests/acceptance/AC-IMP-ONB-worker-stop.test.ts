@@ -118,6 +118,39 @@ it.each([
   expect(await w.find('C4')).toBeNull();
 });
 
+it('AC-IMP-ONB 5b C4 S-10 领批前提交人被移出租户：不重试，一行都不写，批次 failed', async () => {
+  const w = await workerWorld(database().db);
+  const batchId = await w.precheckRows(FIVE);
+  await w.queue(batchId);
+  await w.run(w.take.member);
+  const before = await w.snapshot();
+  await expect(w.drain(batchId), '就地停批，不抛出去等重试').resolves.toBeUndefined();
+  await expectStopped(w, batchId, [], [2, 3, 4, 5, 6]);
+  expect(await w.snapshot()).toEqual(before);
+  // queue 用掉第 1 次，这次是第 2 次；之后再来也没有可领的
+  const done = await w.results(batchId);
+  expect(done.attempts).toBe(2);
+  expect(await w.takeOver(batchId)).toEqual(done);
+});
+
+it('AC-IMP-ONB 5b C4 S-10 处理两行后提交人被移出租户：已成功的留着，当前行整行回滚，其余不再去试', async () => {
+  const w = await workerWorld(database().db);
+  const batchId = await w.precheckRows(FIVE);
+  const tried: number[] = [];
+  w.hooks.before = async (rowNo, tx) => {
+    tried.push(rowNo);
+    // 与第 4 行写入同一事务的记号：没有整行回滚就会留在结果行上，由 expectStopped 查出
+    if (rowNo === 4)
+      await tx.execute(sql`UPDATE import_row_results SET target_id=gen_random_uuid()
+        WHERE batch_id=${batchId} AND row_no=4`);
+  };
+  w.hooks.after = (rowNo, tx) => (rowNo === 3 ? w.take.member(tx) : undefined);
+  const done = await w.execute(batchId);
+  await expectStopped(w, batchId, [2, 3], [4, 5, 6]);
+  expect(done.attempts).toBe(1);
+  expect(tried, '停下以后不再逐行去试').toEqual([2, 3, 4]);
+});
+
 it('AC-IMP-ONB 5b C4 停批时租约已被接管：旧执行者什么都不写，由接管者收尾', async () => {
   const { db } = database();
   const w = await workerWorld(db);
