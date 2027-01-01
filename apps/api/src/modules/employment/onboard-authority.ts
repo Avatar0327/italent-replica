@@ -25,7 +25,7 @@ import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT, permits } from './context.js';
 import { getEmployee } from './employees.js';
 import { educationPatch, profilePatch } from './exit-import-row.js';
 import type { ImportRowInput } from './exit-import-shape.js';
-import type { Authority, ImportViewer } from './import-authority.js';
+import type { Authority } from './import-authority.js';
 import type { ImportReader } from './import-kind.js';
 import { ImportUnitError } from './import-worker.js';
 import type { ResolvedOnboardRow } from './onboard-resolve.js';
@@ -153,7 +153,7 @@ async function requireObjects(tx: Tx, ctx: ImportReader, names: readonly ObjectN
 
 // 新增和覆盖共用。先校验功能与按钮，再判四个键域，行字段权由写入前的授权点校验。
 // 第 6 片在 runCommand 的首次、重放、键冲突三处都要先过这里，再返回或报别的错。
-export async function requireOnboardImportEntry(tx: Tx, ctx: ImportViewer): Promise<void> {
+export async function requireOnboardImportEntry(tx: Tx, ctx: ImportReader): Promise<void> {
   await requireObjects(tx, ctx, objects);
 }
 
@@ -219,6 +219,14 @@ function writePlan({ rowNo, data, errors, ids, employTypeFilled }: ResolvedOnboa
   };
 }
 
+/** 本行涉及的对象：没填学校和专业就不涉及教育。成功路径和记行错误之前的判权共用这一份。 */
+const rowObjects = ({ education }: ResolvedOnboardRow) => objects.filter((name) => name !== 'education' || education);
+
+/** 记成行错误之前判一次权：只判本行涉及的对象，别的对象失权不挡这一行，也不停批。 */
+export async function requireOnboardRowObjects(tx: Tx, ctx: ImportReader, row: ResolvedOnboardRow): Promise<void> {
+  await requireObjects(tx, ctx, rowObjects(row));
+}
+
 /** 一行写入前的授权（S-24）。对象级不足抛 403，由调用方停整批；只缺字段写权抛行错误，逐列一次列全。 */
 export async function requireOnboardImportAccess(
   tx: Tx,
@@ -226,7 +234,7 @@ export async function requireOnboardImportAccess(
   row: ResolvedOnboardRow,
 ): Promise<OnboardWritePlan> {
   const plan = writePlan(row);
-  const names = objects.filter((object) => plan[object]);
+  const names = rowObjects(row);
   const authorize = await requireObjects(tx, ctx, names);
   const denied = new Set<string | null>();
   const { fields, ...hire } = plan.hire;

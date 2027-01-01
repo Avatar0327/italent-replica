@@ -53,7 +53,7 @@ export async function view(tx: Tx, ctx: ImportReader, resource: string): Promise
   return resolveModuleScopeInTransaction(ctx, ctx, tx, resource);
 }
 
-async function lowerCodes(tx: Tx, codes: string[]) {
+export async function lowerCodes(tx: Tx, codes: string[]): Promise<string[]> {
   const result = await tx.execute(sql`SELECT lower(code) AS key
     FROM jsonb_array_elements_text(${JSON.stringify(codes)}::jsonb) WITH ORDINALITY AS input(code,pos)
     ORDER BY pos`);
@@ -204,9 +204,24 @@ export const managerServingOn = (tenant: string, employee: SQL, date: SQL) => sq
     AND b.kind NOT IN ('leave','retirement') AND st.employee_status<>${EMPLOYEE_STATUS.pendingEntry}
 )`;
 
+/** 提交人按当日范围能否看见某人，没有查看权时为空。文件内外的上级都按这一份判断（DEC-1624⑤）。 */
+export async function employeeVisibility(tx: Tx, ctx: ImportReader, today: string) {
+  const scope = await view(tx, ctx, EMPLOYEE_OBJECT);
+  if (!scope) return;
+  const creator = employmentCreator(ctx.tenantId, sql`e.id`);
+  const visible = employmentScopePredicate(scope, sql`e.id`, sql`r.department_id`, creator);
+  return (employee: SQL) => sql`EXISTS (
+    SELECT 1 FROM employment_employees e
+    LEFT JOIN employment_timeline t ON t.tenant_id=e.tenant_id AND t.employee_id=e.id
+      AND t.valid_during @> ${today}::date
+    LEFT JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
+    WHERE e.tenant_id=${ctx.tenantId} AND e.id=${employee} AND ${visible}
+  )`;
+}
+
 // §6.1 的两种命中分开交给 4b；上级的两种命中按员工去重。范围按当日，任职按下属入职日。
 async function employees(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRow[], today: string) {
-  const scope = await view(tx, ctx, EMPLOYEE_OBJECT);
+  const visible = await employeeVisibility(tx, ctx, today);
   const tenant = ctx.tenantId;
   const input = rows.map(({ rowNo, data, managerRowNo }) => ({
     n: rowNo,
@@ -217,13 +232,7 @@ async function employees(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRow[], 
   }));
   type Match = Hit & { field: 'byCode' | 'bySource' | 'manager' };
   let matches: Match[] = [];
-  if (scope) {
-    const visible = employmentScopePredicate(
-      scope,
-      sql`e.id`,
-      sql`r.department_id`,
-      employmentCreator(tenant, sql`e.id`),
-    );
+  if (visible) {
     matches = rowsOf<Match>(
       await tx.execute(sql`WITH input AS (
         SELECT * FROM jsonb_to_recordset(${JSON.stringify(input)}::jsonb)
@@ -238,12 +247,7 @@ async function employees(tx: Tx, ctx: ImportReader, rows: ResolvedOnboardRow[], 
         JOIN employee_import_mappings m ON m.tenant_id=${tenant} AND m.source_code=k.code
       )
       SELECT c.*,${managerServingOn(tenant, sql`c.id`, sql`i.day`)} AS active
-      FROM candidates c JOIN input i USING(n)
-      JOIN employment_employees e ON e.tenant_id=${tenant} AND e.id=c.id
-      LEFT JOIN employment_timeline t ON t.tenant_id=e.tenant_id AND t.employee_id=e.id
-        AND t.valid_during @> ${today}::date
-      LEFT JOIN employment_records r ON r.tenant_id=t.tenant_id AND r.id=t.record_id
-      WHERE ${visible}`),
+      FROM candidates c JOIN input i USING(n) WHERE ${visible(sql`c.id`)}`),
     );
   }
   const managers = matches.filter((m) => m.field === 'manager');
