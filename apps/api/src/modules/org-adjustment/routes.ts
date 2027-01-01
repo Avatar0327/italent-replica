@@ -192,7 +192,7 @@ function registerCheckRoute(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
       const stored = await authorizeStored(tx, ctx, id, (subjectOrgId, rangeOrgIds) =>
         authorizeHeadAction(tx, deps, ctx, { actor: 'applicant', operation: 'update', subjectOrgId, rangeOrgIds }),
       );
-      const checked = await checkAdjustment(tx, ctx.tenantId, stored, deps.clock());
+      const checked = await checkAdjustment(tx, ctx, stored, deps.clock());
       return { result: checked, hidden: await hiddenEnvelopeIds(tx, deps, ctx, id) };
     });
     return c.json(await trimCheck(deps, ctx, result, hidden), 200);
@@ -204,7 +204,8 @@ const approvalFields = (deps: TenantRouteDeps, ctx: ScopeBusinessContext): Field
   viewable: (tx, userId, objectCode) => getModuleViewableFieldsInTransaction(deps, { ...ctx, userId }, objectCode, tx),
 });
 
-function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
+function registerSubmitRoutes(router: Hono<TenantEnv>, base: TenantRouteDeps) {
+  const deps = { ...base, submission: true };
   // 路由 10：全部明细（含暂存行）涉及的组织按新建口径逐个在组织范围（§6.3，before = null）；校验类错误按查看权裁剪
   router.post(`${BASE}/:id/submit`, async (c) => {
     const ctx = await objectContext(c, deps, OBJECT, 'update', revision(c));
@@ -240,8 +241,8 @@ function registerSubmitRoutes(router: Hono<TenantEnv>, deps: TenantRouteDeps) {
         const orgBasis = basis?.find(isOrgBasis);
         if (!orgBasis) throw new AppError('NOT_FOUND', ADJUSTMENT_NOT_FOUND);
         await rejudgeScope(tx, deps, ctx, view, orgBasis);
-        await authorizeTransferRows(tx, deps, ctx, view);
-        await rejudgeTransfers(tx, deps, ctx, view, receipt.transfers);
+        await authorizeTransferRows(tx, base, ctx, view);
+        await rejudgeTransfers(tx, base, ctx, view, receipt.transfers);
         await authorizePartTimeRows(tx, deps, ctx, { id, saved }, { submission: true });
         await rejudgeBases(
           tx,

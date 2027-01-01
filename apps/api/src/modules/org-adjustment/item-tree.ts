@@ -18,7 +18,7 @@ import { loadOrgSnapshot, type OrgRecord } from '../org/read-model.js';
 import type { OrgWriteContext } from '../org/validation.js';
 import { PARENT_ORG_FIELD, TARGET_ORG_FIELD } from './envelope.js';
 import { loadItems, type OrgItem } from './items-store.js';
-import type { AdjustmentView } from './service.js';
+import type { AdjustmentView, WriteContext } from './service.js';
 import { loadTransfers, sourceDepartments, type TransferItem } from './transfer-items-store.js';
 
 import { loadPartTimes, type PartTimeItem } from './part-time-items.js';
@@ -32,8 +32,11 @@ export const PLAN_MESSAGES: Record<OrgPlanReason, string> = {
   ORG_ADJUSTMENT_ITEM_REFERENCE: '引用的组织或明细不存在',
 };
 
+type Actor = Pick<WriteContext, 'userId' | 'timezone'>;
 export interface ItemWorld {
   readonly tenantId: string;
+  /** 当前操作人和租户时区：只有做整单校验的入口才带，职责转交、变更合同按这两项判（F-804）。 */
+  readonly operator?: Actor | undefined;
   readonly view: AdjustmentView;
   readonly items: OrgItem[];
   /** 生效日快照（含停用组织）。 */
@@ -60,7 +63,7 @@ export function liveTransfers(world: Pick<ItemWorld, 'items' | 'transfers'>): Tr
 }
 
 /** `view` 可以是改后的头（审批中编辑的候选状态）；组织快照按它的生效日取。 */
-export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView): Promise<ItemWorld> {
+export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView, operator?: Actor): Promise<ItemWorld> {
   const items = await loadItems(tx, tenantId, view.id);
   const snapshot = await loadOrgSnapshot(tx, tenantId, view.effectiveDate);
   const transfers = await loadTransfers(tx, tenantId, view.id);
@@ -69,6 +72,7 @@ export async function loadWorld(tx: Tx, tenantId: string, view: AdjustmentView):
   const establishments = await loadEstablishments(tx, tenantId, view.id);
   return {
     tenantId,
+    operator,
     view,
     items,
     positions,

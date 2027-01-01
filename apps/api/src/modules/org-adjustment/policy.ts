@@ -231,6 +231,8 @@ export const ORG_ADJUSTMENT_POLICIES = defineTable('org-adjustment', {
     operation: 'update',
     button: button('EditAdjustOrgDetailBtn', 'detail'),
     scope: headScope,
+    // 职责转交内容判断里的联动复核（DEC-178）不带操作人任职范围，只核下属属于本租户，对范围恒放行（F-804）
+    guards: ['employment.linkage'],
     fields: noFields('校验结果信封（valid / errors / warnings），不是对象字段'),
     write: write(none('只读校验，空请求体'), none('只读校验，不进台账'), 'orgAdjustment.rangeOrgs'),
     ...byId,

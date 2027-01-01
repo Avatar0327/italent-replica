@@ -44,7 +44,7 @@ const BUSINESS = { businessType: 'org_adjustment' } as const;
 
 /** 提交关口（提交 / 重提共用）：整单关口按库里的头与明细（whole-check）。暂存行不判基线、除被引用外不报问题。 */
 async function assertSubmittable(tx: Tx, ctx: WriteContext, view: AdjustmentView, readable?: ReadableObjects) {
-  await assertWhole(tx, await loadWorld(tx, ctx.tenantId, view), ctx.now, readable);
+  await assertWhole(tx, await loadWorld(tx, ctx.tenantId, view, ctx), ctx.now, readable);
 }
 
 /**
@@ -229,7 +229,7 @@ export async function authorizeSubmissionRows(tx: Tx, deps: OwnerDeps, ctx: Tena
   const orgScope = await authorizeSubmissionScope(tx, deps, ctx, stored);
   const partTime = await authorizePartTimeRows(tx, deps, ctx, stored, { submission: true });
   const org = await authorizeSubmissionFields(tx, deps, ctx, orgScope);
-  const transfers = await authorizeTransferRows(tx, deps, ctx, stored);
+  const transfers = await authorizeTransferRows(tx, { ...deps, submission: true }, ctx, stored);
   const details = await authorizePositionAndEstablishmentRows(tx, deps, ctx, stored);
   return wholeReceipt(transfers, partTime, [org, ...details]);
 }

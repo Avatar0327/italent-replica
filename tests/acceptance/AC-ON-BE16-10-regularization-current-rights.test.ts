@@ -13,6 +13,7 @@ import { registerScopeProvider, scopeAppOf } from '../../apps/api/src/modules/pe
 import { resolveDataScope } from '../../apps/api/src/modules/permission/scope-resolver.js';
 import { EMPTY_SCOPE, type ScopeQuery, type ScopeTerm } from '../../apps/api/src/modules/permission/scope-types.js';
 import { failWith500, withLedgerFault } from './support/f537-rollback.js';
+import { type DenialTiming, reportSlowDenials, timedDenial } from './support/f803-denial-timing.js';
 import { useSubjectMapping } from './support/f048.js';
 import { base, EMPLOYMENT, PLAN, PLAN_FIELDS, restrictedAuthorizer } from './support/integration-plans-world.js';
 import {
@@ -636,8 +637,14 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       };
     });
     type Run = (typeof sides)[number];
-    /** 每次采样（含作废重采的）：命令键、办理侧、档位（undefined 为卡到回应才放锁）与响应时刻，按发生顺序。 */
-    const observed: { side: Run; holdMs: number | undefined; commandId: string; answeredAt: number }[] = [];
+    /** 每次采样（含作废重采的）：命令键、办理侧、档位（undefined 为卡到回应才放锁）与响应时刻，按发生顺序；timing 只供诊断（F-803）。 */
+    const observed: {
+      side: Run;
+      holdMs: number | undefined;
+      commandId: string;
+      answeredAt: number;
+      timing: DenialTiming;
+    }[] = [];
     /** 夹具可控地推迟等锁确认（命中一侧慢复核）：放锁计时器须从确认后才起算，不能自请求开始（F-638）。 */
     const GATE_DELAY = 80;
     /**
@@ -654,7 +661,8 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
     const timedOnce = async (side: Run, holdMs?: number) => {
       const { w, blocked, deny, waiting, phase, live } = side;
       const rec = watched(database().db);
-      const api = tenantApi(rec.db, { clock: live, authorize: side.authorize });
+      const { db, timing } = timedDenial(rec.db);
+      const api = tenantApi(db, { clock: live, authorize: side.authorize });
       let release!: () => void;
       let locked!: () => void;
       const ready = new Promise<void>((resolve) => (locked = resolve));
@@ -715,8 +723,9 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
           );
         }
         await denied;
-        observed.push({ side, holdMs, commandId, answeredAt: live().getTime() });
+        observed.push({ side, holdMs, commandId, answeredAt: live().getTime(), timing });
         const elapsed = performance.now() - start;
+        timing.answered = start + elapsed;
         const reads = await Promise.all(early);
         expect(elapsed, `${commandId} 回应不早于固定截止（800ms）`).toBeGreaterThanOrEqual(790);
         expect(await side.behind(commandId), `${commandId} 回应后慢读节点即可读`).toHaveLength(1);
@@ -794,6 +803,16 @@ describe('AC-ON-BE16-10 融入办理关系与范围：每一种失效都零写�
       }
     const report = JSON.stringify({ ...runs, stalls, resampled });
     console.info(`F-617c 拒绝边界耗时（毫秒）${report}`);
+    // F-803：采样到此全部结束，先于下面两处耗时断言打印，断言失败时也看得到；没有慢样本不打印
+    reportSlowDenials(
+      observed.map(({ side, holdMs, answeredAt, timing }) => ({
+        mode: modes.find(([, ms]) => ms === holdMs)![0],
+        side: side.name,
+        answeredAt,
+        offset: t0 - side.w.clock().getTime(),
+        timing,
+      })),
+    );
     for (const [mode] of modes) expect(gapOf(mode), report).toBeLessThan(50);
     await Promise.all(sides.map((side) => side.sameShape()));
     // 两套夹具各有自己的响应体记录：两侧各次拒绝响应（含作废重采产生的）再逐条与无原单侧首个响应深度比较（F-644 r1 P2-1，DEC-1141）
