@@ -1,7 +1,7 @@
 /**
  * 调动明细的职责转交、变更合同内容（F-804，DEC-1630、DEC-1631）：本人保存这一行时、整单校验时各判一次，
  * 判断函数与直接调动、生效执行同一份。按当前操作人的身份判，但不带数据范围：操作人的范围由保存、提交的授权链先判；
- * 整单的读者看不见某个下属不算内容不合规，读者看不到的字段、合同和下属由 envelope.ts 换成通用提示。
+ * 整单的读者看不见某个下属不算内容不合规。整单里职责转交只给固定提示（DEC-1634），读者看不到的字段和合同由 envelope.ts 换成通用提示。
  */
 import { isDeepStrictEqual } from 'node:util';
 import type { Tx } from '@italent/db';
@@ -26,6 +26,12 @@ const CONTENT_REASONS = new Set<unknown>([
   'TRANSFER_SUBORDINATE_NOT_REPORTING',
   'TRANSFER_ORG_ROLE_NOT_HELD',
 ]);
+
+/** 整单校验、提交、重提、审批编辑、同意对职责转交只给这一条，不说具体原因、人员和组织（DEC-1634）；单行保存仍给具体原因。 */
+const DUTY_INVALID = {
+  reason: 'VALIDATION_FAILED',
+  message: '职责转交未通过校验，请核对接收人、下属和组织角色',
+};
 
 type At = Pick<WriteContext, 'tenantId' | 'userId' | 'timezone' | 'now'>;
 
@@ -97,7 +103,11 @@ export async function transferContentIssues(
         if (!(error instanceof AppError)) throw error;
         const reason = reasonOf(error);
         if (reason && CONTENT_REASONS.has(reason))
-          issues.push({ ...base, reason, message: error.message, field: linkageFields[part] });
+          issues.push({
+            ...base,
+            ...(part === 'dutyTransfer' ? DUTY_INVALID : { reason, message: error.message }),
+            field: linkageFields[part],
+          });
         // 合同已删除：归到该行、谁看都是通用提示（DEC-1631②）
         else if (part === 'contract' && error.code === 'NOT_FOUND') issues.push(hiddenIssue(base));
         else throw error;

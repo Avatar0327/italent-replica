@@ -44,8 +44,8 @@ export const linkageFields = {
 const HIDDEN_LINKAGE = 'hiddenLinkage';
 const isLinkage = ({ field }: Issue) =>
   field === linkageFields.contract || field === linkageFields.dutyTransfer || field === HIDDEN_LINKAGE;
-/** 隐藏集合里的联动键：该行目标合同或转交的下属对读者不可见（hidden-rows.ts），行本身仍可能可见。 */
-export const hiddenLinkageKey = (field: unknown, itemId: unknown) => `${String(field)}:${String(itemId)}`;
+/** 隐藏集合里的合同键：该行目标合同对读者不可见（hidden-rows.ts），行本身仍可能可见。 */
+export const hiddenContractKey = (itemId: string) => `contract:${itemId}`;
 
 /** 看不到的问题只留行身份和通用提示；`field` 是内部标记，裁剪时去掉。 */
 export const hiddenIssue = <R extends { section?: unknown; itemId?: unknown; seq?: unknown }>(row: R) => ({
@@ -140,7 +140,7 @@ export function foldHiddenRowIssues<T extends object>(issues: readonly T[], hidd
     const relatedHidden = Array.isArray(related) && related.every((id) => hiddenItemIds.has(id));
     if (hiddenItemIds.has(row.itemId as string) || relatedHidden) {
       hasHidden = true;
-    } else if (hiddenItemIds.has(hiddenLinkageKey(row.field, row.itemId))) {
+    } else if (row.field === linkageFields.contract && hiddenItemIds.has(hiddenContractKey(row.itemId as string))) {
       visible.push(hiddenIssue(row) as T);
     } else {
       visible.push(Array.isArray(related) ? (without(row, 'relatedTransferIds') as T) : issue);
