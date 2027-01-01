@@ -217,7 +217,8 @@ async function authorizeContractSides(
  * 没有任职 / 已离职一律 400 TRANSFER_PERSON_NOT_ELIGIBLE，否则无任职下属能绕过范围复核落进执行器。
  */
 async function authorizeDutySubordinates(tx: Tx, ctx: EmploymentContext, ...sides: (LinkageOptions | null)[]) {
-  const ids = new Set(sides.flatMap((side) => side?.dutyTransfer?.subordinates.map((item) => item.employeeId) ?? []));
+  // 新值此时还是原始请求，没传 subordinates 就没有这个键；默认空列表要到后面 normalizeLinkage 才补（F-805）
+  const ids = new Set(sides.flatMap((side) => side?.dutyTransfer?.subordinates?.map((item) => item.employeeId) ?? []));
   const today = tenantLocalDate(ctx.now, ctx.timezone);
   for (const id of ids) {
     const record = await findCurrentRecord(tx, ctx.tenantId, id, today);

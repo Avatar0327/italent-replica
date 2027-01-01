@@ -358,7 +358,7 @@ describe('AC-IMP-FW 通用执行循环（§9.1，DEC-1179）', () => {
       ['failed', [{ column: null, reason: 'SUBMITTER_FORBIDDEN' }]],
       ['failed', [{ column: null, reason: 'SUBMITTER_FORBIDDEN' }]],
     ]);
-    expect(await batchRow(x, id)).toMatchObject({ status: 'completed', error_row_count: 2, error_count: 2 });
+    expect(await batchRow(x, id)).toMatchObject({ status: 'failed', error_row_count: 2, error_count: 2 });
   });
 });
 

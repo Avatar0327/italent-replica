@@ -1755,7 +1755,7 @@ export const DIGESTS: Digests = {
   },
   'apps/api/src/modules/org-adjustment/transfer-access.ts': {
     authorizeChange: '083e459332b9',
-    authorizeDutySubordinates: '8e7b2bf9789f',
+    authorizeDutySubordinates: '07ed99fba397',
     authorizeTransferRows: 'fad97abc6728',
     employment: 'c9d77135ff85',
     generatedGate: 'b24a7ab91a5d',

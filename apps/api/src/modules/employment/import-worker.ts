@@ -36,6 +36,9 @@ export class ImportUnitError extends AppError {
   }
 }
 
+/** 写入途中发现提交人已失去导入权限：处理器抛出它停整批。普通 FORBIDDEN 不算，仍只失败该单元。 */
+export class ImportSubmitterForbidden extends Error {}
+
 export interface Closing {
   /** 收尾前把本批剩余的 pending 行统一记成这条行级错误（同一事务，且只有仍持有本次领取的执行者能记）。 */
   readonly pending?: { readonly column: null; readonly reason: PendingReason };
@@ -53,6 +56,12 @@ export interface BatchSteps {
   finish(closing?: Closing): Promise<void>;
 }
 
+/** DEC-1633①：领批复核不过与执行中途失权同一终态。离职导入不经过这里，仍记 completed。 */
+const REVOKED: Closing = {
+  pending: { column: null, reason: 'SUBMITTER_FORBIDDEN' },
+  failed: 'SUBMITTER_FORBIDDEN',
+};
+
 /** 提交单元：同 sheet 同 unit_key 的行；unit_key 为空则一行一个单元。 */
 interface Unit {
   readonly sheet: string;
@@ -67,6 +76,8 @@ export function handlerSteps(
   handler: ImportKindHandler,
 ): BatchSteps {
   const context = (tx: Tx) => ({ tx, tenantId, batchId: batch.id, submittedBy: batch.submittedBy });
+  const finish = (closing?: Closing) =>
+    finishBatch(db, tenantId, batch, closing?.pending?.reason === 'SUBMITTER_FORBIDDEN' ? REVOKED : closing);
   return {
     hasPending: async () => (await pendingUnits(db, tenantId, batch.id)).length > 0,
     allowed: () => withTenant(db, tenantId, (tx) => handler.authorize(context(tx))),
@@ -75,11 +86,17 @@ export function handlerSteps(
       for (const unit of units) {
         const write = (tx: Tx, rowNos: number[]) =>
           handler.writeUnit(context(tx), { sheet: unit.sheet, key: unit.key, rowNos });
-        if (!(await runUnit(db, tenantId, batch, unit, write))) return false; // 已被接管：停手，收尾也会落空
+        try {
+          if (!(await runUnit(db, tenantId, batch, unit, write))) return false; // 已被接管：停手，收尾也会落空
+        } catch (error) {
+          if (!(error instanceof ImportSubmitterForbidden)) throw error;
+          await finish(REVOKED); // 当前单元已整体回滚，仍是 pending，与剩余行一起记
+          return false;
+        }
       }
       return units.length > 0;
     },
-    finish: (closing) => finishBatch(db, tenantId, batch, closing),
+    finish,
   };
 }
 
