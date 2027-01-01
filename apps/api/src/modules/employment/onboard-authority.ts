@@ -25,7 +25,7 @@ import { EMPLOYEE_OBJECT, EMPLOYMENT_OBJECT, permits } from './context.js';
 import { getEmployee } from './employees.js';
 import { educationPatch, profilePatch } from './exit-import-row.js';
 import type { ImportRowInput } from './exit-import-shape.js';
-import type { Authority, ImportViewer } from './import-authority.js';
+import type { Authority } from './import-authority.js';
 import type { ImportReader } from './import-kind.js';
 import { ImportUnitError } from './import-worker.js';
 import type { ResolvedOnboardRow } from './onboard-resolve.js';
@@ -153,7 +153,7 @@ async function requireObjects(tx: Tx, ctx: ImportReader, names: readonly ObjectN
 
 // 新增和覆盖共用。先校验功能与按钮，再判四个键域，行字段权由写入前的授权点校验。
 // 第 6 片在 runCommand 的首次、重放、键冲突三处都要先过这里，再返回或报别的错。
-export async function requireOnboardImportEntry(tx: Tx, ctx: ImportViewer): Promise<void> {
+export async function requireOnboardImportEntry(tx: Tx, ctx: ImportReader): Promise<void> {
   await requireObjects(tx, ctx, objects);
 }
 

@@ -215,6 +215,37 @@ it('AC-IMP-ONB 5b C8 部门正在执行组织调整：只失败该行、整行�
   expect(await w.find('C91')).toMatchObject({ sources: ['src91'] });
 });
 
+it('AC-IMP-ONB 5b C8 写成员关系时撞上刚加好的同一成员：只失败该行、整行零残留、不自动重试，原样重导成功', async () => {
+  const { db } = database();
+  const user = await createUser(db, { email: 'u98@example.com', displayName: '合成成员' }, cmd());
+  // 真并发会先在账号行上排队（见 worker-race-pg），这里让同一成员抢在这条插入前写入，真实代码才会撞上唯一键
+  await db.execute(sql`CREATE FUNCTION test_join_first() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF NEW.user_id = TG_ARGV[0]::uuid THEN
+      INSERT INTO tenant_memberships(tenant_id,user_id) VALUES (NEW.tenant_id,NEW.user_id);
+    END IF;
+    RETURN NEW; END $$`);
+  await db.execute(sql`CREATE TRIGGER zz_test_join_first BEFORE INSERT ON tenant_memberships
+    FOR EACH ROW WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION test_join_first(${sql.raw(`'${user.id}'`)})`);
+  const alone = await w.precheckRows([row(98, { X: '合成学校' })]);
+  await w.queue(alone);
+  const before = await w.snapshot();
+  expect((await w.takeOver(alone)).results).toEqual({ 98: SYSTEM });
+  expect(await w.snapshot()).toEqual(before);
+
+  const rows = [row(98, { X: '合成学校' }), row(99)];
+  const batchId = await w.precheckRows(rows);
+  const tries: number[] = [];
+  w.hooks.before = (rowNo) => void tries.push(rowNo);
+  const done = await w.execute(batchId);
+  expect(done.results).toEqual({ 98: SYSTEM, 99: OK });
+  expect(done).toMatchObject({ status: 'completed', lastError: null, attempts: 1, createdCount: 1, errorRowCount: 1 });
+  expect(tries).toEqual([98, 99]);
+
+  await db.execute(sql`DROP TRIGGER zz_test_join_first ON tenant_memberships`);
+  expect((await w.importRows(rows, { 99: 'skip' })).results).toEqual({ 98: OK, 99: 'skipped' });
+  expect((await w.person(await w.idOf('C98'))).accounts).toMatchObject([{ userId: user.id }]);
+});
+
 it('AC-IMP-ONB 5b C9 员工类型填了“内部员工”而提交人缺写权：失败；留空的成功', async () => {
   const batchId = await w.precheckRows([row(101, { Z: '内部员工' }), row(102), row(103, { Z: '  ' })]);
   const done = await w.without({ hire: ['employType'] }, () => w.execute(batchId));
@@ -262,6 +293,9 @@ it('AC-IMP-ONB 5b C11 整份原始行每批只读一次，不随行数增加；�
     const rows = Array.from({ length: n }, (_, i) => row(from + i, i ? { AB: 'C' + (from + i - 1) } : {}));
     const batchId = await w.precheckRows(rows);
     await w.queue(batchId);
+    // 执行期间有人查这一批，走的是同一个判权方法，不得因此重新整理
+    const context = { tenantId: w.ctx.tenantId, batchId, submittedBy: w.ctx.userId };
+    w.hooks.after = (_rowNo, tx) => w.main.handler.authorize({ tx, ...context });
     const statements = await trace(database().db, () => w.drain(batchId));
     expect((await w.results(batchId)).createdCount).toBe(n);
     return { batchId, whole: wholeReads(statements).length };
@@ -276,6 +310,27 @@ it('AC-IMP-ONB 5b C11 整份原始行每批只读一次，不随行数增加；�
     w.run((tx) => w.main.handler.writeUnit({ tx, ...context }, { sheet: '人员', key: null, rowNos: [131] })),
   );
   expect(wholeReads(again)).toHaveLength(1);
+});
+
+it('AC-IMP-ONB 5b C11 执行者中途没了：留下的对应关系五分钟后清掉', async () => {
+  const batchId = await w.precheckRows([row(181), row(182), row(183)]);
+  const whole = async (stopAt?: number) => {
+    w.hooks.before = stopAt ? crashAt(stopAt) : undefined;
+    const running = () => w.drain(batchId).catch((error: unknown) => expect(String(error)).toContain('模拟中断'));
+    return wholeReads(await trace(database().db, running)).length;
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await w.queue(batchId);
+    expect(await whole(182)).toBe(1);
+    vi.advanceTimersByTime(299_000);
+    expect(await whole(183)).toBe(0);
+    vi.advanceTimersByTime(300_000);
+    expect(await whole()).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect((await w.results(batchId)).results).toEqual({ 181: OK, 182: OK, 183: OK });
 });
 
 it('AC-IMP-ONB 5b C11 上下级分在两个暂存块里，也按行号找得到', async () => {

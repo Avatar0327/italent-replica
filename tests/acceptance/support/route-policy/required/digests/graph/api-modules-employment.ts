@@ -5143,7 +5143,13 @@ export const GRAPH: Graph = {
     'apps/api/src/modules/employment/record-store.ts#rowsOf',
   ],
   'apps/api/src/modules/employment/import-worker.ts#finishBatch': ['#RETAIN', '#own', '#owned', '#rowErrors'],
-  'apps/api/src/modules/employment/import-worker.ts#handlerSteps': ['#finishBatch', '#pendingUnits', '#runUnit'],
+  'apps/api/src/modules/employment/import-worker.ts#handlerSteps': [
+    '#ImportSubmitterForbidden',
+    '#REVOKED',
+    '#finishBatch',
+    '#pendingUnits',
+    '#runUnit',
+  ],
   'apps/api/src/modules/employment/import-worker.ts#owned': [
     '#own',
     'apps/api/src/modules/employment/record-store.ts#rowsOf',

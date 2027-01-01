@@ -53,7 +53,7 @@ export async function view(tx: Tx, ctx: ImportReader, resource: string): Promise
   return resolveModuleScopeInTransaction(ctx, ctx, tx, resource);
 }
 
-async function lowerCodes(tx: Tx, codes: string[]) {
+export async function lowerCodes(tx: Tx, codes: string[]): Promise<string[]> {
   const result = await tx.execute(sql`SELECT lower(code) AS key
     FROM jsonb_array_elements_text(${JSON.stringify(codes)}::jsonb) WITH ORDINALITY AS input(code,pos)
     ORDER BY pos`);
